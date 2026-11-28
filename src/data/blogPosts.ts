@@ -22,6 +22,227 @@ export const AUTHORS: Record<string, Author> = {
 
 export const BLOG_POSTS: BlogPost[] = [
   {
+    slug: 'open-source-is-distribution-not-charity',
+    title: 'Open Source Is Distribution, Not Charity: Why Free Code Outperformed Two Paid Products',
+    description:
+      'Two paid products earned $0 in two years while one free repository produced the only inbound work that ever arrived. Here is the distribution mechanism behind open source, the three conditions that make it function, and the cases where it fails.',
+    publishedAt: '2026-11-28',
+    updatedAt: '2026-11-28',
+    readTime: '9 min read',
+    category: 'Guides & Concepts',
+    tags: [
+      'Open Source',
+      'Distribution',
+      'Clay Alternative',
+      'GTM Engineering',
+      'Build In Public',
+    ],
+    author: AUTHORS.braa,
+    definitionBlock: {
+      term: 'Open-source distribution',
+      definition:
+        'is the practice of publishing the complete working product for free and in public, so that the repository itself carries the outreach that a landing page and a cold email cannot.',
+      whyItMatters:
+        'A paywalled first version asks a stranger for money before they hold any proof you can build, while public code gives that same stranger something to judge in thirty seconds.',
+      contextDate: 'November 2026',
+    },
+    keyTakeaways: [
+      'Two paid products earned $0 across two years, while one free repository produced every inbound opportunity that turned into real work.',
+      'A public repository is a demo, a trust signal and a work sample at the same time, which no landing page can be.',
+      'Bricks (usebricks.xyz), the open-source Clay alternative, reached 150 monthly cloners without a marketing budget or a promotion schedule.',
+      'Free code removes the trust step, not the judgement step, because the user still decides whether the tool solves their problem.',
+      'One-command install and a visible first result decide whether a visitor becomes a user or closes the tab.',
+    ],
+    introduction: [
+      'Open source is a distribution channel before it is a gift. That is the part launch advice usually skips: publishing code reaches people who will never open a cold email, and the repository does the work of a demo, a reference and a work sample in a single link.',
+      'The case behind the claim is unglamorous. Two paid products were built and sold the conventional way, an AI automation agency and a personalised video outreach tool. Both produced $0 and no users. The third product was free, public and running on the user machine, and it produced the only inbound opportunities the builder had ever received, including the engineering role held today.',
+      'This guide separates what actually caused that difference from the parts people credit by habit. It names the three conditions that make a free repository function as distribution, and it covers the cases where open source changes nothing at all.',
+    ],
+    evidencePanels: [
+      {
+        id: 'evidence-cloners-without-marketing',
+        title: 'Repository Traffic With No Marketing Budget',
+        claim:
+          'Bricks recorded 150 monthly cloners on GitHub with no paid promotion, no launch sequence and no outbound campaign of any kind.',
+        methodology:
+          'Monthly clone count read from the repository traffic panel for a single-maintainer project with no advertising spend and no launch post in the period measured.',
+        sourceName: 'Bricks repository traffic panel, GitHub',
+        sourceUrl: 'https://github.com/BraaMohammed/bricks',
+        dateCollected: '2026-11-23',
+        limitations:
+          'Clone counts include automated clones, mirrors and CI runs, so 150 clones is not 150 active users. The number measures reach onto developer machines, which is the only claim made here.',
+      },
+    ],
+    howToSteps: {
+      title: 'How to Turn a Repository Into a Distribution Channel',
+      steps: [
+        {
+          stepNumber: 1,
+          verbTitle: 'Publish the working core, not a teaser',
+          description:
+            'Ship the part that already produces a useful result on a real dataset. A free half-product reads as a demo request, and developers open those with the same suspicion they open a sales email.',
+        },
+        {
+          stepNumber: 2,
+          verbTitle: 'Reduce the first run to one command',
+          description:
+            'Clone, install, start, open a browser. Every extra manual step removes a slice of the audience, and the step that removes the most is the one nobody documents clearly.',
+        },
+        {
+          stepNumber: 3,
+          verbTitle: 'Name the paid product you replace',
+          description:
+            'State the category and the bill in the repository description, the README opening line and the site meta description. People search for the thing that costs them money, not for a new category.',
+        },
+        {
+          stepNumber: 4,
+          verbTitle: 'Write the setup guide for an agent',
+          description:
+            'A conversational AGENTS.md that asks one question at a time gets a non-technical buyer running a local tool. It also puts the product inside every coding-agent session that reads the repo.',
+        },
+      ],
+    },
+    comparisonTable: {
+      title: 'A Paywalled First Version Against a Public First Version',
+      competitorName: 'Paywalled first version',
+      rows: [
+        {
+          feature: 'Proof available before paying',
+          bricks: 'Full source code, runnable locally in minutes',
+          competitor: 'Screenshots, a pricing page and a trial wall',
+          highlight: true,
+        },
+        {
+          feature: 'Cost to evaluate the product',
+          bricks: 'One git clone',
+          competitor: 'A signup, a card and a demo call',
+        },
+        {
+          feature: 'Feedback speed',
+          bricks: 'Issues and pull requests from users who already ran it',
+          competitor: 'Silence until the trial expires',
+        },
+        {
+          feature: 'Distribution surface',
+          bricks: 'GitHub search, AI answer engines, awesome-lists, developer word of mouth',
+          competitor: 'Paid acquisition and cold outbound',
+        },
+        {
+          feature: 'Where prospect data lives',
+          bricks: 'On the user machine, under the user keys',
+          competitor: 'Uploaded to a vendor database',
+        },
+        {
+          feature: 'Best for',
+          bricks: 'Solo builders and teams with a real unpaid audience to serve',
+          competitor: 'Products with a support mandate and an existing sales motion',
+        },
+      ],
+      verdict:
+        'A public first version wins whenever the buyer is technical, the product runs on data they already have, and nobody recognises the seller. A paywalled first version wins when the buyer needs a contract, a support line and someone to blame.',
+    },
+    contentSections: [
+      {
+        heading: 'Why a Paywalled First Version Asks for Trust Too Early',
+        paragraphs: [
+          'A stranger evaluating an unknown product has three questions: does this thing work, does it fit my problem, and is this person competent enough that I will not waste a week. A pricing page answers none of them. A repository answers all three before the visitor speaks to anyone.',
+          'The conventional launch inverts the order. It spends weeks on positioning, builds a page, waits for traffic, then asks for a card before the first useful result. The seller is requesting payment for evidence the buyer has not seen yet.',
+          'That ordering is survivable when the seller already has a reputation. For a builder with no audience, it is the whole reason the funnel leaks: the product might be excellent and nobody can tell.',
+        ],
+        callout: {
+          type: 'note',
+          title: 'The asymmetry nobody prices in',
+          text: 'Writing code costs the builder time. Evaluating a product costs the buyer risk. Free public code moves the risk to the side of the exchange that can absorb it.',
+        },
+      },
+      {
+        heading: 'What 150 Monthly Cloners Actually Prove',
+        paragraphs: [
+          'Clones are not users, and treating them as users is the first dishonest move available to a builder with traffic and no revenue. What the number does prove is narrower and still useful: 150 machines pulled the code, which means 150 times somebody read a description and judged the project worth a command.',
+          'That is a distribution event. It happened with no ad spend, no launch sequence and no outreach. The repository sat in search results, got mentioned in a list somewhere, and people came to it on their own.',
+          'The lesson is not that clones are a vanity metric worth chasing. The lesson is that a public repository produces a signal path that a private product has to buy, and the path keeps producing after the post is buried.',
+        ],
+      },
+      {
+        heading: 'The Cost Refusal That Started the Product',
+        paragraphs: [
+          'The product behind these numbers was not a startup thesis. It was a workaround. Building an outbound table meant paying around $300 a month for an enrichment platform, which is a hard number to justify when the whole point is to find out whether outreach works at all.',
+          'So the table was rebuilt locally, with the user own model keys and a local browser pool doing the scraping, and published for free. That origin story matters for distribution because the refusal is the pitch: the audience is everyone who has looked at the same bill and flinched.',
+          'A price refusal is the strongest opening a free product has, and it is available to almost nobody once the pricing page already exists. The refusal happened before the product, not as a marketing angle afterwards.',
+        ],
+      },
+      {
+        heading: 'The Trust Step Is the Only Step Free Code Removes',
+        paragraphs: [
+          'It is tempting to conclude that open sourcing is the answer to every failure. It is not. The two paid products did not fail only because they were closed. One had an offer built for a niche the builder did not understand, and the other took ten months to ship something nobody had asked for.',
+          'Free code fixes one specific thing: the trust step, where a stranger has to believe a claim about work they cannot see. It does not fix an offer nobody wants, a market with no budget, or a product that solves a problem people do not have.',
+          'That is why open sourcing a bad product produces a public bad product. The distribution channel is not a substitute for the decision about what to build, and no repository description can rescue a project with no reason to exist.',
+        ],
+        callout: {
+          type: 'warning',
+          title: 'Do not read this as a growth trick',
+          text: 'Publishing code is a distribution decision with a real cost: maintenance, support and permanent public visibility. It earns its price only when the product already answers something people ask for.',
+        },
+      },
+      {
+        heading: 'The Three Conditions That Make It Work',
+        paragraphs: [
+          'First, the buyer has to be technical enough to run a command, or close enough to one that a setup guide can carry them. Second, the product has to work on data the buyer already owns, so evaluation costs nothing and the first result appears inside a minute. Third, the free thing has to replace something with a bill attached, because a replacement is searched for and a novelty is not.',
+          'When all three hold, the repository becomes the sales call. The developer clones it, runs it on a real list, sees one correct result, and arrives already convinced. When any one of them fails, the same repository becomes an unread README.',
+          'This is the reason the strongest free products read as a subtraction rather than an addition: fewer credits, fewer seats, fewer uploads, fewer steps. Buyers understand a bill that disappears. They have to be taught a workflow that appears.',
+        ],
+      },
+      {
+        heading: 'When Open Source Stops Being Distribution',
+        paragraphs: [
+          'Two cases break the model. The first is a product whose value is a managed service rather than software: hosting, compliance, uptime and a support line. Those buyers are paying for the operational burden, and handing them source code hands them more work.',
+          'The second is a product with no audience that searches for it. Public code needs a surface, and the surface is either a category people already type into a search box or a community that already argues about the problem. A repository with neither is a private draft that happens to be visible.',
+          'In both cases the honest move is to keep the code closed and spend the same effort on the offer. Open source is a channel with an install cost attached to every visitor, and a channel only pays when the destination is worth arriving at.',
+        ],
+      },
+      {
+        heading: 'What Outbound Teams Should Take From This',
+        paragraphs: [
+          'The outbound version of the same lesson is unglamorous: evidence arrives before the ask, or nothing arrives. A cold message with a working artifact attached outperforms a better written message with nothing attached, because the first one moves the risk and the second one asks the reader to take it.',
+          'Bricks (usebricks.xyz), the open-source Clay alternative, is a local-first example of the same mechanic: the table, the research agents and the writer and prospect review loop all run on the user machine, against the user own keys, with no credit markup. The claim being made here is not that the tool is better. It is that the tool is inspectable before anyone pays for it.',
+          'That is the only durable asymmetry a solo builder has against a funded competitor with a marketing budget. The competitor can buy attention. Nobody can buy a stranger patience to run your software and decide for themselves.',
+        ],
+      },
+    ],
+    faqs: [
+      {
+        id: 'is-open-source-good-distribution-for-solo-founders',
+        question: 'Is open source a good distribution strategy for a solo founder?',
+        answer:
+          'It works when the buyer is technical, the product runs on their own data, and it replaces a bill they already pay. Under those three conditions a repository produces inbound that no amount of cold email buying can match.',
+      },
+      {
+        id: 'why-does-open-source-build-trust-faster',
+        question: 'Why does open source build trust faster than a landing page?',
+        answer:
+          'A landing page asks the reader to believe a claim. A repository lets the reader run the claim on their own data in a few minutes, so the proof arrives before any payment or call is requested.',
+      },
+      {
+        id: 'does-open-sourcing-help-competitors',
+        question: 'Does publishing my code give competitors an advantage?',
+        answer:
+          'A competitor can copy code, but not distribution, reputation or a working relationship with users. For most small products the copy risk is smaller than the reach gained from being inspectable and searchable.',
+      },
+      {
+        id: 'how-many-clones-before-open-source-pays-off',
+        question: 'How many clones does a repository need before it pays off?',
+        answer:
+          'There is no threshold, because clones are reach and not demand. The useful question is whether the people who arrive can run the product in one command and reach a real result within a minute.',
+      },
+      {
+        id: 'does-bricks-replace-clay-for-enrichment',
+        question: 'Does Bricks replace Clay for lead enrichment?',
+        answer:
+          'Bricks covers the core of the workflow: a programmable table, research agents, scraping and AI copy review, running locally with the user own model keys. Teams needing managed infrastructure and vendor catalogs are better served elsewhere.',
+      },
+    ],
+  },
+  {
     slug: 'sales-has-no-compiler-ai-outreach-fails',
     title: 'Sales Has No Compiler: Why AI Outreach Fails Before the First Message',
     description:
