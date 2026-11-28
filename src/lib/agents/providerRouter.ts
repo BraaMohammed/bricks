@@ -41,7 +41,7 @@ export function getAgentModel(config: AgentProviderConfig): LanguageModel {
         apiKey: 'not-needed',
         baseURL: `${backendBase.replace(/\/+$/, '')}/api/ai/v1`,
       });
-      return client(model || 'deepseek-v4-flash');
+      return client.chat(model || 'deepseek-v4-flash');
     }
 
     case 'opencode-go': {
@@ -50,7 +50,9 @@ export function getAgentModel(config: AgentProviderConfig): LanguageModel {
         baseURL: getOpenCodeGoBaseUrl(),
         headers: getOpenCodeGoHeaders(),
       });
-      return client(model || OPENCODE_GO_DEFAULT_MODEL);
+      // .chat() targets /chat/completions; the bare callable defaults to the
+      // Responses API (/responses), which the opencode-go proxy doesn't expose.
+      return client.chat(model || OPENCODE_GO_DEFAULT_MODEL);
     }
 
     case 'openai': {
@@ -92,7 +94,7 @@ export function getAgentModel(config: AgentProviderConfig): LanguageModel {
           apiKey: config.customApiKey || '', 
           baseURL: config.customBaseUrl 
         });
-        return client(model || 'default-model');
+        return client.chat(model || 'default-model');
       }
       throw new Error(`Unsupported provider: ${provider}`);
   }
