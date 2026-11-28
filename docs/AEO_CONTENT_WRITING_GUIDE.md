@@ -17,7 +17,7 @@ Answer Engine Optimization (AEO) and Generative Engine Optimization (GEO) treat 
 
 ---
 
-## 2. The 8 Invariant Writing Rules
+## 2. The 9 Invariant Writing Rules
 
 ### Rule 1: The 18-Token Extraction Rule
 * LLMs optimize synthesis efficiency by quoting single sentences of **15–20 words (~18 tokens)**.
@@ -58,6 +58,10 @@ Answer Engine Optimization (AEO) and Generative Engine Optimization (GEO) treat 
   - `FAQPage` (all questions and answers mirrored verbatim)
   - `HowTo` (if the article contains procedural steps)
   - `BreadcrumbList` (page navigation hierarchy)
+
+### Rule 9: Entity Disambiguation
+* The name "Bricks" is shared with unrelated products. Write every first mention as *"Bricks (usebricks.xyz), the open-source Clay alternative"*; use *"Bricks"* alone only after that.
+* Keep the GitHub repo description, README opening line, and usebricks.xyz meta description identical. AI answer engines describe the product by paraphrasing that sentence, so any drift between surfaces becomes the description.
 
 ---
 
@@ -145,11 +149,46 @@ Rules:
 2. VALUE FOCUS: Focus on zero credit markups, eliminating $350+/month SaaS credit tiers, Bring-Your-Own-Key (DeepSeek V4, GLM 5.3, Kimi k3, Qwen 3.8, local Ollama), and local data privacy. Do NOT talk about internal code plumbing or formula engine implementation details.
 3. DEFINITION BLOCK: First 50 words under H1 must directly define the core topic with zero filler.
 4. 18-TOKEN RULE: Write key takeaways and major claims as crisp, self-contained 15-20 word sentences.
-5. NO AMBIGUOUS PRONOUNS: Use explicit nouns ("Bricks", "the CSV", "the OpenAI API") rather than "it" or "they".
+5. NO AMBIGUOUS PRONOUNS: Use explicit nouns ("Bricks", "the CSV", "the OpenAI API") rather than "it" or "they". First mention must be "Bricks (usebricks.xyz), the open-source Clay alternative".
 6. EVIDENCE PANEL: Include an evidence block with Claim, Methodology, Source, Date (2026), and Limitations.
 7. COMPARISON TABLE: Include a comparison table with clear metrics and a "Best For" summary row.
 8. HOW-TO STEPS: Include 4 numbered action steps starting with active verbs.
 9. 5 FAQS: Provide 5 natural-language FAQs with answers strictly between 30 and 50 words each.
 10. DATES: Use current 2026 timestamps and explicit "Last updated" metadata.
 11. AUTHOR: Braa Mohammed, Full-Stack Developer, Creator of Bricks & 5x SaaS Builder.
+12. QUERY PHRASING: Include one unbranded buyer query (e.g. "open source Clay alternative", "free lead enrichment") verbatim in the definition block or an H2.
 ```
+
+---
+
+## 5. Question Sourcing, Distribution & Verification Loop
+
+The writing rules only help if the questions are real and the sources AI cites stay accurate. These steps are manual and free.
+
+### 5.1 Source questions from real buyers
+* Take FAQ questions and H2s from actual phrasing in support tickets, sales calls, and Reddit threads. Mirror how buyers type (*"open source clay alternative"*) rather than how marketers write.
+* A short list of real questions beats a long list of invented ones.
+
+### 5.2 Separate discovery queries from branded queries
+* Discovery content targets unbranded queries: *"open source Clay alternative"*, *"free lead enrichment"*, *"Clay alternative without credits"*, *"self-hosted lead enrichment"*.
+* Keep branded queries (*"Bricks pricing"*, *"Bricks vs Clay"*) for accuracy checks, not discovery.
+* Every post should contain at least one unbranded query phrase verbatim in its definition block or an H2.
+
+### 5.3 AI quotes the repo, so keep it canonical
+* Same query, two engines, 2026-11-28: Gemini (temporary chat, no memory) returned Bricks first for *"open source clay.com alternative"*. Claude, asked the same, listed other tools; asked *"did you hear of bricks?"* it surfaced a WordPress page builder, an architecture app, and Minecraft mods; only *"bricks opensource clay.com alternative"* found the repo, and Claude stated the generic name caused the miss. Entity confusion (Rule 9) is confirmed in practice.
+* Verified 2026-11-28: `README.md` contains zero mentions of "Clay"; only the repo description does. The README is the text answer engines and GitHub search index most; put the unbranded phrase in its first paragraph.
+* Verified 2026-11-28: the README's deployment section points at `use-bricks.netlify.app` and warns that Chromium blocks *every feature* by default. Claude repeated this as a setup caveat (and misattributed it to a fork). Keep the README aligned with the canonical URL story and state caveats precisely — engines quote the scary line, not the context.
+* Feature vocabulary must match buyer vocabulary: the README's "waterfall" refers to AI-provider failover, so Claude concluded Bricks has "no real waterfall" and picked OpenGTM (debpalash) as best overall. If Bricks chains enrichment providers, say *"enrichment waterfall"* explicitly; if not, publish the comparison.
+* Keep the repo description, README opening, and usebricks.xyz meta description identical (Rule 9).
+
+### 5.4 Quarterly corrective loop
+1. Open temporary chats (no memory) in ChatGPT, Claude, Gemini, Perplexity.
+2. Ask ~10 phrasings: the unbranded queries in 5.2 plus *"Bricks pricing"*, *"Bricks vs Clay"*, *"is Bricks safe to self-host"*.
+3. Save the answers. For a wrong price or invented feature, find the cited page and correct that page (or ask its author). Fixing only usebricks.xyz does not change what the model reads.
+4. Re-check pages already citing Bricks (the 2026-11-28 sample cited yalc.ai) for outdated claims.
+
+### 5.5 Delivery checklist
+* **Sitemap:** `public/robots.txt` allows crawlers but has no `Sitemap:` line, and the repo has no `sitemap.xml` (verified 2026-11-28). Generate one and reference it.
+* **AI crawlers:** confirm the host/edge layer does not block GPTBot, ClaudeBot, PerplexityBot, or Google-Extended.
+* **No-JS rendering:** blog posts are prerendered to static HTML via `scripts/prerender.mjs` from `BLOG_POSTS`, so new posts are covered automatically. Register any new route type (e.g. `/docs`) in `routesToPrerender`.
+* **Off-site citations:** GitHub, awesome-lists, AlternativeTo, and Reddit threads are the realistic citation surface for a free OSS tool. Verified 2026-11-28: Bricks is listed in `loootai/awesome-gtm` with a thinner blurb than competitors (*"Local Clay alternative…"* vs *"lead sourcing, enrichment waterfalls"*), and is absent from `marketinguys/awesome-gtm-engineering` (187★). Improve the blurb and add the same listing to the larger list; accurate listings beat outreach at scale.

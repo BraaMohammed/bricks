@@ -184,16 +184,16 @@ export const BLOG_POSTS: BlogPost[] = [
     title: 'Bricks vs Clay: Why Open-Source Data Enrichment Eliminates $350/Month Credit Traps in 2026',
     description: 'A deep architectural and economic breakdown comparing Bricks (free, open-source, local) against Clay (credit-based SaaS) using modern open-weight LLMs like DeepSeek V4, GLM 5.3, and Kimi k3.',
     publishedAt: '2026-06-15',
-    updatedAt: '2026-08-28',
+    updatedAt: '2026-11-28',
     readTime: '8 min read',
     category: 'Comparisons & Growth',
     tags: ['Clay Alternative', 'Open Source', 'Data Enrichment', 'DeepSeek', 'Outbound Sales'],
     author: AUTHORS.braa,
     definitionBlock: {
       term: 'Bricks',
-      definition: 'is a free, open-source, local alternative to Clay.com that enriches CSV contact lists and automates prospect research without credit subscription tiers.',
+      definition: 'is the free, open-source Clay alternative at usebricks.xyz that enriches CSV contact lists and automates prospect research without credit subscription tiers.',
       whyItMatters: 'It allows growth teams and founders to run unlimited data enrichment using direct wholesale API tokens (DeepSeek V4, Kimi k3, GLM 5.3, Qwen 3.8) with zero platform markups.',
-      contextDate: 'August 2026',
+      contextDate: 'November 2026',
     },
     keyTakeaways: [
       'Bricks is 100% free and open-source, eliminating Clay subscription plans ranging from $149 to $800+ per month.',
@@ -430,7 +430,7 @@ export const ENRICHMENT_PROVIDERS = {
     title: 'What is Open-Source Data Enrichment? The 2026 Guide for Modern Growth Teams',
     description: 'Learn how open-source, BYOK data enrichment platforms allow sales teams to verify emails, qualify prospects, and build outbound campaigns using DeepSeek V4, GLM 5.3, and Kimi k3.',
     publishedAt: '2026-07-02',
-    updatedAt: '2026-08-25',
+    updatedAt: '2026-11-28',
     readTime: '7 min read',
     category: 'Guides & Concepts',
     tags: ['Open Source', 'Data Enrichment', 'BYOK', 'DeepSeek', 'Cold Outreach'],
@@ -439,7 +439,7 @@ export const ENRICHMENT_PROVIDERS = {
       term: 'Open-Source Data Enrichment',
       definition: 'is a software architecture where contact research, email verification, and AI lead qualification workflows run locally using direct Bring-Your-Own-Key (BYOK) API connections.',
       whyItMatters: 'It gives organizations total data ownership, eliminates 10x SaaS credit markups, and enables cold email teams to scale campaigns with zero subscription overhead.',
-      contextDate: 'August 2026',
+      contextDate: 'November 2026',
     },
     keyTakeaways: [
       'Open-source data enrichment removes middleman SaaS subscription fees and per-row credit deductions.',
@@ -450,7 +450,7 @@ export const ENRICHMENT_PROVIDERS = {
     introduction: [
       'Over the last decade, B2B outbound lead enrichment has followed a predictable vendor model: companies aggregate public data, wrap third-party APIs into proprietary dashboards, and resell access through monthly credit plans [1]. While this model worked well when API integration was difficult, the rapid commoditization of AI foundation models in 2026 has rendered cloud credit markups obsolete.',
       'Today, high-growth sales teams, agency operators, and technical founders are transitioning to open-source data enrichment platforms. By running workflows locally and connecting directly to foundation models like DeepSeek V4, Moonshot Kimi k3, and Zhipu GLM 5.3, teams achieve total cost transparency and complete data privacy [2][3].',
-      'This guide explores how open-source data enrichment functions, why the Bring-Your-Own-Key (BYOK) paradigm is replacing closed SaaS suites, and how you can set up a production-ready enrichment pipeline for free.',
+      'This guide explores how open-source data enrichment functions, why the Bring-Your-Own-Key (BYOK) paradigm is replacing closed SaaS suites, and how you can set up a production-ready enrichment pipeline for free using Bricks (usebricks.xyz), the open-source Clay alternative.',
     ],
     evidencePanels: [
       {

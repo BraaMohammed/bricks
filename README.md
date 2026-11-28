@@ -3,7 +3,7 @@
 
 # Bricks 🧱
 
-> Run data enrichment and outreach automation entirely on your own machine. No monthly subscriptions, no credit systems, no data leaving your computer.
+> Bricks is the open-source Clay alternative for lead enrichment and outreach automation, running entirely on your own machine. No monthly subscriptions, no credit systems, no data leaving your computer.
 
 https://github.com/user-attachments/assets/7995b9ee-ab2c-4d15-b38e-6171345ee409
 
@@ -21,7 +21,7 @@ Give a column an instruction: *"Find this company's most recent funding round an
 Bricks spins up a search agent that creates queries, hits the `/api/search` and `/api/reader` backend endpoints, reads the parsed markdown of the pages, and writes the answer directly into your cell. It keeps searching until it finds something concrete.
 
 ### AI Email Finder
-No third-party email tool needed. The agent takes the lead's data, systematically generates likely email patterns, then validates each one through a cascade of validation APIs (Hunter → MillionVerifier → QuickEmailVerification). It returns only confirmed, deliverable emails.
+No third-party email tool needed. The agent takes the lead's data, systematically generates likely email patterns, then validates each one through an enrichment waterfall of validation APIs (Hunter → MillionVerifier → QuickEmailVerification). It returns only confirmed, deliverable emails.
 
 Using the free tiers of the validation stack, you can find and verify roughly 2,000–3,000 emails/month at $0.
 
