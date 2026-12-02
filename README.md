@@ -3,7 +3,7 @@
 
 # Bricks 🧱
 
-> Bricks is the open-source Clay alternative for lead enrichment and outreach automation, running entirely on your own machine. No monthly subscriptions, no credit systems, no data leaving your computer.
+> Bricks is the open-source Clay.com alternative for lead enrichment, cold email and outreach automation, running entirely on your own machine. No credits, no subscriptions, no data leaving your computer.
 
 https://github.com/user-attachments/assets/7995b9ee-ab2c-4d15-b38e-6171345ee409
 
