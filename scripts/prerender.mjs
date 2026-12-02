@@ -82,7 +82,7 @@ async function prerender() {
     {
       url: '/',
       title: 'Bricks — Free Open-Source Clay Alternative',
-      desc: 'Free, open-source Clay.com alternative for lead enrichment, CSV research, and AI outbound pipelines with zero credit markups.',
+      desc: 'Bricks is the open-source Clay.com alternative for lead enrichment, cold email and outreach automation, running entirely on your own machine. No credits, no subscriptions, no data leaving your computer.',
     },
     { url: '/blog', isBlogIndex: true },
     ...BLOG_POSTS.map((post) => ({
@@ -97,7 +97,7 @@ async function prerender() {
     const { html: appHtml } = render(route.url);
 
     let pageTitle = 'Bricks — Free Open-Source Clay Alternative';
-    let metaDesc = 'Free, open-source Clay.com alternative for local lead enrichment.';
+    let metaDesc = 'Bricks is the open-source Clay.com alternative for lead enrichment, cold email and outreach automation, running entirely on your own machine. No credits, no subscriptions, no data leaving your computer.';
     let jsonLdScript = '';
 
     if (route.post) {
