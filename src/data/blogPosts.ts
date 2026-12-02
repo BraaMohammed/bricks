@@ -403,9 +403,9 @@ export const BLOG_POSTS: BlogPost[] = [
   {
     slug: 'bricks-vs-clay-free-open-source-alternative',
     title: 'Bricks vs Clay: Why Open-Source Data Enrichment Eliminates $350/Month Credit Traps in 2026',
-    description: 'A deep architectural and economic breakdown comparing Bricks (free, open-source, local) against Clay (credit-based SaaS) using modern open-weight LLMs like DeepSeek V4, GLM 5.3, and Kimi k3.',
+    description: 'A breakdown comparing Bricks (free, open-source, local) against Clay (credit-based SaaS): Clay.com 2026 pricing structure, credits vs actions meters, and per-lead token economics with DeepSeek V4, GLM 5.3, and Kimi k3.',
     publishedAt: '2026-06-15',
-    updatedAt: '2026-11-28',
+    updatedAt: '2026-12-02',
     readTime: '8 min read',
     category: 'Comparisons & Growth',
     tags: ['Clay Alternative', 'Open Source', 'Data Enrichment', 'DeepSeek', 'Outbound Sales'],
@@ -444,14 +444,23 @@ export const BLOG_POSTS: BlogPost[] = [
         heading: 'The Credit Arbitrage Problem in Modern Outbound Tools',
         paragraphs: [
           'To understand why enrichment tools have become so expensive, you have to examine how credit-based billing works under the hood. When a user executes an AI enrichment column in Clay or similar platforms, the platform deducts between 1 and 10 credits depending on the complexity of the prompt and the model tier selected [1].',
-          'At standard plan rates (e.g., Clay’s $349/month Explorer plan offering 10,000 credits), each credit costs approximately $0.035. If a single prospect qualification step consumes 2 credits, you are spending $0.07 per row. If you need to qualify 20,000 leads before a major product launch, your credit budget is wiped out in days.',
+          'Under a credit system the platform sets the price per credit and you never see the underlying token cost. Clay restructured its billing in March 2026 into two separate meters: Data Credits pay for provider data, and Actions pay for each step the platform executes, so you track two balances for one campaign. A single enriched contact can consume 6 to 20 Data Credits before any Actions are counted [8]. If you need to qualify 20,000 leads before a major product launch, that range alone decides whether the campaign is affordable.',
           'Meanwhile, in the raw API market, foundation model pricing has cratered. Modern high-efficiency models like DeepSeek V4 Flash, Moonshot Kimi k3, and Zhipu GLM 5.3 process one million tokens for as little as $0.07 to $0.30 [3][4][5]. The actual compute cost to qualify a lead with a 200-token prompt is roughly $0.000035. In other words: credit platforms are charging a 1,000x to 2,000x premium on the exact same intelligence.',
         ],
         callout: {
           type: 'stat',
           title: 'The Outbound Markup Reality',
-          text: 'Enriching 20,000 leads via Clay Explorer costs ~$700 in credit consumption. Running the exact same prompt batch through Bricks using DeepSeek V4 Flash costs under $0.80 in direct API billing.',
+          text: 'A 20,000-lead campaign billed in platform credits can burn hundreds of dollars before the campaign proves anything. Running the same prompt batch through Bricks using DeepSeek V4 Flash costs under $0.80 in direct API billing.',
         },
+      },
+      {
+        heading: 'What Clay.com Pricing Looks Like in 2026',
+        paragraphs: [
+          'As of December 2026, Clay.com pricing runs four tiers on two meters. Free includes 100 Data Credits and 500 Actions per month with a 200-row-per-table cap. Launch starts at $185 per month and includes 2,500 Data Credits and 15,000 Actions per month. Growth starts at $495 per month with 6,000 Data Credits and 40,000 Actions per month. Enterprise is custom priced with an annual commitment [1]. Annual billing shows a slider that starts below those headline figures and expands as you add action volume, so the first number a visitor sees is rarely the number paid at scale.',
+          'The two meters work differently, and Clay says so plainly. Data Credits pay for marketplace data - the emails, phone numbers and company records sourced from Clay\'s 150+ providers. Actions pay for the platform\'s own work: running tables, calling AI models, sending data to other systems. There is one important exception in Clay\'s own FAQ: bring your own API keys for third-party data and you skip Data Credit costs entirely - but the Actions meter and the platform subscription still apply [1].',
+          'The credits economics answer the questions teams actually search for. Actions reset every billing cycle and never roll over. Data Credits do roll over on Launch and Growth, banking up to 2x the monthly credit amount; Enterprise can roll over up to 15% of the prior year\'s purchase at renewal. Top-up credits cost 30% extra on Launch and Growth [1]. Bulk enrichment above 50,000 records, HTTP API access and CRM sync all sit on Growth or Enterprise, not on Launch [1].',
+          'That is the practical meaning of "Clay is too expensive" for most teams. It is rarely one bill. It is a subscription that gates the features you need, plus a data meter that scales with every row, plus an actions meter that scales with every step - three costs that all move in the same direction as your list size.',
+        ],
       },
       {
         heading: 'State of the Art Models in 2026: DeepSeek V4, Kimi k3, GLM 5.3, & Qwen 3.8',
@@ -528,7 +537,7 @@ export const ENRICHMENT_PROVIDERS = {
         {
           feature: 'Monthly Platform Fee',
           bricks: '$0 / Free forever (Open Source)',
-          competitor: '$149 (Starter) / $349 (Explorer) / $800+ (Pro)',
+          competitor: 'Free tier; Launch from $185/mo; Growth from $495/mo (CRM sync + API); Enterprise custom',
           highlight: true,
         },
         {
@@ -571,7 +580,7 @@ export const ENRICHMENT_PROVIDERS = {
       {
         id: 'faq-is-bricks-free',
         question: 'Is Bricks truly free to use without hidden credit fees?',
-        answer: 'Yes, Bricks is 100% free and open-source under the MIT license. You only pay your chosen AI model provider (such as DeepSeek or GLM) for raw token usage, with zero platform subscription charges or middleman markups.',
+        answer: 'Yes, Bricks is 100% free and open-source. You only pay your chosen AI model provider (such as DeepSeek or GLM) for raw token usage, with zero platform subscription charges or middleman markups.',
       },
       {
         id: 'faq-how-is-bricks-different-from-clay',
@@ -600,7 +609,7 @@ export const ENRICHMENT_PROVIDERS = {
         title: 'Clay Pricing Plans and Credit Deduction Structure',
         sourceName: 'Clay Official Pricing',
         url: 'https://www.clay.com/pricing',
-        description: 'Official breakdown of Clay starter, explorer, and pro credit packages and tiered user licensing fees.',
+        description: 'Official plan tiers, Data Credits and Actions meters, rollover and top-up rules. All pricing figures in this article were verified against this page on December 2, 2026.',
       },
       {
         id: 2,
@@ -644,17 +653,24 @@ export const ENRICHMENT_PROVIDERS = {
         url: 'https://github.com/QwenLM',
         description: 'Open-source repository and local deployment guide for Qwen 3.8 multilingual models.',
       },
+      {
+        id: 8,
+        title: '10 Best Clay Alternatives in 2026 (third-party roundup)',
+        sourceName: 'Composio Blog',
+        url: 'https://composio.dev/content/best-clay-alternatives',
+        description: 'Independent roundup describing Clay\'s March 2026 billing restructure into two meters and third-party estimates of per-contact credit consumption (6-20 Data Credits).',
+      },
     ],
   },
   {
     slug: 'what-is-open-source-data-enrichment',
-    title: 'What is Open-Source Data Enrichment? The 2026 Guide for Modern Growth Teams',
-    description: 'Learn how open-source, BYOK data enrichment platforms allow sales teams to verify emails, qualify prospects, and build outbound campaigns using DeepSeek V4, GLM 5.3, and Kimi k3.',
+    title: 'What Is Open-Source Data Enrichment? A 2026 Guide to Lead Enrichment Tools',
+    description: 'How open-source lead enrichment tools work: BYOK platforms that verify emails, qualify prospects, and push enriched leads into HubSpot and outbound campaigns using DeepSeek V4, GLM 5.3, and Kimi k3.',
     publishedAt: '2026-07-02',
-    updatedAt: '2026-11-28',
+    updatedAt: '2026-12-02',
     readTime: '7 min read',
     category: 'Guides & Concepts',
-    tags: ['Open Source', 'Data Enrichment', 'BYOK', 'DeepSeek', 'Cold Outreach'],
+    tags: ['Lead Enrichment Tools', 'Open Source', 'Data Enrichment', 'BYOK', 'HubSpot', 'Cold Outreach'],
     author: AUTHORS.braa,
     definitionBlock: {
       term: 'Open-Source Data Enrichment',
@@ -693,6 +709,23 @@ export const ENRICHMENT_PROVIDERS = {
           '1. Direct Provider Routing (BYOK): You establish your own billing account directly with model developers (DeepSeek, Zhipu, Moonshot, OpenAI, Anthropic). You pay the true wholesale token cost with zero markup [3][5].',
           '2. Ephemeral In-Memory Execution: Your prospect CSV files are loaded into client browser memory. No third-party servers store your lists, track your queries, or resell your enriched data to other companies.',
           '3. Interoperable Ingest & Export: Data flows into standard CSVs and exports into standard CSVs, maintaining 100% compatibility with any cold email platform or CRM.',
+        ],
+      },
+      {
+        heading: 'Open-Source Lead Enrichment Tools in 2026',
+        paragraphs: [
+          'The open-source lead enrichment tool category is no longer a single project. It now splits into three shapes, and the right choice depends on where you want the data to live and who maintains the pipeline.',
+          'Local-first, bring-your-own-key tools run the whole workflow on your machine: Bricks (usebricks.xyz) is the open-source Clay alternative in this shape - a table where each column runs an AI prompt, a research agent, a scraping step or an email finder, with your own API keys and no platform credits. This shape suits technical founders and growth engineers who want the data, the keys and the cost to stay on their side.',
+          'API-first and headless projects take the opposite bet: they expose enrichment as a service for agents and pipelines rather than as a table. Bright Data maintains an open-source enrichment repository (open-enrich) aimed at developers wiring data providers together, and Firecrawl ships Fire-Enrich, an open-source enrichment tool built on its web data APIs. These suit engineering teams building their own automation who do not want a UI in the loop.',
+          'Hosted freemium products are the third shape: a managed database and free plan with per-seat limits, sold as convenience. They are the least work to start and the least control over data and cost - the same trade-off in the other direction.',
+          'A practical way to choose: if the workflow already lives in spreadsheets and CRMs, start with a local-first table tool; if it lives in code and agents, start with an API-first project; if nobody on the team will ever run a command, a hosted product is the honest choice despite the markup.',
+        ],
+      },
+      {
+        heading: 'Lead Enrichment for HubSpot Without Per-Contact Credits',
+        paragraphs: [
+          'The most common CRM question in lead enrichment is whether the enrichment has to run inside HubSpot with a per-contact bill. It does not. The CSV round trip works: export the contact list from HubSpot, enrich it locally where the cost is raw model tokens, and import the enriched columns back through HubSpot\'s standard CSV import.',
+          'This keeps the enrichment step under your own keys and your own pricing, and it works with any enrichment tool that exports standard CSV - which is why CSV compatibility, not a native integration, is the feature to check first when comparing lead enrichment tools.',
         ],
       },
       {
@@ -741,6 +774,16 @@ export const ENRICHMENT_PROVIDERS = {
         id: 'faq-byok-explanation',
         question: 'What is BYOK (Bring Your Own Key) in data enrichment?',
         answer: 'Bring Your Own Key means you connect your personal API credentials from providers like DeepSeek or OpenAI, paying raw token costs directly to the model provider rather than purchasing marked-up platform credits.',
+      },
+      {
+        id: 'faq-best-free-lead-enrichment-tool',
+        question: 'What is the best free lead enrichment tool in 2026?',
+        answer: 'It depends on where you want the data to live. For local-first enrichment where your lead list never leaves your machine and you bring your own AI keys, Bricks is free and open source. For hosted free tiers with a managed database, tools like Apollo offer a free plan with per-seat limits. There is no single best tool - the trade-off is always data control versus managed convenience.',
+      },
+      {
+        id: 'faq-hubspot-lead-enrichment',
+        question: 'How do I enrich leads in HubSpot without paying per-contact credits?',
+        answer: 'Export the contact list from HubSpot as a CSV, run the enrichment locally with your own AI keys (Bricks handles research, email finding and qualification), then import the enriched CSV back into HubSpot. The enrichment cost is raw model tokens, not per-contact platform credits.',
       },
       {
         id: 'faq-email-tools-compatibility',
@@ -802,6 +845,20 @@ export const ENRICHMENT_PROVIDERS = {
         sourceName: 'GitHub - QwenLM',
         url: 'https://github.com/QwenLM',
         description: 'Open-weight foundation model weights and inference specifications for Qwen 3.8.',
+      },
+      {
+        id: 8,
+        title: 'Bright Data Open-Enrich (open-source enrichment repository)',
+        sourceName: 'GitHub - brightdata/open-enrich',
+        url: 'https://github.com/brightdata/open-enrich',
+        description: 'API-first open-source enrichment project maintained by Bright Data, referenced in the tools comparison above.',
+      },
+      {
+        id: 9,
+        title: 'Fire-Enrich (open-source enrichment by Firecrawl)',
+        sourceName: 'Firecrawl Blog',
+        url: 'https://firecrawl.dev/blog/fire-enrich',
+        description: 'Open-source enrichment tool built on Firecrawl web data APIs, referenced in the tools comparison above.',
       },
     ],
   },
