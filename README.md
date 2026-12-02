@@ -210,3 +210,7 @@ Open issues, pull requests, and forks are welcome. If you hit a site the Puppete
 ---
 
 *Bricks — your data, your machine, your keys.*
+
+## License
+
+Bricks is [AGPL-3.0](LICENSE). Use it, self-host it, modify it — free, forever. If you run it as a network service, you must release your modified source (that's what keeps the alternative actually open).
