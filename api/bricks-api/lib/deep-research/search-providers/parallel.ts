@@ -189,7 +189,11 @@ function sanitizeSchemaNode(
   if (Array.isArray(node.enum)) {
     out.enum = node.enum;
     out.type = typeof node.type === 'string' ? node.type : 'string';
-    return withNullableLeaf(out);
+    const nullable = withNullableLeaf(out);
+    if (Array.isArray(nullable.enum) && !nullable.enum.includes('null')) {
+      nullable.enum = [...nullable.enum, 'null'];
+    }
+    return nullable;
   }
 
   if (Array.isArray(node.anyOf)) {
@@ -687,7 +691,13 @@ async function runSearch(params: SearchProviderRunParams): Promise<SearchProvide
 
   const output =
     finalOutput ??
-    (status === 'completed' ? await fetchResultOutput(apiKey, runId, controller.signal) : undefined);
+    (status === 'completed'
+      ? await fetchResultOutput(
+          apiKey,
+          runId,
+          AbortSignal.timeout(Math.max(0, deadline - Date.now())),
+        )
+      : undefined);
   const content = (output as { content?: unknown } | undefined)?.content;
   const { records, text } = extractRecords(content);
 

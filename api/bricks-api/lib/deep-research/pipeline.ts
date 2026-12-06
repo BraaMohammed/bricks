@@ -72,6 +72,7 @@ export async function executeDeepResearchRun(
       outputSchema: input.outputSchema,
       targetCount: input.targetCount,
       ...(input.model ? { model: input.model } : {}),
+      ...(input.signal ? { abortSignal: input.signal } : {}),
     };
 
     const result = await runWithDeepResearchModel(input.model, () =>
@@ -158,5 +159,6 @@ async function runProviderPath(
   emitRunEvent(input.runId, {
     event: 'deep_research_completed',
     totalRecords: result.totalRecords,
+    ...(result.orchestratorFailed ? { orchestratorFailed: true as const } : {}),
   });
 }

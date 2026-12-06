@@ -100,6 +100,16 @@ function classifyEvent(payload: string): 'done' | 'token' | 'error' | 'other' {
   return 'other';
 }
 
+export function classifySseEvent(event: string): 'done' | 'token' | 'error' | 'other' {
+  const dataLines: string[] = [];
+  for (const line of event.split('\n')) {
+    if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+  }
+  if (dataLines.length === 0) return 'other';
+  const payload = dataLines.join('\n');
+  return classifyEvent(payload);
+}
+
 interface OpenedStream {
   reader: ReadableStreamDefaultReader<Uint8Array>;
   buffered: Uint8Array[];
@@ -155,11 +165,30 @@ async function openProviderStream(
     clearTimeout(firstTokenTimer);
     // Read only a short error snippet, and never let a slow/trickling error
     // body stall the failover — an error response means fail over NOW.
-    const snippet = await Promise.race([
-      res.text().then((t) => t.slice(0, 200)).catch(() => ''),
-      sleep(3_000).then(() => '<error body read timed out>'),
-    ]);
-    await res.body?.cancel().catch(() => {});
+    let snippet = '<error body read timed out>';
+    const errorBody = res.body;
+    if (errorBody) {
+      try {
+        const errorReader = errorBody.getReader();
+        const errorDecoder = new TextDecoder();
+        let errorText = '';
+        const deadline = Date.now() + 3_000;
+        while (errorText.length < 200) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          const chunk = await Promise.race([
+            errorReader.read(),
+            sleep(remaining).then(() => null),
+          ]);
+          if (!chunk || chunk.done) break;
+          errorText += errorDecoder.decode(chunk.value, { stream: true });
+        }
+        await errorReader.cancel().catch(() => {});
+        snippet = errorText.slice(0, 200) || '<error body read timed out>';
+      } catch {
+        snippet = '<error body read failed>';
+      }
+    }
     console.warn(
       `  ⚠️  [waterfall-stream] ${provider.displayName} returned HTTP ${res.status} (${elapsed()}): ${snippet}`,
     );
@@ -195,14 +224,10 @@ async function openProviderStream(
         const event = sseBuffer.slice(0, sep);
         sseBuffer = sseBuffer.slice(sep + 2);
 
-        for (const line of event.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          const kind = classifyEvent(payload);
-          if (kind === 'done') sawDone = true;
-          else if (kind === 'token') tokenSeen = true;
-          else if (kind === 'error') streamError = payload.slice(0, 300);
-        }
+        const kind = classifySseEvent(event);
+        if (kind === 'done') sawDone = true;
+        else if (kind === 'token') tokenSeen = true;
+        else if (kind === 'error') streamError = event.slice(0, 300);
       }
     }
   } catch (err) {
@@ -250,9 +275,10 @@ function buildSseStream(opened: OpenedStream): ReadableStream<Uint8Array> {
   const state = { sawDone: initialSawDone };
   let sseBuffer = '';
   let cancelled = false;
+  const scanDecoder = new TextDecoder();
 
   const scanForDone = (bytes: Uint8Array): void => {
-    sseBuffer = (sseBuffer + new TextDecoder().decode(bytes)).replace(/\r\n/g, '\n');
+    sseBuffer = (sseBuffer + scanDecoder.decode(bytes, { stream: true })).replace(/\r\n/g, '\n');
     let sep: number;
     while ((sep = sseBuffer.indexOf('\n\n')) !== -1) {
       const event = sseBuffer.slice(0, sep);

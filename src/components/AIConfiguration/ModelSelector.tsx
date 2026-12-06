@@ -79,7 +79,7 @@ export const ModelSelector = ({
 }: ModelSelectorProps) => {
   const [fetchingModels, setFetchingModels] = useState(false);
   const [customModels, setCustomModels] = useState<string[]>([]);
-  const openCodeGo = useOpenCodeGoModels();
+  const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
   const isCustomProvider = provider.startsWith('custom:') && !!customProvider;
 
   // Get description text based on provider and state

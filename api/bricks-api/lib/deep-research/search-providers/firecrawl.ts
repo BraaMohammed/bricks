@@ -327,7 +327,7 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
         method: 'POST',
         path: '/agent',
         body: {
-          prompt,
+          prompt: prompt.slice(0, 10_000),
           ...(schema ? { schema } : {}),
           effort: effortFor(level),
           maxCredits: maxCredits(),

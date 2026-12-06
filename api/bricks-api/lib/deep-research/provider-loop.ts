@@ -15,6 +15,7 @@
 
 import { getDeepResearchCaps } from './env';
 import { emitRunEvent } from './event-bus';
+import { createRecordCheckpointer } from './record-checkpoint';
 import {
   streamChat,
   type OpenAiMessage,
@@ -53,6 +54,36 @@ const AGENTIC_SEARCH_TOOL = {
 
 const MAX_RESULT_ROWS_FOR_PROMPT = 10;
 const MIN_TURN_REMAINING_MS = 2_000;
+
+function remainingMs(deadline: number): number {
+  return Math.max(0, deadline - Date.now());
+}
+
+function combinedSignal(
+  deadline: number,
+  parent?: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timeout = setTimeout(
+    () =>
+      controller.abort(new Error('Deep Research Run wall-clock cap reached')),
+    remainingMs(deadline),
+  );
+
+  const onAbort = () => controller.abort(parent?.reason);
+  if (parent) {
+    if (parent.aborted) controller.abort(parent.reason);
+    else parent.addEventListener('abort', onAbort, { once: true });
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timeout);
+      parent?.removeEventListener('abort', onAbort);
+    },
+  };
+}
 
 function providerLoopSystemPrompt(
   providerLabel: string,
@@ -167,14 +198,16 @@ export interface ProviderLoopInput {
 export interface ProviderLoopResult {
   totalRecords: number;
   searchCalls: number;
+  orchestratorFailed?: true;
 }
 
 /**
- * Runs the agentic loop to completion. Does not throw past its own failures
- * except when the Orchestrator LLM itself fails: Search Provider call errors
- * are fed back as tool results so the Orchestrator may retry within the
- * budget. Persists the deduplicated table and returns its size; the caller
- * emits `deep_research_completed` / `deep_research_failed`.
+ * Runs the agentic loop to completion. Does not throw: Search Provider call
+ * errors are fed back as tool results so the Orchestrator may retry within
+ * the budget, and a failed Orchestrator turn is retried once before the loop
+ * stops and the run completes on what was collected (result carries
+ * `orchestratorFailed`). Persists the deduplicated table and returns its
+ * size; the caller emits `deep_research_completed` / `deep_research_failed`.
  */
 export async function runProviderLoop(
   input: ProviderLoopInput,
@@ -202,34 +235,52 @@ export async function runProviderLoop(
   ];
 
   const collected: unknown[] = [];
+  const checkpointer = createRecordCheckpointer(
+    input.runId,
+    input.outputSchema,
+    caps.maxRecords,
+  );
   let searchCalls = 0;
   let invalidCallStreak = 0;
   let budgetExhaustedTurns = 0;
+  let failedTurn = false;
 
-  while (Date.now() < deadline) {
-    let turn;
+  const startTurn = (turnSignal: AbortSignal) =>
+    streamChat({
+      messages,
+      // The tool stays declared even past the budget: exhausting it through
+      // the tool-result protocol keeps DeepSeek-family models from writing
+      // DSML tool syntax into visible content.
+      tools: [AGENTIC_SEARCH_TOOL],
+      onTextDelta: (text) =>
+        emitRunEvent(input.runId, {
+          event: 'orchestrator_token_delta',
+          text,
+        }),
+      abortSignal: turnSignal,
+      maxTokens: 1_200,
+      temperature: 0.3,
+      model: input.model,
+    });
+
+  while (Date.now() < deadline && !failedTurn) {
+    const { signal: turnSignal, cleanup: cleanupTurn } = combinedSignal(
+      deadline,
+      input.signal,
+    );
+    let turn: Awaited<ReturnType<typeof startTurn>> | null = null;
     try {
-      turn = await streamChat({
-        messages,
-        // The tool stays declared even past the budget: exhausting it through
-        // the tool-result protocol keeps DeepSeek-family models from writing
-        // DSML tool syntax into visible content.
-        tools: [AGENTIC_SEARCH_TOOL],
-        onTextDelta: (text) =>
-          emitRunEvent(input.runId, {
-            event: 'orchestrator_token_delta',
-            text,
-          }),
-        abortSignal: input.signal,
-        maxTokens: 1_200,
-        temperature: 0.3,
-        model: input.model,
-      });
-    } catch (err) {
-      throw new Error(
-        `Orchestrator turn failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      try {
+        turn = await startTurn(turnSignal);
+      } catch {
+        turn = await startTurn(turnSignal);
+      }
+    } catch {
+      failedTurn = true;
+    } finally {
+      cleanupTurn();
     }
+    if (failedTurn || !turn) break;
 
     const calls = turn.toolCalls.filter(
       (call) => call.name === AGENTIC_SEARCH_TOOL.function.name,
@@ -267,6 +318,8 @@ export async function runProviderLoop(
         function: { name: call.name, arguments: call.arguments },
       })),
     });
+
+    const turnRecords: ResearchRecord[] = [];
 
     for (const call of calls) {
       if (searchCalls >= input.maxSearches || Date.now() >= deadline) {
@@ -311,7 +364,10 @@ export async function runProviderLoop(
         caps,
         signal: input.signal,
         outputSchema: input.outputSchema,
-        onRecord: (record) => collected.push(record),
+        onRecord: (record) => {
+          collected.push(record);
+          turnRecords.push(record);
+        },
       });
 
       messages.push({
@@ -320,17 +376,25 @@ export async function runProviderLoop(
         tool_call_id: call.id,
       });
     }
+
+    if (turnRecords.length > 0) {
+      await checkpointer.checkpoint(turnRecords);
+    }
   }
 
   const deduped = dedupeRecords(collected, input.outputSchema);
   const records = deduped.slice(
     0,
-    Math.max(1, Math.floor(input.targetCount)),
+    Math.min(caps.maxRecords, Math.max(1, Math.floor(input.targetCount))),
   );
 
   await replaceRunRecords(input.runId, records);
 
-  return { totalRecords: records.length, searchCalls };
+  return {
+    totalRecords: records.length,
+    searchCalls,
+    ...(failedTurn ? { orchestratorFailed: true as const } : {}),
+  };
 }
 
 interface OneProviderSearchInput {
@@ -345,7 +409,7 @@ interface OneProviderSearchInput {
   deadline: number;
   caps: ReturnType<typeof getDeepResearchCaps>;
   signal?: AbortSignal;
-  onRecord: (record: unknown) => void;
+  onRecord: (record: ResearchRecord) => void;
 }
 
 /**

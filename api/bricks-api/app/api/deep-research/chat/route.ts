@@ -82,8 +82,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const existing = requestedRunId ? await getRun(requestedRunId) : null;
 
     const firstUserMessage =
-      messages.find((message) => message.role === 'user')?.content ??
-      messages[0].content;
+      messages.find((message) => message.role === 'user')?.content ?? '';
     const goal = firstUserMessage.trim().slice(0, 2_000);
 
     const run = existing ?? (await createRun(goal));
@@ -95,12 +94,19 @@ export async function POST(request: NextRequest): Promise<Response> {
 
     const encoder = new TextEncoder();
 
+    let cancelled = false;
+
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         const send = (event: unknown) => {
-          controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify(event)}\n\n`),
-          );
+          if (cancelled) return;
+          try {
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify(event)}\n\n`),
+            );
+          } catch {
+            return;
+          }
         };
 
         try {
@@ -123,10 +129,14 @@ export async function POST(request: NextRequest): Promise<Response> {
           send({ event: 'chat_done', runId: run.id, reply: result.reply });
         } catch (err) {
           console.error('💥 [deep-research] chat failed:', err);
-          send({
-            event: 'chat_failed',
-            error: err instanceof Error ? err.message : String(err),
-          });
+          try {
+            send({
+              event: 'chat_failed',
+              error: err instanceof Error ? err.message : String(err),
+            });
+          } catch {
+            return;
+          }
         } finally {
           try {
             controller.close();
@@ -137,6 +147,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       },
 
       cancel() {
+        cancelled = true;
         // The Orchestrator turn finishes server-side even if the client goes
         // away; nothing to unregister here (no event bus listener attached).
       },

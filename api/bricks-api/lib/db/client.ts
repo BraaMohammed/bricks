@@ -16,6 +16,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle, type PgliteDatabase } from 'drizzle-orm/pglite';
+import { failStaleRuns } from '../deep-research/repository';
 import * as schema from './schema';
 
 export type Db = PgliteDatabase<typeof schema>;
@@ -88,7 +89,7 @@ export async function getDbClient(): Promise<DbClient> {
   if (!globalForDb.__bricksDb) {
     const pglite = new PGlite(DATA_DIR);
     const db = drizzle(pglite, { schema });
-    const ready = applyMigrations(pglite);
+    const ready = applyMigrations(pglite).then(() => failStaleRuns());
     globalForDb.__bricksDb = { pglite, db, ready };
   }
 

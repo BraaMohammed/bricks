@@ -25,6 +25,7 @@ const DeepResearch = () => {
   const phase = useDeepResearchStore((s) => s.phase);
   const records = useDeepResearchStore((s) => s.records);
   const totalRecords = useDeepResearchStore((s) => s.totalRecords);
+  const orchestratorFailed = useDeepResearchStore((s) => s.orchestratorFailed);
   const error = useDeepResearchStore((s) => s.error);
   const runId = useDeepResearchStore((s) => s.runId);
   const outputSchema = useDeepResearchStore((s) => s.outputSchema);
@@ -154,7 +155,9 @@ const DeepResearch = () => {
                         {doneCount} Record{doneCount === 1 ? '' : 's'} collected
                       </p>
                       <p className="mt-1 text-sm text-muted-foreground">
-                        Review the table, then push it into the grid to enrich it.
+                        {orchestratorFailed
+                          ? 'The Orchestrator agent failed — showing the records collected before the failure.'
+                          : 'Review the table, then push it into the grid to enrich it.'}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">

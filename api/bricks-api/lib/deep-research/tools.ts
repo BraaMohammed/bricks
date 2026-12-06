@@ -12,12 +12,9 @@
  * returned.
  */
 
-import { createTool, type Tool } from '@mastra/core/tools';
+import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { getSelfBaseUrl } from './env';
-import { getResearchSource } from './sources';
-
-type DeepResearchTool = Tool<any>;
 
 const MAX_SEARCH_RESULTS = 10;
 const MAX_READER_CHARS = 8_000;
@@ -185,7 +182,7 @@ const readPageTool = createTool({
   },
 });
 
-const apifyActorRunTool = createTool({
+export const apifyActorRunTool = createTool({
   id: 'apify_actor_run',
   description:
     'Run one configured Apify actor synchronously and return up to 25 dataset items. Only actor ids listed in APIFY_ACTORS are allowed.',
@@ -212,9 +209,13 @@ const apifyActorRunTool = createTool({
     const token = process.env.APIFY_API_TOKEN?.trim();
     if (!token) return { error: 'APIFY_API_TOKEN is not configured.' };
 
-    const endpoint = `https://api.apify.com/v2/acts/${encodeURIComponent(
-      requested,
-    )}/run-sync-get-dataset-items?token=${encodeURIComponent(token)}`;
+    const encodedActorId = requested
+      .split('/')
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+    const endpoint = `https://api.apify.com/v2/acts/${encodedActorId}/run-sync-get-dataset-items?token=${encodeURIComponent(
+      token,
+    )}`;
 
     const response = await postJson('Apify actor run', endpoint, input ?? {}, {
       timeoutMs: APIFY_TIMEOUT_MS,
@@ -231,7 +232,7 @@ const apifyActorRunTool = createTool({
   },
 });
 
-const apolloPeopleSearchTool = createTool({
+export const apolloPeopleSearchTool = createTool({
   id: 'apollo_people_search',
   description:
     'Search Apollo public people profiles. Returns profile search results only; this endpoint provides no emails or phone numbers.',
@@ -295,31 +296,3 @@ const apolloPeopleSearchTool = createTool({
     return { people };
   },
 });
-
-// ── Factory ──────────────────────────────────────────────────────────────────
-
-/**
- * The tools available to Search Sub-Agents in this environment. API-gated
- * tools are omitted entirely when their credentials are not configured.
- */
-export function createDeepResearchTools(): Record<string, DeepResearchTool> {
-  const tools: Record<string, DeepResearchTool> = {
-    web_search: webSearchTool,
-    read_page: readPageTool,
-  };
-
-  if (getResearchSource('apollo-api')?.isAvailable()) {
-    tools.apollo_people_search = apolloPeopleSearchTool;
-  }
-
-  if (getResearchSource('apify')?.isAvailable()) {
-    tools.apify_actor_run = apifyActorRunTool;
-  }
-
-  return tools;
-}
-
-/** Tool ids available to Search Sub-Agents in this environment. */
-export function deepResearchToolNames(): string[] {
-  return Object.keys(createDeepResearchTools());
-}

@@ -9,6 +9,7 @@
  */
 
 import {
+  bigint,
   jsonb,
   pgTable,
   text,
@@ -52,6 +53,7 @@ export const deepResearchRunMessages = pgTable(
       .references(() => deepResearchRuns.id, { onDelete: 'cascade' }),
     role: text('role').notNull(),
     content: text('content').notNull(),
+    messageOrder: bigint('message_order', { mode: 'number' }),
     createdAt: timestamp('created_at', { withTimezone: true })
       .defaultNow()
       .notNull(),

@@ -68,10 +68,7 @@ async function loadProviders(): Promise<ProvidersCache> {
       cache = { providers, loaded: true };
       return cache;
     })
-    .catch(() => {
-      cache = { ...cache, loaded: true };
-      return cache;
-    })
+    .catch(() => cache)
     .finally(() => {
       pendingRequest = null;
     });

@@ -112,6 +112,20 @@ function withAuthHint(payload: unknown, status: number): unknown {
   return { error: { message: hint, type: 'authentication_error' } };
 }
 
+function upstreamTimeoutMs(): number {
+  const raw = process.env.OPENCODE_GO_UPSTREAM_TIMEOUT_MS;
+  const parsed = raw !== undefined && raw.trim() !== '' ? Number(raw) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 300_000;
+}
+
+export async function fetchUpstream(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = upstreamTimeoutMs(),
+): Promise<Response> {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+}
+
 // ── GET /api/ai/opencode-go/models | status ──────────────────────────────────
 
 export async function GET(_request: NextRequest, context: RouteContext): Promise<Response> {
@@ -138,7 +152,7 @@ export async function GET(_request: NextRequest, context: RouteContext): Promise
     if (key) headers.Authorization = `Bearer ${key}`;
 
     try {
-      const upstream = await fetch(modelsUrl(), {
+      const upstream = await fetchUpstream(modelsUrl(), {
         method: 'GET',
         headers,
         cache: 'no-store',
@@ -209,7 +223,7 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
 
   let upstream: Response;
   try {
-    upstream = await fetch(chatCompletionsUrl(), {
+    upstream = await fetchUpstream(chatCompletionsUrl(), {
       method: 'POST',
       headers: sessionHeaders(request),
       body: JSON.stringify(body),
@@ -232,7 +246,6 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
         ...corsHeaders,
         'Content-Type': upstream.headers.get('content-type') ?? 'text/event-stream',
         'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
       },
     });
