@@ -22,6 +22,209 @@ export const AUTHORS: Record<string, Author> = {
 
 export const BLOG_POSTS: BlogPost[] = [
   {
+    slug: 'clay-com-pricing-data-credits-actions',
+    title: 'Clay.com Pricing in 2026: Data Credits, Actions, and What You Actually Pay',
+    description: 'Clay.com pricing explained for 2026: the four plans, the separate Data Credits and Actions meters, rollover rules, top-up premiums, and how to estimate a bill before you run the campaign.',
+    publishedAt: '2026-12-06',
+    updatedAt: '2026-12-06',
+    readTime: '10 min read',
+    category: 'Guides & Concepts',
+    tags: ['Clay Pricing', 'Data Credits', 'Lead Enrichment', 'GTM Tools', 'Open Source'],
+    author: AUTHORS.braa,
+    definitionBlock: {
+      term: 'Clay.com pricing',
+      definition: 'is a subscription built on two independent meters, where Data Credits buy contact and company data from Clay\'s marketplace and Actions pay for every enrichment or workflow step the platform executes.',
+      whyItMatters: 'Both meters grow with your list, so campaign budget can be spent before the list has proven anything.',
+      contextDate: 'December 2026',
+    },
+    keyTakeaways: ['Clay.com pricing runs two meters: Data Credits buy marketplace data, Actions pay for platform execution.', 'The Free plan includes 500 Actions and 100 Data Credits per month with a 200-row table cap.', 'Launch costs $185 per month monthly and $167 annually for 15,000 Actions and 2,500 Data Credits.', 'Bringing your own API keys removes Data Credit costs but never removes the Actions meter.', 'Unused credits roll over at 15% of the annual amount on Launch and Growth, never on Free.'],
+    introduction: ['Clay.com pricing is not one number. It is a subscription, a data meter, and an execution meter, and all three move in the same direction as your prospect list grows. A team that budgets from the plan name alone usually discovers the second and third cost lines after the campaign has already run.', 'This guide reads the plan structure directly from Clay\'s own pricing page rather than from a rounded summary. Every plan figure below was collected from clay.com/pricing on 6 December 2026, and each figure is quoted next to the meter it belongs to so the arithmetic stays honest.', 'The goal is not to argue that Clay is expensive. The goal is to make a Clay bill predictable before it arrives, and to show what a cheaper alternative to Clay would actually have to remove to be cheaper.'],
+    evidencePanels: [
+      {
+        id: 'evidence-clay-plan-prices',
+        title: 'Clay Plan Prices and Meter Allotments',
+        claim: 'Clay\'s Launch plan costs $185 per month on monthly billing and $167 per month on annual billing, for 15,000 Actions and 2,500 Data Credits per month.',
+        methodology: 'Direct read of the plan cards and the pricing FAQ on clay.com/pricing on 6 December 2026, with both the monthly and the annual toggles inspected, then the card allotments checked against the same figures repeated in Clay\'s FAQ text.',
+        sourceName: 'Clay Official Pricing Page',
+        sourceUrl: 'https://www.clay.com/pricing',
+        dateCollected: '2026-12-06',
+        limitations: 'Prices change without notice. The dollar values are rounded to the nearest unit, exclude sales tax, and do not reflect negotiated annual prepayment. Allotments are the plan base, before top-ups.',
+      },
+      {
+        id: 'evidence-clay-rollover',
+        title: 'Rollover and Top-Up Terms',
+        claim: 'Unused credits roll over at 15% of annual credits on Launch and Growth, are not included on Free, and top-ups carry a 30% premium on both paid plans.',
+        methodology: 'Read from the credits economics comparison table on clay.com/pricing on 6 December 2026, which lists rollover, top-up premium, and credit budgeting as separate rows per plan.',
+        sourceName: 'Clay Official Pricing Page',
+        sourceUrl: 'https://www.clay.com/pricing',
+        dateCollected: '2026-12-06',
+        limitations: 'The table describes annual allotments as displayed on the page. Enterprise rollover is listed as custom and is not published, so nothing here applies to a negotiated contract.',
+      },
+    ],
+    contentSections: [
+      {
+        heading: 'What Are Data Credits and Actions on Clay?',
+        paragraphs: ['Data Credits buy data. Every work email, phone number, and company record that Clay retrieves from its marketplace of more than 150 providers is paid for in Data Credits. The meter tracks how much third-party data you consume.', 'Actions buy execution. Running a table row, calling an AI model, and pushing a record to another system are each metered as an Action. The meter tracks how much work the platform performs on your behalf.', 'Clay states the split in its own words on the pricing page: Data Credits buy data and AI from vendors in the marketplace, while Actions measure platform usage through enrichment and go-to-market execution. Because the two meters are separate, a single row that both looks up an email and asks a model a question spends from both balances at once.', 'That separation is the part buyers underestimate. The subscription line answers how many seats and features you get. It does not answer how much data you will buy, and it does not answer how many metered steps your workflow contains.'],
+        callout: {
+          type: 'note',
+          title: 'The one published exception',
+          text: 'Clay\'s own FAQ states that if you bring your own API keys for third-party data, you skip Data Credit costs entirely. The Actions meter and the platform subscription still apply, which is why a bring-your-own-key setup reduces the bill without removing the platform fee.',
+        },
+      },
+      {
+        heading: 'Every Clay Plan, Read From the Live Pricing Page',
+        paragraphs: ['Free includes 500 Actions and 100 Data Credits per month, displayed on the plan card as 6,000 Actions and 1,200 Data Credits per year. Unlimited seats and tables are allowed, but a single table caps at 200 rows. Phone number enrichment, job change signals, custom functions, and native email campaigns are not included.', 'Launch starts at $185 per month on monthly billing and $167 per month on annual billing. The card breaks that figure into meters: $54 per month buys 180,000 Actions per year, and $113 per month buys 30,000 Data Credits per year, for a base of 15,000 Actions and 2,500 Data Credits per month. Launch raises the table cap to 50,000 rows and adds phone enrichment, job change signals, custom functions, and email campaign integrations.', 'Growth starts at $495 per month on monthly billing and $446 per month on annual billing, from $185 per month of Actions volume and $261 per month of Data Credits, for a base of 40,000 Actions and 6,000 Data Credits per month. Growth adds CRM auto-sync and enrichment, HTTP API integrations, webhook automation, web intent signals, 250,000-row imports from a CRM or warehouse, and priority support.', 'Enterprise is quoted rather than listed, with 100,000 or more Data Credits and 200,000 or more Actions per month, single sign-on, role-based access control, warehouse syncs, and a 15-minute source refresh instead of the daily refresh on the lower plans.'],
+        callout: {
+          type: 'stat',
+          title: 'The quiet ceiling is rows, not volume',
+          text: 'Free stops at 200 rows per table and Launch stops at 50,000. Bulk enrichment above 50,000 records is Enterprise only, so list size decides which plan you need before monthly volume does.',
+        },
+      },
+      {
+        heading: 'What Rollover, Top-Ups and Overage Actually Cost',
+        paragraphs: ['Rollover is smaller than most buyers assume. Clay\'s pricing table lists rollover as 15% of annual credits on Launch and Growth, excluded entirely on Free, and custom on Enterprise. An unused month is mostly a spent month.', 'Top-ups cost a 30% premium on Launch and Growth. Buying more of the same meter mid-campaign is always more expensive per unit than the allotment you already had, which means the cheapest moment to size a plan correctly is before the first run.', 'Annual plans release all credits up front, and that changes the failure mode. A team can consume a year of data budget in one quarter and then pay the top-up premium for the remaining nine months, which is a worse outcome than a slightly oversized monthly plan.', 'Two balances also mean two ways to run out, and each one fails differently. An exhausted Data Credits balance stops new lookups. An exhausted Actions balance stops execution, including workflows that would not have bought any new data.'],
+      },
+      {
+        heading: 'How to Estimate a Clay Bill Before You Run Anything',
+        paragraphs: ['Start from the row count you will actually process this month, not the size of your database. A 10,000-row list on Launch at the base allotment already represents 40% of the monthly Actions budget if each row costs a single Action, and most workflows cost more than one.', 'Then count the metered steps per row rather than the fields you want. Three provider lookups and one AI prompt are four separate charges, and the second and third lookups are usually the ones that add nothing to the decision you are trying to make.', 'Data Credits behave differently because they are consumed per field, not per row. Ten thousand rows asking for a verified email and a phone number is two different credit volumes, and phone enrichment is excluded on Free for exactly that reason.', 'The control that costs nothing is to test on 200 rows first. It is the Free plan\'s table cap and the cheapest experiment in the category, and it converts an estimate into a measurement before the budget commit.'],
+        callout: {
+          type: 'tip',
+          title: 'Price the decision, not the table',
+          text: 'If two of three lookups never change your targeting, deleting them halves the campaign cost with no loss of quality. Cheapest optimisation in outbound, and it happens before any tool invoice.',
+        },
+      },
+      {
+        heading: 'What a Cheaper Alternative to Clay Has to Beat',
+        paragraphs: ['The search phrase cheaper alternative to Clay hides a specific question: cheaper on which meter? A tool that removes the subscription but still meters data is not cheaper, it is a different invoice with the same shape.', 'Bricks (usebricks.xyz), the open-source Clay alternative, removes both meters by moving the work onto your own machine. The CSV stays in your browser, model calls go to your own API key at wholesale token prices, and there is no platform credit to buy at all. The repository is public and licensed AGPL-3.0, so the billing model can be audited rather than trusted.', 'What that architecture does not do is send email, run a managed data marketplace, or synchronise a CRM. Those jobs keep their own tools, and a buyer comparing the two products on feature count will find Clay ahead on all three.', 'The honest framing is narrower. If your cost is dominated by metered execution on data you already own, a local, bring-your-own-key tool removes the meter that produced the cost. If your cost is dominated by buying provider data you do not have, Clay\'s marketplace is the thing you are paying for and no local tool replaces it.'],
+      },
+    ],
+    howToSteps: {
+      title: 'How to Estimate a Clay Bill in Four Steps',
+      steps: [
+        {
+          stepNumber: 1,
+          verbTitle: 'Count the rows you will process this month',
+          description: 'Count records you will actually enrich in the current billing cycle, not records in the database, because the meters charge on processing.',
+        },
+        {
+          stepNumber: 2,
+          verbTitle: 'Count the metered steps each row needs',
+          description: 'List every provider lookup and every AI call a row triggers, then add them, because Actions meter each step rather than each row.',
+        },
+        {
+          stepNumber: 3,
+          verbTitle: 'Map both counts onto the plan allotments',
+          description: 'Compare the totals against 15,000 Actions and 2,500 Data Credits on Launch, or 40,000 and 6,000 on Growth, and check the table row cap first.',
+        },
+        {
+          stepNumber: 4,
+          verbTitle: 'Decide before you need a top-up',
+          description: 'Size the plan one tier above your estimate if top-ups at a 30% premium would otherwise be needed mid-cycle, and test on 200 rows before the first full run.',
+        },
+      ],
+    },
+    comparisonTable: {
+      title: 'Bricks vs Clay: Pricing Structure Compared',
+      competitorName: 'Clay',
+      rows: [
+        {
+          feature: 'Monthly platform fee',
+          bricks: '$0, open source under AGPL-3.0',
+          competitor: 'Free tier, Launch from $185/mo, Growth from $495/mo, Enterprise quoted',
+          highlight: true,
+        },
+        {
+          feature: 'Data meter',
+          bricks: 'None, no marketplace credits to buy',
+          competitor: 'Data Credits per field, from 150+ providers',
+        },
+        {
+          feature: 'Execution meter',
+          bricks: 'None, your own API key pays for model tokens',
+          competitor: 'Actions per step, 15,000/mo on Launch',
+        },
+        {
+          feature: 'Where the data lives',
+          bricks: 'Your browser, nothing stored on a vendor server',
+          competitor: 'Vendor cloud workspace',
+        },
+        {
+          feature: 'Bulk enrichment over 50,000 rows',
+          bricks: 'Limited by your machine, not by plan tier',
+          competitor: 'Enterprise only',
+          highlight: true,
+        },
+        {
+          feature: 'CRM sync and HTTP API',
+          bricks: 'Not included, export CSV to your own stack',
+          competitor: 'Growth plan and above',
+        },
+        {
+          feature: 'Email sending',
+          bricks: 'Not included, export to your sender',
+          competitor: 'Included from Launch',
+        },
+        {
+          feature: 'Best for',
+          bricks: 'Teams whose cost is metered execution on lists they already own',
+          competitor: 'Teams buying managed provider data and CRM workflows',
+          highlight: true,
+        },
+      ],
+      verdict: 'Bricks removes both meters for teams that already have their lists and only need enrichment and copy. Clay remains the stronger product when the value is the managed data marketplace, CRM sync, and sending in one workspace.',
+    },
+    faqs: [
+      {
+        id: 'faq-clay-cost-per-month',
+        question: 'How much does Clay.com cost per month?',
+        answer: 'Clay charges $185 per month for Launch and $495 per month for Growth on monthly billing. Annual billing lowers those to $167 and $446. Free costs nothing with 500 Actions and 100 Data Credits per month. Enterprise is quoted and not published.',
+      },
+      {
+        id: 'faq-data-credits-vs-actions',
+        question: 'What is the difference between Data Credits and Actions?',
+        answer: 'Data Credits pay for third-party data bought from Clay\'s marketplace, such as verified emails, phone numbers, and company records. Actions meter the platform\'s own work, including table runs, model calls, and workflow steps. One enriched row can spend from both meters.',
+      },
+      {
+        id: 'faq-do-clay-credits-roll-over',
+        question: 'Do unused Clay credits roll over?',
+        answer: 'On Launch and Growth, unused credits roll over at 15% of the annual allotment. The Free plan has no rollover at all. Enterprise rollover is negotiated. Most of an unused month is lost rather than banked, so size the plan to real volume.',
+      },
+      {
+        id: 'faq-clay-byok-cheaper',
+        question: 'Does bringing my own API key make Clay cheaper?',
+        answer: 'Partly. Clay\'s FAQ confirms that bringing your own API keys for third-party data removes Data Credit costs entirely, but the Actions meter and the subscription fee still apply. The saving is real but capped at one of the two meters.',
+      },
+      {
+        id: 'faq-cheaper-clay-alternative',
+        question: 'What is a cheaper alternative to Clay for enrichment?',
+        answer: 'Bricks (usebricks.xyz) is a free, open-source alternative that runs enrichment in your browser using your own API key, with no subscription and no credit meter. It does not include a managed data marketplace, CRM sync, or email sending.',
+      },
+    ],
+    citations: [
+      {
+        id: 1,
+        title: 'Clay Pricing, Plan Comparison and Credits Economics',
+        sourceName: 'Clay.com',
+        url: 'https://www.clay.com/pricing',
+        description: 'Plan tiers, Data Credits and Actions allotments, row caps, rollover percentages, top-up premiums, and the bring-your-own-key exception. All pricing figures in this article were read from this page on 6 December 2026.',
+      },
+      {
+        id: 2,
+        title: 'Bricks Open-Source Repository',
+        sourceName: 'GitHub, BraaMohammed/bricks',
+        url: 'https://github.com/BraaMohammed/bricks',
+        description: 'Source code and documentation for the local, browser-based enrichment tool referenced in the comparison.',
+      },
+      {
+        id: 3,
+        title: 'Bricks License (GNU AGPL-3.0)',
+        sourceName: 'GitHub, BraaMohammed/bricks',
+        url: 'https://github.com/BraaMohammed/bricks/blob/main/LICENSE',
+        description: 'The full AGPL-3.0 licence text at the repository root, confirming self-hosting and modification rights.',
+      },
+    ],
+  },
+  {
     slug: 'open-source-is-distribution-not-charity',
     title: 'Open Source Is Distribution, Not Charity: Why Free Code Outperformed Two Paid Products',
     description:
