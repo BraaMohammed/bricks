@@ -22,6 +22,220 @@ export const AUTHORS: Record<string, Author> = {
 
 export const BLOG_POSTS: BlogPost[] = [
   {
+    slug: 'cold-email-tools-guide',
+    title: 'Cold Email Tools in 2026: What Sends, What Enriches, and Where the Cost Sits',
+    description: 'Cold email tools in 2026 split into three jobs: finding prospects, writing copy, and delivering from warmed inboxes. Here is what Instantly, Smartlead, Apollo and Clay each charge for, and how to split the stack without paying twice.',
+    publishedAt: '2026-12-06',
+    updatedAt: '2026-12-06',
+    readTime: '9 min read',
+    category: 'Guides & Concepts',
+    tags: ['Cold Email', 'Outbound Sales', 'Instantly', 'Smartlead', 'Open Source'],
+    author: AUTHORS.braa,
+    definitionBlock: {
+      term: 'Cold email tools',
+      definition: 'are software that finds prospect contact data, writes personalised copy, and delivers the message from warmed sending inboxes, and most products cover only one or two of those three jobs.',
+      whyItMatters: 'Buying one tool expecting all three is why teams discover the missing job after the first campaign returns nothing.',
+      contextDate: 'December 2026',
+    },
+    keyTakeaways: ['Cold email splits into three jobs: finding prospects, writing copy, and delivering from warmed inboxes.', 'Instantly charges $47 per month for 5,000 sends and $107 for 125,000 sends.', 'Smartlead starts at $32 per month for 6,000 sends and 2,000 verified prospect emails.', 'Apollo bundles prospecting and sequencing but meters data through credits per seat.', 'Bricks (usebricks.xyz) enriches and writes outreach but does not send email at all.'],
+    introduction: ['Cold email tools are sold as platforms and bought as one of three jobs. Finding prospects, writing something worth replying to, and delivering the message from an inbox that does not get filtered are three different problems with three different cost models, and almost every product is strong at one of them.', 'The confusion is expensive because the overlap looks like savings. A sender that also claims enrichment, an enrichment tool that also claims sequencing, and a data platform that claims all three each justify a higher plan tier than the job they are actually doing for you.', 'This guide separates the three jobs, quotes what the senders and the enrichers charge as of 6 December 2026, and ends with the split that costs least at small volume.'],
+    evidencePanels: [
+      {
+        id: 'evidence-sender-prices',
+        title: 'Sender Plan Prices and Volume Tiers',
+        claim: 'Instantly\'s Growth plan costs $47 per month with 5,000 emails, and Smartlead\'s Base plan costs $32 per month with 6,000 sends and 2,000 verified prospect emails.',
+        methodology: 'Direct read of instantly.ai/pricing and smartlead.ai/pricing on 6 December 2026, recording plan name, monthly price, monthly email allowance, and contact or verified-email allowance where the vendor published one.',
+        sourceName: 'Instantly and Smartlead Official Pricing Pages',
+        sourceUrl: 'https://instantly.ai/pricing',
+        dateCollected: '2026-12-06',
+        limitations: 'Both pages carry a monthly and a yearly toggle and both display a discounted yearly rate beside the monthly price. The figures recorded here are the ones shown on the default monthly view. Sending volume also depends on inbox count and warmup state, not on plan tier alone.',
+      },
+      {
+        id: 'evidence-three-jobs',
+        title: 'Which Job Each Platform Actually Covers',
+        claim: 'Clay meters data and execution but sends email only from its Launch tier upward, while Instantly and Smartlead send mail and treat data lookup as a separate purchase.',
+        methodology: 'Read of each vendor\'s live plan comparison on 6 December 2026, recording whether data enrichment, AI copywriting, inbox warmup, and native sending appear as included plan features at each tier.',
+        sourceName: 'Clay, Instantly and Smartlead Pricing Pages',
+        sourceUrl: 'https://www.clay.com/pricing',
+        dateCollected: '2026-12-06',
+        limitations: 'Plan feature names differ across vendors and are not defined identically. A feature listed as included may still consume credits or actions under a separate meter, so the plan table cannot be read as a flat cost.',
+      },
+    ],
+    contentSections: [
+      {
+        heading: 'The Three Jobs Inside One Purchase',
+        paragraphs: ['The first job is data. You need a verified work email, a company domain, a title, and enough context to write one specific sentence. This job is metered by records and by fields, and its cost scales with list size.', 'The second job is the message. You need a first line worth reading and a body short enough to be read on a phone. This job is metered by nothing at all if you write it yourself, and by AI calls or seat limits if a tool writes it.', 'The third job is delivery. You need warmed sending inboxes, a rotation that keeps volume under provider thresholds, and bounce monitoring that stops a bad list from taking the domain down. This job is metered by mailboxes and by sending volume, and it is the one job a data tool cannot fake.'],
+        callout: {
+          type: 'note',
+          title: 'The job with the highest cost of failure',
+          text: 'Enrichment errors cost money. Sending errors cost the domain. That asymmetry is why delivery is usually the last thing to optimise and the first thing to buy properly.',
+        },
+      },
+      {
+        heading: 'Senders: What Instantly and Smartlead Charge',
+        paragraphs: ['Instantly sells sending volume and inbox management together. Growth costs $47 per month with unlimited email accounts, unlimited warmup, 1,000 uploaded contacts, and 5,000 emails per month. Hypergrowth costs $107 per month with 25,000 contacts and 125,000 emails. Light Speed costs $358 per month with 100,000 contacts and 500,000 emails. Enterprise is quoted.', 'Smartlead prices on a different axis by bundling verified prospect emails into the plan. Base costs $32 per month with 2,000 contacts, 6,000 sends, and 2,000 verified emails. Pro costs $78 per month with 30,000 contacts, 90,000 sends, and 30,000 verified emails. Unlimited Smart costs $144 per month with 150,000 sends and 50,000 verified emails, and Unlimited Prime costs $315 per month with 500,000 sends and 170,000 verified emails.', 'The comparison that matters is not the headline price. It is whether you are buying mailboxes or buying verified contacts, because a plan that includes 2,000 verified emails is really a small enrichment budget with sending attached.'],
+      },
+      {
+        heading: 'Enrichers: Where the Data Cost Hides',
+        paragraphs: ['Clay is the most flexible and the least predictable of the group. Free includes 500 Actions and 100 Data Credits per month with a 200-row table cap. Launch costs $185 per month on monthly billing for 15,000 Actions and 2,500 Data Credits, and email campaigns are included from that tier. Growth costs $495 per month for 40,000 Actions and 6,000 Data Credits and adds CRM sync and HTTP API access.', 'Apollo bundles the data and the sequence into one seat price. Basic costs $49 per seat per month billed annually with 30,000 credits, and Professional costs $79 per seat per month billed annually with 48,000 credits. The seat basis is the trap for a small team that sends a lot: three seats on Professional costs $237 per month before any additional credits.', 'Hunter sits at the cheap end of lookup. Starter costs $34 per month billed yearly for 24,000 credits with unlimited team members, and Growth costs $104 per month billed yearly for 120,000 credits. Hunter verifies every address it returns, but it does not write copy or send mail.'],
+      },
+      {
+        heading: 'Why Buying One Tool for Three Jobs Fails',
+        paragraphs: ['A single platform optimises for the job that justifies its highest tier, and the other two jobs get the thinnest version that keeps the feature list honest. Sending platforms write generic copy because a model prompt is not their product. Data platforms send mediocre mail because deliverability is not their product.', 'The failure is visible in the numbers, not in the features. If every plan delivers and none of them reply, the message is the problem and only the writing job can fix it. If replies arrive but land in spam, delivery is the problem and no amount of data quality fixes it.', 'Splitting the stack also splits the failure attribution, which is the real argument for it. Three tools with three bills make it obvious which job failed, and a single platform with one bill makes every failure look like a volume problem worth another tier.'],
+        callout: {
+          type: 'warning',
+          title: 'Do not rent the thinking',
+          text: 'A tool can generate 500 personalised messages before lunch. Nothing in that pipeline answers whether the message had a reason to exist, and that question is cheaper to answer before sending than after.',
+        },
+      },
+      {
+        heading: 'The Split That Costs Least at Small Volume',
+        paragraphs: ['At under five thousand sends per month, the cheapest stack is a free enrichment and writing layer plus the smallest sender plan that covers your volume. Instantly Growth at $47 per month or Smartlead Base at $32 per month sits under most early campaigns, and neither requires a data subscription beside it.', 'Bricks (usebricks.xyz), the open-source Clay alternative, covers the data and writing jobs for free. It enriches CSV rows and writes openers in your browser using your own API key, then exports a clean file. It does not send email and it does not warm inboxes, so it is a complement to a sender rather than a replacement for one.', 'The stack only becomes worth consolidating when volume makes the seat maths irrelevant. Above a hundred thousand sends a month, the saving from one integrated platform usually exceeds the cost of the extra data credits, and the operational simplicity starts to win.', 'Below that, the honest arithmetic is a free exporter, a cheap sender, and one paid decision: whether your list is good enough that more of it is worth buying.'],
+      },
+    ],
+    howToSteps: {
+      title: 'How to Split a Cold Email Stack in Four Steps',
+      steps: [
+        {
+          stepNumber: 1,
+          verbTitle: 'Separate the three jobs before you shop',
+          description: 'Write down who finds the data, who writes the copy, and who delivers the mail in your current process, because each job has a different pricing unit.',
+        },
+        {
+          stepNumber: 2,
+          verbTitle: 'Buy delivery last',
+          description: 'Choose a sender only after the message has produced a reply in a manual test, since delivery can only multiply a message that already works.',
+        },
+        {
+          stepNumber: 3,
+          verbTitle: 'Price the stack at your real monthly volume',
+          description: 'Add the sender plan and the data cost for the exact number of sends you run per month, and compare that total against a single platform at the same volume.',
+        },
+        {
+          stepNumber: 4,
+          verbTitle: 'Keep the export portable',
+          description: 'Keep enriched lists in a plain CSV you control, so switching a sender never means rebuilding the data layer underneath it.',
+        },
+      ],
+    },
+    comparisonTable: {
+      title: 'Bricks vs Instantly: Which Job Each One Does',
+      competitorName: 'Instantly',
+      rows: [
+        {
+          feature: 'Enriches prospect data',
+          bricks: 'Yes, in the browser with your own API key',
+          competitor: 'Not included, sender only',
+          highlight: true,
+        },
+        {
+          feature: 'Writes personalised copy',
+          bricks: 'Yes, prompt-driven, any model you choose',
+          competitor: 'Limited to sequence variables',
+        },
+        {
+          feature: 'Sends cold email',
+          bricks: 'No, exports CSV to your sender',
+          competitor: 'Yes, the core product',
+          highlight: true,
+        },
+        {
+          feature: 'Inbox warmup',
+          bricks: 'Not included',
+          competitor: 'Unlimited warmup on every plan',
+        },
+        {
+          feature: 'Pricing model',
+          bricks: '$0, open source, you pay model tokens only',
+          competitor: 'From $47/mo for 5,000 emails',
+        },
+        {
+          feature: 'Where prospect data lives',
+          bricks: 'Your browser, nothing retained',
+          competitor: 'Vendor platform',
+        },
+        {
+          feature: 'Best for',
+          bricks: 'Teams that already own a sender and need better data and copy',
+          competitor: 'Teams that need warmed inboxes and delivery control',
+          highlight: true,
+        },
+      ],
+      verdict: 'Bricks and Instantly solve different halves of cold email and stack cleanly together: Bricks produces the list and the message, Instantly delivers it. Neither replaces the other, and buying one expecting both is the mistake this comparison exists to prevent.',
+    },
+    faqs: [
+      {
+        id: 'faq-what-are-cold-email-tools',
+        question: 'What are cold email tools and what do they do?',
+        answer: 'Cold email tools find prospect contact data, write personalised copy, and deliver messages from warmed inboxes. Most products cover one or two of those jobs well. Delivery, data, and copywriting are priced in completely different units, so buyers should compare them separately.',
+      },
+      {
+        id: 'faq-cold-email-tool-cost',
+        question: 'How much do cold email tools cost per month?',
+        answer: 'Senders start at $32 per month on Smartlead Base for 6,000 sends and $47 on Instantly Growth for 5,000 emails. Enrichment platforms cost more: Clay starts at $185 per month on monthly billing, and Apollo charges $49 per seat billed annually.',
+      },
+      {
+        id: 'faq-separate-enrichment-tool',
+        question: 'Do I need a separate data enrichment tool?',
+        answer: 'Only if your sender does not return verified data at the volume you need. Smartlead bundles verified emails into its plans, Instantly does not, and Clay meters data separately. Check what the sender already includes before buying an enrichment subscription.',
+      },
+      {
+        id: 'faq-cold-email-spam',
+        question: 'Why do my cold emails land in spam?',
+        answer: 'Usually the sending setup, not the copy. Unwarmed inboxes, too much volume per mailbox, and a list with a high bounce rate all trigger filtering before a reader sees the message. Fix delivery before rewriting the email.',
+      },
+      {
+        id: 'faq-free-cold-email',
+        question: 'Can I send cold email without a paid platform?',
+        answer: 'You can write and enrich for free, but sending at volume needs warmed inboxes and rotation, which is what paid senders provide. Bricks (usebricks.xyz) handles the free enrichment and copywriting half and exports a CSV for whichever sender you choose.',
+      },
+    ],
+    citations: [
+      {
+        id: 1,
+        title: 'Instantly Pricing and Sending Tiers',
+        sourceName: 'Instantly.ai',
+        url: 'https://instantly.ai/pricing',
+        description: 'Growth, Hypergrowth, and Light Speed plans with monthly email allowances and contact limits. Read 6 December 2026.',
+      },
+      {
+        id: 2,
+        title: 'Smartlead Pricing and Verified Email Allotments',
+        sourceName: 'Smartlead.ai',
+        url: 'https://www.smartlead.ai/pricing',
+        description: 'Base, Pro, Unlimited Smart, and Unlimited Prime plans with send volumes and verified prospect email allowances. Read 6 December 2026.',
+      },
+      {
+        id: 3,
+        title: 'Clay Pricing, Plan Comparison and Credits Economics',
+        sourceName: 'Clay.com',
+        url: 'https://www.clay.com/pricing',
+        description: 'Meter allotments, the row cap per table, and the tier at which native email campaigns become available. Read 6 December 2026.',
+      },
+      {
+        id: 4,
+        title: 'Apollo Pricing and Plan Features',
+        sourceName: 'Apollo.io',
+        url: 'https://www.apollo.io/pricing',
+        description: 'Seat pricing, credit allotments, and the sequence features included at each tier. Read 6 December 2026.',
+      },
+      {
+        id: 5,
+        title: 'Hunter Pricing and Credit Allotments',
+        sourceName: 'Hunter.io',
+        url: 'https://hunter.io/pricing',
+        description: 'Credit allotments and auto-verification terms for lookup-only enrichment. Read 6 December 2026.',
+      },
+      {
+        id: 6,
+        title: 'Bricks Open-Source Repository',
+        sourceName: 'GitHub, BraaMohammed/bricks',
+        url: 'https://github.com/BraaMohammed/bricks',
+        description: 'Source code for the local enrichment and copywriting tool described in the stack recommendation.',
+      },
+    ],
+  },
+  {
     slug: 'lead-enrichment-tools-guide',
     title: 'Lead Enrichment Tools in 2026: Paid, Free, and Self-Hosted Compared',
     description: 'A buyer guide to lead enrichment tools in 2026: what enrichment actually does, the four ways teams pay for it, and where free or self-hosted enrichment fits next to Clay, Apollo, Hunter and ZoomInfo.',
