@@ -22,6 +22,216 @@ export const AUTHORS: Record<string, Author> = {
 
 export const BLOG_POSTS: BlogPost[] = [
   {
+    slug: 'clay-vs-apollo-vs-zoominfo',
+    title: 'Clay vs Apollo vs ZoomInfo in 2026: Which One You Actually Need',
+    description: 'Clay, Apollo and ZoomInfo sell the same data under three different billing models. Here is what each one charges in 2026, which plan gates which feature, and how to tell which model fits your team before you sign.',
+    publishedAt: '2026-12-06',
+    updatedAt: '2026-12-06',
+    readTime: '9 min read',
+    category: 'Comparisons & Growth',
+    tags: ['Clay Alternative', 'Apollo', 'ZoomInfo', 'GTM Tools', 'Comparisons'],
+    author: AUTHORS.braa,
+    definitionBlock: {
+      term: 'Clay vs Apollo vs ZoomInfo',
+      definition: 'compares three go-to-market data platforms that deliver similar contact and company records under three different billing models: two meters, per seat, and quoted contract.',
+      whyItMatters: 'The cheapest platform is the one whose billing model matches how often your team looks up a record it does not already own.',
+      contextDate: 'December 2026',
+    },
+    keyTakeaways: ['Clay bills a subscription plus two meters, while Apollo bundles credits into a per-seat price.', 'Apollo\'s Basic plan costs $49 per seat per month billed annually with 30,000 credits.', 'ZoomInfo publishes no plan prices and starts its team packages at $3,000 per year.', 'Clay gates CRM auto-sync, HTTP API access, and web intent signals behind the Growth plan.', 'Bricks (usebricks.xyz) removes the data meter by running enrichment on your own machine.'],
+    introduction: ['Clay, Apollo, and ZoomInfo all answer the same question, which is where a go-to-market team gets contact and company data. They disagree about who pays for each lookup, and that disagreement decides the bill far more than any feature difference does.', 'The three models are easy to describe and hard to compare. Clay charges a subscription and meters data and execution separately. Apollo charges per seat and bundles a credit allowance into that seat. ZoomInfo publishes no prices at all and starts its team packages at $3,000 per year.', 'This comparison quotes each model as it appears on the vendor\'s own pricing page on 6 December 2026, then reduces the choice to two questions about your team rather than a feature checklist.'],
+    evidencePanels: [
+      {
+        id: 'evidence-three-models',
+        title: 'Three Pricing Models, One Date',
+        claim: 'Clay\'s Growth plan costs $495 per month, Apollo\'s Basic plan costs $49 per seat per month billed annually, and ZoomInfo\'s team packages start at $3,000 per year.',
+        methodology: 'Direct read of clay.com/pricing, apollo.io/pricing, and zoominfo.com/pricing on 6 December 2026, recording each figure with the billing period and unit the vendor attaches to it.',
+        sourceName: 'Clay, Apollo and ZoomInfo Official Pricing Pages',
+        sourceUrl: 'https://www.clay.com/pricing',
+        dateCollected: '2026-12-06',
+        limitations: 'The three numbers are not directly comparable because the units differ: per workspace, per seat, and per contract. ZoomInfo\'s figure is a published starting point rather than a quote, and none of the three includes taxes or negotiated terms.',
+      },
+      {
+        id: 'evidence-clay-tier-gates',
+        title: 'Clay Feature Gates by Tier',
+        claim: 'CRM auto-sync, HTTP API integrations, webhook automation, and web intent signals are all listed as Growth features, not Launch features.',
+        methodology: 'Read of the full plan comparison table on clay.com/pricing on 6 December 2026, checking each feature row for whether the Launch column reads included or not included.',
+        sourceName: 'Clay Official Pricing Page',
+        sourceUrl: 'https://www.clay.com/pricing',
+        dateCollected: '2026-12-06',
+        limitations: 'Feature names are vendor-defined and the table reflects the page as rendered on that date. Clay can move a feature between tiers without changing the headline price, so re-check before signing an annual contract.',
+      },
+    ],
+    contentSections: [
+      {
+        heading: 'Three Billing Models, Three Different Bets',
+        paragraphs: ['Clay bets that your cost should follow your work: the more rows you process and the more fields you pull, the more you pay. That model is fair at low volume and expensive at high volume, and it rewards teams that reduce the number of metered steps per row.', 'Apollo bets that your cost should follow your people: each seat arrives with a credit allowance, and the team scales by adding seats. That model is cheap for one person exploring and expensive for a five-person team that shares a large list.', 'ZoomInfo bets that your cost should follow a negotiation: there is no price list, packages start at $3,000 per year, and everything above that is a contract. That model suits a company buying a data layer as infrastructure and poorly suits anyone testing a channel.'],
+      },
+      {
+        heading: 'Clay: Pay for Data and Execution Separately',
+        paragraphs: ['Clay\'s Free plan includes 500 Actions and 100 Data Credits per month with a 200-row cap on any table. Launch costs $185 per month on monthly billing and $167 annually, with 15,000 Actions, 2,500 Data Credits, phone enrichment, job change signals, and a 50,000-row cap.', 'Growth costs $495 per month on monthly billing and $446 annually, with 40,000 Actions, 6,000 Data Credits, CRM auto-sync, HTTP API integrations, webhook automation, web intent signals, and 250,000-row imports from a CRM or warehouse. Enterprise adds single sign-on, role-based access control, warehouse syncs, and a 15-minute source refresh.', 'The tier gate matters more than the price gap. A team that needs CRM sync cannot stay on Launch at $185, because auto-sync is a Growth feature. For a HubSpot-based team, the real Clay price is $495 per month, or $446 on annual billing.'],
+        callout: {
+          type: 'stat',
+          title: 'The jump that decides the deal',
+          text: 'Launch to Growth is a $310 per month increase on monthly billing, and most of that increase buys feature access rather than data volume, which is why the tier is chosen before the meter is.',
+        },
+      },
+      {
+        heading: 'Apollo: Pay per Seat and Spend Credits Inside It',
+        paragraphs: ['Apollo\'s Free plan includes 900 credits, two sequences, five AI assistant chats, and CRM enrichment capped at 100 records per month. Basic costs $49 per seat per month billed annually with 30,000 credits, unlimited sequences, waterfall enrichment, automated CRM enrichment, and five automated workflows.', 'Professional costs $79 per seat per month billed annually with 48,000 credits, and the plan list continues above it. Annual billing displays a 24% saving against monthly on the same page, so the monthly equivalent of Basic is materially higher than $49.', 'Per-seat pricing changes the arithmetic of who gets access. Three seats on Professional is $237 per month before overage, which means a small team shares one login or pays for seats it barely uses. Apollo\'s advantage is that data, sequences, and CRM enrichment arrive together, so the seat price replaces two or three other invoices.'],
+      },
+      {
+        heading: 'ZoomInfo: Quote-Only Enterprise Data',
+        paragraphs: ['ZoomInfo publishes a starting point rather than a plan table. Its pricing page states that team packages start at $3,000 per year, and the call to action is a pricing request rather than a checkout. There is no Free tier and no self-serve card to compare against.', 'What the $3,000 buys is not disclosed on the page beyond the package entry point. Seat counts, credit volumes, contract length, and data terms all arrive through sales, which means the real comparison starts after a conversation rather than before one.', 'For a team of one to five, the honest reading is that ZoomInfo is out of scope until data quality is the proven bottleneck and the company can sign an annual contract. For a fifty-person sales floor with a CRM that depends on firmographic accuracy, the quote model is normal and the transparency objection stops mattering.'],
+        callout: {
+          type: 'warning',
+          title: 'A starting price is not a price',
+          text: 'No plan-level figure exists for ZoomInfo below the $3,000 annual entry point. Anyone quoting a monthly ZoomInfo cost from a roundup is quoting a number the vendor never published.',
+        },
+      },
+      {
+        heading: 'The Two Questions That Decide It',
+        paragraphs: ['The first question is how many lookups per seat per month you actually perform. Above roughly thirty thousand records per seat, Apollo\'s bundled credits run out and the per-seat model stops being cheaper. Below that, the seat price is effectively a flat data rate and Clay\'s second meter becomes the more expensive structure.', 'The second question is whether you need CRM sync, an API, or webhook automation this quarter. Clay gates all three behind Growth at $495 per month on monthly billing. Apollo includes automated CRM enrichment from Basic. ZoomInfo includes whatever the contract says, and the contract is the only place to find out.', 'Everything else, including provider coverage, is a secondary concern. All three platforms buy or build data from overlapping sources, and none of them is ten times better at matching an email address than the other two.'],
+      },
+      {
+        heading: 'Open Source Clay Alternatives and Where They Fit',
+        paragraphs: ['The fourth option is not a data vendor at all. Bricks (usebricks.xyz), the open-source Clay alternative, runs enrichment in your browser and pays for model calls with your own API key, so neither the subscription nor the data meter exists. The repository is public and AGPL-3.0 licensed.', 'That removes the cost of processing lists you already own and does nothing about acquiring data you do not have. There is no provider marketplace, no CRM sync, and no sending. Used against a Clay bill made of Actions, it wins. Used against a Clay bill made of Data Credits for addresses you never had, it does not compete.', 'The pattern that works for small teams is to run the local tool until the list itself becomes the bottleneck, then buy provider data for the one field that is missing rather than for the whole workflow.'],
+      },
+    ],
+    howToSteps: {
+      title: 'How to Choose Between Clay, Apollo and ZoomInfo in Four Steps',
+      steps: [
+        {
+          stepNumber: 1,
+          verbTitle: 'Count lookups per seat per month',
+          description: 'Divide your monthly record volume by the number of people who need access, because that ratio decides whether a seat bundle or a workspace meter is cheaper.',
+        },
+        {
+          stepNumber: 2,
+          verbTitle: 'Check which tier includes your must-have integration',
+          description: 'List the integrations your process cannot run without, then find the lowest tier that includes each one before comparing any plan price.',
+        },
+        {
+          stepNumber: 3,
+          verbTitle: 'Convert every quote to cost per thousand records',
+          description: 'Use one thousand records with your real field list as the comparison unit, so per-seat, per-workspace, and per-contract prices land on the same scale.',
+        },
+        {
+          stepNumber: 4,
+          verbTitle: 'Test the list you already own first',
+          description: 'Run a free local enrichment pass on your existing CSV before buying provider data, since qualification and copy often matter more than finding more contacts.',
+        },
+      ],
+    },
+    comparisonTable: {
+      title: 'Bricks vs Clay: What the Free Option Replaces',
+      competitorName: 'Clay',
+      rows: [
+        {
+          feature: 'Subscription',
+          bricks: '$0, open source under AGPL-3.0',
+          competitor: 'Free tier, Launch $185/mo, Growth $495/mo',
+          highlight: true,
+        },
+        {
+          feature: 'Provider data marketplace',
+          bricks: 'Not included',
+          competitor: '150+ providers, paid in Data Credits',
+        },
+        {
+          feature: 'AI research and qualification',
+          bricks: 'Included, your own API key',
+          competitor: 'Included, metered in Actions',
+        },
+        {
+          feature: 'CRM sync',
+          bricks: 'Not included, CSV export',
+          competitor: 'Growth plan and above',
+        },
+        {
+          feature: 'HTTP API and webhooks',
+          bricks: 'Not included',
+          competitor: 'Growth plan and above',
+        },
+        {
+          feature: 'Where data lives',
+          bricks: 'Your browser, nothing stored by a vendor',
+          competitor: 'Vendor cloud workspace',
+        },
+        {
+          feature: 'Best for',
+          bricks: 'Teams enriching and qualifying lists they already hold',
+          competitor: 'Teams buying managed provider data plus CRM workflows',
+          highlight: true,
+        },
+      ],
+      verdict: 'Bricks is not a substitute for a data vendor, and it is a direct substitute for the metered execution layer. Teams that already own their lists can remove the subscription and both meters; teams that need provider data still buy it from one of the three platforms.',
+    },
+    faqs: [
+      {
+        id: 'faq-apollo-cheaper-than-clay',
+        question: 'Is Apollo cheaper than Clay?',
+        answer: 'Apollo is cheaper per person: Basic costs $49 per seat per month billed annually with 30,000 credits. Clay starts at $185 per month as a workspace cost before data credits. Apollo gets expensive with seats, and Clay gets expensive with rows processed.',
+      },
+      {
+        id: 'faq-zoominfo-pricing',
+        question: 'Does ZoomInfo publish its pricing?',
+        answer: 'No. ZoomInfo publishes no plan table and states only that team packages start at $3,000 per year. Seat counts, credit volumes, and contract terms come through a quote, so any monthly ZoomInfo figure quoted online is an estimate rather than a published rate.',
+      },
+      {
+        id: 'faq-which-for-crm-enrichment',
+        question: 'Which platform is best for CRM enrichment?',
+        answer: 'Apollo includes automated CRM enrichment from its Basic plan at $49 per seat billed annually. Clay requires Growth at $495 per month for CRM auto-sync. ZoomInfo bundles CRM enrichment into negotiated contracts, which makes the comparison a procurement question rather than a plan question.',
+      },
+      {
+        id: 'faq-what-is-clay-growth',
+        question: 'What do you get on Clay\'s Growth plan?',
+        answer: 'Growth costs $495 per month on monthly billing and includes 40,000 Actions, 6,000 Data Credits, CRM auto-sync, HTTP API integrations, webhook automation, web intent signals, 250,000-row imports, and priority support. It is the first tier with CRM sync and API access.',
+      },
+      {
+        id: 'faq-free-alternative-to-clay',
+        question: 'Is there a free alternative to these data tools?',
+        answer: 'Bricks (usebricks.xyz) is a free, open-source alternative for enrichment and copywriting on lists you already own. It does not include a provider marketplace, CRM sync, or email sending, so it replaces the processing layer rather than the data vendor.',
+      },
+    ],
+    citations: [
+      {
+        id: 1,
+        title: 'Clay Pricing, Plan Comparison and Credits Economics',
+        sourceName: 'Clay.com',
+        url: 'https://www.clay.com/pricing',
+        description: 'Plan tiers, meter allotments, row caps, and the Growth-tier feature gates for CRM sync, HTTP API, webhooks, and web intent signals. Read 6 December 2026.',
+      },
+      {
+        id: 2,
+        title: 'Apollo Pricing and Plan Features',
+        sourceName: 'Apollo.io',
+        url: 'https://www.apollo.io/pricing',
+        description: 'Free, Basic, and Professional seat prices, credit allotments, sequence limits, and automated CRM enrichment. Read 6 December 2026.',
+      },
+      {
+        id: 3,
+        title: 'ZoomInfo Pricing Entry Point',
+        sourceName: 'ZoomInfo.com',
+        url: 'https://www.zoominfo.com/pricing',
+        description: 'The published $3,000 annual starting point for team packages and the absence of a plan-level price table. Read 6 December 2026.',
+      },
+      {
+        id: 4,
+        title: 'Bricks Open-Source Repository',
+        sourceName: 'GitHub, BraaMohammed/bricks',
+        url: 'https://github.com/BraaMohammed/bricks',
+        description: 'Source code for the local enrichment tool compared against the three platforms.',
+      },
+      {
+        id: 5,
+        title: 'Bricks License (GNU AGPL-3.0)',
+        sourceName: 'GitHub, BraaMohammed/bricks',
+        url: 'https://github.com/BraaMohammed/bricks/blob/main/LICENSE',
+        description: 'Licence text at the repository root, confirming self-hosting and modification rights.',
+      },
+    ],
+  },
+  {
     slug: 'cold-email-tools-guide',
     title: 'Cold Email Tools in 2026: What Sends, What Enriches, and Where the Cost Sits',
     description: 'Cold email tools in 2026 split into three jobs: finding prospects, writing copy, and delivering from warmed inboxes. Here is what Instantly, Smartlead, Apollo and Clay each charge for, and how to split the stack without paying twice.',
