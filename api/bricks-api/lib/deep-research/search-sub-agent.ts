@@ -37,6 +37,9 @@ export interface SearchSubAgentContext {
   deadline: number;
   abortSignal?: AbortSignal;
   model?: string;
+  mode?: 'more_records' | 'enrich_records';
+  existingRecords?: ResearchRecord[];
+  baseOutputSchema?: OutputSchema;
 }
 
 export interface SearchSubAgentResult {
@@ -163,9 +166,28 @@ function extractRecordsFromText(text: string): ResearchRecord[] {
   return collect(parsed);
 }
 
-function toolDefinitions(outputSchema: OutputSchema): OpenAiToolDefinition[] {
+function toolDefinitions(
+  outputSchema: OutputSchema,
+  mode?: 'more_records' | 'enrich_records',
+  baseOutputSchema?: OutputSchema,
+): OpenAiToolDefinition[] {
+  const baseNames = new Set(
+    (baseOutputSchema?.fields ?? []).map((field) => field.name),
+  );
+  const addedFields = outputSchema.fields.filter(
+    (field) => !baseNames.has(field.name),
+  );
+  const fields =
+    mode === 'enrich_records' && addedFields.length > 0
+      ? [
+          ...outputSchema.fields.filter((field) =>
+            outputSchema.identityColumns.includes(field.name),
+          ),
+          ...addedFields,
+        ]
+      : outputSchema.fields;
   const recordProperties: Record<string, unknown> = {};
-  for (const field of outputSchema.fields) {
+  for (const field of fields) {
     recordProperties[field.name] = {
       type: 'string',
       description: `Value for "${field.name}": ${field.description}`,
@@ -209,7 +231,7 @@ function toolDefinitions(outputSchema: OutputSchema): OpenAiToolDefinition[] {
       type: 'function',
       function: {
         name: 'save_records',
-        description: `Submit the final Records found from this Research Source. Call this once, after researching. Every record must contain every Output Schema key: ${outputSchema.fields
+        description: `Submit the final ${mode === 'enrich_records' ? 'enrichment patches' : 'Records'} found from this Research Source. Call this once, after researching. Every object must contain these keys: ${fields
           .map((field) => field.name)
           .join(', ')}.`,
         parameters: {
@@ -220,7 +242,7 @@ function toolDefinitions(outputSchema: OutputSchema): OpenAiToolDefinition[] {
               items: {
                 type: 'object',
                 properties: recordProperties,
-                required: outputSchema.fields.map((field) => field.name),
+                required: fields.map((field) => field.name),
                 additionalProperties: false,
               },
             },
@@ -271,6 +293,7 @@ export async function runSearchSubAgent(
     context.abortSignal,
   );
 
+  const enrichMode = context.mode === 'enrich_records';
   const system = `You are a Search Sub-Agent for Bricks' AI Deep Researcher.
 
 Research Source: ${assignment.label} (${assignment.sourceName})
@@ -280,24 +303,35 @@ Query hint: ${assignment.queryHint}
 Research goal:
 ${context.goal}
 
-Output Schema (every Record must have exactly these keys):
-${outputSchemaForPrompt(context.outputSchema)}
+${
+  enrichMode
+    ? `Enrichment contract: every patch must contain the Identity Columns (${context.outputSchema.identityColumns.join(', ')}) plus only the requested enrichment fields. Never append a new Record.`
+    : `Output Schema (every Record must have exactly these keys):
+${outputSchemaForPrompt(context.outputSchema)}`
+}
 
-Collect up to ${context.recordTarget} distinct Records for this goal from this source.
+${context.mode === 'more_records'
+  ? `Mode: more_records. Find additional unique Records only. Existing identities to avoid:\n${JSON.stringify((context.existingRecords ?? []).map((record) => Object.fromEntries(context.outputSchema.identityColumns.map((name) => [name, record[name] ?? '']))))}`
+  : context.mode === 'enrich_records'
+    ? `Mode: enrich_records. Return patches with Identity Columns and requested enrichment fields only. Never append Records, and leave missing answers blank. Current selected table with stable row numbers:\n${JSON.stringify((context.existingRecords ?? []).map((record, index) => ({ rowIndex: index + 1, ...record })))}`
+    : `Collect up to ${context.recordTarget} distinct Records for this goal from this source.`}
 Process:
 1. Run focused web_search queries (use the query hint, and vary wording).
 2. If snippets are insufficient, read_page the most promising official pages.
 3. When you have usable evidence, call save_records once with all complete
-   Records.
+   ${enrichMode ? 'patches' : 'Records'}.
 
 Hard rules:
 - Use only real entities you found in search results or pages. Never invent a
   company, person, URL or value.
-- Every Record must include every Output Schema key. Use an empty string for an
-  unknown value rather than guessing.
+- ${
+    enrichMode
+      ? 'Every patch must contain the Identity Columns and requested enrichment fields. Use an empty string for an unknown value rather than guessing.'
+      : 'Every Record must include every Output Schema key. Use an empty string for an unknown value rather than guessing.'
+  }
 - Prefer official websites and first-party pages over aggregators.
 - Do not exceed ${context.maxToolCalls} tool calls.
-${context.coverateFeedback ? `\nA previous Coverage Review asked for more: ${context.coverateFeedback}\nFind additional or higher-quality Records, avoiding ones already collected.\n` : ''}
+${context.coverateFeedback ? `\nA previous Coverage Review asked for more: ${context.coverateFeedback}\nFind additional or higher-quality ${enrichMode ? 'patches' : 'Records'}, avoiding ones already collected.\n` : ''}
 
 When done, reply with a one-sentence summary of what this source yielded.`;
 
@@ -309,7 +343,11 @@ When done, reply with a one-sentence summary of what this source yielded.`;
     },
   ];
 
-  const tools = toolDefinitions(context.outputSchema);
+  const tools = toolDefinitions(
+    context.outputSchema,
+    context.mode,
+    context.baseOutputSchema,
+  );
   const maxRounds = context.maxToolCalls + 2;
 
   try {

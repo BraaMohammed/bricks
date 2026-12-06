@@ -20,8 +20,17 @@ Clarification turn with the Orchestrator.
   "reply":
     { "kind": "clarification", "text": "..." }
   | { "kind": "output_schema_proposal", "text": "...", "outputSchema": { /* below */ } }
+  | { "kind": "more_records", "text": "...", "additionalCount": 5 }
+  | { "kind": "enrich_records", "text": "...", "outputSchema": { /* additive */ } }
+  | { "kind": "new_run", "text": "..." }
 }
 ```
+
+For an existing run with Records, the reply is exactly one continuation mode.
+`new_run` creates a separate `runId` and leaves the old run untouched.
+`more_records` and `enrich_records` never change the stored schema, status or
+Records; the client auto-runs the approved mode. `clarification` never regresses
+a completed run. Identity Columns are required on every proposal.
 
 `OutputSchema`:
 
@@ -41,8 +50,23 @@ deduplicates on them. Nothing about the schema is hardcoded (ADR-0004).
 Approved schema in, live events out. Each line is `data: {JSON}\n\n`.
 
 ```jsonc
-{ "runId": "uuid", "outputSchema": { /* approved */ }, "targetCount": 5 }
+{
+  "runId": "uuid",
+  "mode": "new_run | more_records | enrich_records", // default: new_run
+  "outputSchema": { /* approved, or additive when enriching */ },
+  "targetCount": 5,                                  // additional rows for more_records
+  "searchProvider": "bricks | exa | firecrawl | parallel",
+  "providerLevel": "medium",
+  "maxSearches": 3
+}
 ```
+
+A missing `mode` defaults to `new_run`. `more_records` locks the stored schema
+and treats `targetCount` as ADDITIONAL Records; `enrich_records` requires an
+additive schema (same fields, Identity Columns and descriptions, plus new fields
+only), never trims rows and ignores `targetCount`. Provider, level and the
+latest completed continuation id are stored internally in `provider_state` and
+are never returned by this API.
 
 | event | payload |
 |---|---|

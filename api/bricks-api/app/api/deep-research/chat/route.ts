@@ -1,32 +1,26 @@
-/**
- * POST /api/deep-research/chat
- *
- * The Clarify step of a Deep Research Run, streamed as SSE. The Orchestrator
- * either asks one clarifying question or proposes the Output Schema (with 3
- * fake sample rows and Identity Columns) for the user to approve. Visible text
- * arrives token-by-token as `clarifier_token_delta` events, then one terminal
- * `chat_done` (or `chat_failed`) event closes the stream.
- *
- * Body: { runId?: string|null, messages: {role:'user'|'assistant',content:string}[], model? }
- * Out:  data: {"event":"clarifier_token_delta","text":"..."}*
- *       data: {"event":"chat_done","runId":"...","reply":{kind:'clarification',text} |
- *                                            {kind:'output_schema_proposal',text,outputSchema}}
- *       data: {"event":"chat_failed","error":"..."}
- */
+/** POST /api/deep-research/chat — initial clarification or one continuation mode. */
 
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
+  proposeOrClarify,
+  streamContinuationTurn,
   streamProposeOrClarify,
   type ChatTurn,
 } from '../../../../lib/deep-research/orchestrator';
 import {
+  buildNewRunGoal,
+  newRunHandoffMessages,
+} from '../../../../lib/deep-research/handoff';
+import {
   appendRunMessage,
   createRun,
   getRun,
+  getRunRecords,
   replaceRunMessages,
   updateRun,
 } from '../../../../lib/deep-research/repository';
+import { parseOutputSchema } from '../../../../lib/deep-research/output-schema';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -64,10 +58,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   const parsed = chatBodySchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      {
-        error: 'Invalid body: expected { runId?, messages: [{role,content}] }',
-        issues: parsed.error.issues,
-      },
+      { error: 'Invalid chat body', issues: parsed.error.issues },
       { status: 400, headers: corsHeaders },
     );
   }
@@ -77,24 +68,33 @@ export async function POST(request: NextRequest): Promise<Response> {
     role: message.role,
     content: message.content,
   }));
+  const latestUserMessage = [...messages]
+    .reverse()
+    .find((message) => message.role === 'user')?.content.trim();
 
   try {
     const existing = requestedRunId ? await getRun(requestedRunId) : null;
-
+    const existingRecords = existing ? await getRunRecords(existing.id) : [];
+    const existingSchema = existing?.outputSchema
+      ? parseOutputSchema(existing.outputSchema)
+      : null;
+    const continuation = Boolean(
+      existing &&
+        existingSchema &&
+        existingSchema.identityColumns.length > 0 &&
+        (existingRecords.length > 0 || existing.status === 'completed'),
+    );
     const firstUserMessage =
       messages.find((message) => message.role === 'user')?.content ??
       messages[0].content;
     const goal = firstUserMessage.trim().slice(0, 2_000);
-
     const run = existing ?? (await createRun(goal));
-    if (existing && !existing.goal.trim() && goal) {
+    if (existing && !continuation && !existing.goal.trim() && goal) {
       await updateRun(run.id, { goal });
     }
-
-    await replaceRunMessages(run.id, turns);
+    if (!continuation) await replaceRunMessages(run.id, turns);
 
     const encoder = new TextEncoder();
-
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         const send = (event: unknown) => {
@@ -104,22 +104,80 @@ export async function POST(request: NextRequest): Promise<Response> {
         };
 
         try {
+          if (continuation && existingSchema) {
+            const result = await streamContinuationTurn({
+              messages: turns,
+              outputSchema: existingSchema,
+              records: existingRecords,
+              model,
+              onTextDelta: (text) =>
+                send({ event: 'clarifier_token_delta', text }),
+            });
+
+            if (result.reply.kind === 'new_run') {
+              const newRun = await createRun(
+                buildNewRunGoal(run.goal, latestUserMessage).slice(0, 2_000),
+              );
+              const handoffTurns = newRunHandoffMessages(
+                turns,
+                result.reply.text,
+              );
+              await replaceRunMessages(newRun.id, handoffTurns);
+
+              // Proposal/clarification belongs to the new run, using the
+              // retained conversation; the old run stays untouched.
+              const proposal = await proposeOrClarify(handoffTurns, model);
+              await updateRun(newRun.id, {
+                status: proposal.proposed ? 'schema_proposed' : 'clarifying',
+                ...(proposal.reply.kind === 'output_schema_proposal'
+                  ? { outputSchema: proposal.reply.outputSchema }
+                  : {}),
+              });
+              const newRunMessages: ChatTurn[] = [
+                ...handoffTurns,
+                { role: 'assistant', content: proposal.reply.text },
+              ];
+              await replaceRunMessages(newRun.id, newRunMessages);
+              send({
+                event: 'chat_done',
+                runId: newRun.id,
+                reply: proposal.reply,
+                messages: newRunMessages,
+              });
+              return;
+            }
+
+            await replaceRunMessages(run.id, turns);
+            await appendRunMessage(run.id, {
+              role: 'assistant',
+              content: result.reply.text,
+            });
+            // more_records and enrich_records keep the run's schema, status and
+            // Records untouched until the client auto-runs the approved mode.
+            // Clarification likewise never regresses a completed run.
+            send({ event: 'chat_done', runId: run.id, reply: result.reply });
+            return;
+          }
+
           const result = await streamProposeOrClarify(turns, model, (text) => {
             send({ event: 'clarifier_token_delta', text });
           });
-
           await updateRun(run.id, {
-            status: result.proposed ? 'schema_proposed' : 'clarifying',
+            ...(existing?.status === 'completed'
+              ? {}
+              : {
+                  status: result.proposed
+                    ? ('schema_proposed' as const)
+                    : ('clarifying' as const),
+                }),
             ...(result.reply.kind === 'output_schema_proposal'
               ? { outputSchema: result.reply.outputSchema }
               : {}),
           });
-
           await appendRunMessage(run.id, {
             role: 'assistant',
             content: result.reply.text,
           });
-
           send({ event: 'chat_done', runId: run.id, reply: result.reply });
         } catch (err) {
           console.error('💥 [deep-research] chat failed:', err);
@@ -134,11 +192,6 @@ export async function POST(request: NextRequest): Promise<Response> {
             // Already closed/cancelled by the client.
           }
         }
-      },
-
-      cancel() {
-        // The Orchestrator turn finishes server-side even if the client goes
-        // away; nothing to unregister here (no event bus listener attached).
       },
     });
 

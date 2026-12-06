@@ -17,6 +17,7 @@ import {
   saveDeepResearchOutputSchema,
   updateDeepResearchRunStatus,
 } from '../lib/deep-research/persistence';
+import { replaceRunMessages } from '../lib/deep-research/repository';
 import type { OutputSchema, ResearchRecord } from '../lib/deep-research/types';
 
 const outputSchema: OutputSchema = {
@@ -83,6 +84,30 @@ async function main(): Promise<void> {
       );
     }
     assert.ok(stored.run.createdAt && stored.run.updatedAt);
+
+    // Equal createdAt values within one batch must not randomize message order.
+    const orderedRun = await createDeepResearchRun('Message ordering check');
+    const orderedContents = [
+      'first instruction',
+      'first reply',
+      'second instruction',
+      'second reply',
+    ];
+    await replaceRunMessages(
+      orderedRun.id,
+      orderedContents.map((content, index) => ({
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        content,
+      })),
+    );
+    await appendDeepResearchMessage(orderedRun.id, 'user', 'third instruction');
+    await appendDeepResearchMessage(orderedRun.id, 'assistant', 'third reply');
+    const ordered = await getDeepResearchRun(orderedRun.id);
+    assert.ok(ordered, 'ordered run should exist');
+    assert.deepEqual(
+      ordered.messages.map((message) => message.content),
+      [...orderedContents, 'third instruction', 'third reply'],
+    );
 
     console.log(
       JSON.stringify(

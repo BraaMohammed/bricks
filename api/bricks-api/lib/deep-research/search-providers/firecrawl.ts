@@ -21,6 +21,12 @@ import type {
   SearchProviderResult,
   SearchProviderRunParams,
 } from './contract';
+import {
+  asSearchProviderError,
+  buildFirecrawlPrompt,
+  providerHttpError,
+  SearchProviderError,
+} from './continuation';
 
 const API_BASE = 'https://api.firecrawl.dev/v2';
 const POLL_INTERVAL_MS = 5_000;
@@ -127,7 +133,9 @@ const DEFAULT_MAX_CREDITS = 2_500;
 
 function apiKey(): string {
   const key = process.env.FIRECRAWL_KEY;
-  if (!key) throw new Error('FIRECRAWL_KEY is not set');
+  if (!key) {
+    throw new SearchProviderError('FIRECRAWL_KEY is not set', 'fatal');
+  }
   return key;
 }
 
@@ -190,8 +198,10 @@ async function firecrawlJson<T>(
   const res = await firecrawlFetch(options);
   const snippet = await res.text().catch(() => '');
   if (!res.ok) {
-    throw new Error(
-      `Firecrawl ${options.method} ${options.path} returned HTTP ${res.status}: ${snippet.slice(0, 300)}`,
+    throw providerHttpError(
+      `Firecrawl ${options.method} ${options.path}`,
+      res.status,
+      snippet,
     );
   }
   try {
@@ -327,10 +337,13 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
         method: 'POST',
         path: '/agent',
         body: {
-          prompt,
+          prompt: buildFirecrawlPrompt(prompt, params.continuation),
           ...(schema ? { schema } : {}),
           effort: effortFor(level),
           maxCredits: maxCredits(),
+          ...(params.continuation?.previousId
+            ? { threadId: params.continuation.previousId }
+            : {}),
         },
         signal: controller.signal,
       });
@@ -420,6 +433,9 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
           records: extractRecords(latestStatus?.data),
           usage: { credits: creditsUsed },
           stopReason: outcome,
+          ...(latestStatus?.threadId
+            ? { continuationId: latestStatus.threadId }
+            : {}),
         };
       }
 
@@ -429,11 +445,17 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
           records: extractRecords(latestStatus.partial),
           usage: { credits: creditsUsed },
           stopReason: outcome,
+          ...(latestStatus.threadId
+            ? { continuationId: latestStatus.threadId }
+            : {}),
         };
       }
 
-      throw new Error(
-        `Firecrawl Agent failed: ${errorText(terminalError, latestStatus?.error ?? latestStatus?.message)}`,
+      throw asSearchProviderError(
+        new Error(
+          `Firecrawl Agent failed: ${errorText(terminalError, latestStatus?.error ?? latestStatus?.message)}`,
+        ),
+        'Firecrawl',
       );
     } finally {
       cleanup();

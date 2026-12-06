@@ -33,7 +33,7 @@ export const SCHEMA_PROPOSAL_JSON_SPEC = `Reply with exactly one of these two JS
 
 Constraints:
 - "kind" is exactly "clarification" or "output_schema_proposal".
-- identityColumns is a subset of the field names (it may be empty).
+- identityColumns is a subset of the field names and at least one is required.
 - sampleRows has exactly 3 rows. Every row contains every field name, with short, obviously fake values.`;
 
 function schemaForPrompt(outputSchema: OutputSchema): string {
@@ -44,18 +44,18 @@ function schemaForPrompt(outputSchema: OutputSchema): string {
     : '- (no fields defined)';
   const identity = outputSchema.identityColumns.length
     ? outputSchema.identityColumns.map((name) => `"${name}"`).join(', ')
-    : '(none designated: deduplicate on the whole Record)';
+    : '(none designated; Identity Columns are required for a run)';
   return `Fields:\n${fields}\nIdentity Columns: ${identity}`;
 }
 
 function identityRule(outputSchema: OutputSchema): string {
   if (outputSchema.identityColumns.length === 0) {
-    return 'No Identity Columns are designated, so deduplicate on the whole Record.';
+    return 'Identity Columns are required for this run.';
   }
   const columns = outputSchema.identityColumns
     .map((name) => `"${name}"`)
     .join(', ');
-  return `Deduplicate on the Identity Columns (${columns}): never return two Records with the same combination of Identity Column values.`;
+  return `Identity Columns: ${columns}. The backend deterministically deduplicates on them; do not perform a separate duplicate-decision step.`;
 }
 
 function jsonForPrompt(value: unknown, maxChars: number): string {
@@ -91,7 +91,7 @@ Output Schema rules:
 - Derive the fields from this specific goal and conversation. Never use a fixed, template or previously seen field list.
 - Every field needs a stable machine key in lower_snake_case and a one-line description of what it holds.
 - Include the fields the user actually needs in the final table (typically 3-8). Do not add filler fields.
-- identityColumns names the field(s) that identify a Record. It must be a subset of the field names and may be empty.
+- identityColumns names the field(s) that identify a Record. It must be a subset of the field names and at least one is required.
 - sampleRows must contain EXACTLY 3 clearly fake rows. Every row must contain every field key with obviously fake values.
 - The schema must fit this goal even if the goal is not about companies or people.
 

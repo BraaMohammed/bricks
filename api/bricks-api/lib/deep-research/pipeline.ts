@@ -12,7 +12,13 @@ import { runProviderLoop } from './provider-loop';
 import { getSearchProvider } from './search-providers/registry';
 import type { SearchProviderId } from './search-providers/contract';
 import { updateRun } from './repository';
-import type { OutputSchema } from './types';
+import { runBricksContinuation } from './bricks-continuation';
+import type {
+  DeepResearchRunExecution,
+  DeepResearchRunMode,
+  OutputSchema,
+  ResearchRecord,
+} from './types';
 
 export interface ExecuteDeepResearchRunInput {
   runId: string;
@@ -24,6 +30,11 @@ export interface ExecuteDeepResearchRunInput {
   searchProvider?: 'bricks' | SearchProviderId;
   providerLevel?: string;
   maxSearches?: number;
+  mode?: DeepResearchRunMode;
+  existingRecords?: ResearchRecord[];
+  baseOutputSchema?: OutputSchema;
+  providerContinuationId?: string;
+  execution?: DeepResearchRunExecution;
   signal?: AbortSignal;
 }
 
@@ -56,6 +67,37 @@ export async function executeDeepResearchRun(
 
     if (providerId) {
       await runProviderPath(input, providerId);
+      return;
+    }
+
+    const mode = input.mode ?? 'new_run';
+    const existingRecords = input.existingRecords ?? [];
+    // A new_run retry on a run that already has Records resumes as an append
+    // toward the original total target instead of wiping the table.
+    const resumeBricksNewRun =
+      mode === 'new_run' && existingRecords.length > 0;
+    const continuationMode: Exclude<DeepResearchRunMode, 'new_run'> =
+      mode === 'new_run' ? 'more_records' : mode;
+    if (mode !== 'new_run' || resumeBricksNewRun) {
+      const result = await runWithDeepResearchModel(input.model, () =>
+        runBricksContinuation({
+          runId: input.runId,
+          goal: input.goal,
+          outputSchema: input.outputSchema,
+          baseOutputSchema: input.baseOutputSchema ?? input.outputSchema,
+          existingRecords,
+          targetCount: input.targetCount,
+          mode: continuationMode,
+          execution: input.execution,
+          model: input.model,
+          signal: input.signal,
+        }),
+      );
+      await updateRun(input.runId, { status: 'completed' });
+      emitRunEvent(input.runId, {
+        event: 'deep_research_completed',
+        totalRecords: result.totalRecords,
+      });
       return;
     }
 
@@ -149,6 +191,11 @@ async function runProviderPath(
       providerLevel: input.providerLevel ?? '',
       maxSearches: Math.max(1, Math.floor(input.maxSearches ?? 3)),
       targetCount: input.targetCount,
+      mode: input.mode ?? 'new_run',
+      existingRecords: input.existingRecords,
+      baseOutputSchema: input.baseOutputSchema,
+      providerContinuationId: input.providerContinuationId,
+      execution: input.execution,
       model: input.model,
       signal: input.signal,
     }),

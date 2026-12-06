@@ -4,7 +4,8 @@ import { deepResearchUrl } from '@/lib/deepResearch/backendUrl';
 import { consumeSseStream } from '@/lib/deepResearch/sse';
 import type {
   ChatMessage,
-  DeepResearchChatReply,
+  ChatResponseBody,
+  DeepResearchRunMode,
   CoverageReviewState,
   DeepResearchEvent,
   OutputSchema,
@@ -135,6 +136,8 @@ export interface DeepResearchState {
   searchProvider: DeepResearchSearchProvider;
   maxSearches: number;
   providerLevel: Record<string, string>;
+  runMode: DeepResearchRunMode;
+  targetCount: number | null;
 }
 
 export interface DeepResearchActions {
@@ -142,7 +145,8 @@ export interface DeepResearchActions {
   setSearchProvider: (searchProvider: DeepResearchSearchProvider) => void;
   setMaxSearches: (maxSearches: number) => void;
   setProviderLevel: (providerId: string, levelId: string) => void;
-  sendClarificationMessage: (content: string) => Promise<void>;
+  sendClarificationMessage: (content: string) => Promise<ChatResponseBody | null>;
+  activateNewRun: (completion: ChatResponseBody) => void;
   approveOutputSchema: () => boolean;
   editOutputSchema: (updater: (schema: OutputSchema) => OutputSchema) => void;
   addOutputSchemaField: () => void;
@@ -150,7 +154,7 @@ export interface DeepResearchActions {
   renameOutputSchemaField: (oldName: string, newName: string) => string;
   setOutputSchemaFieldDescription: (name: string, description: string) => void;
   toggleIdentityColumn: (name: string) => void;
-  startRun: () => boolean;
+  startRun: (mode?: DeepResearchRunMode, targetCount?: number) => boolean;
   stopRun: () => void;
   resetRun: () => void;
   continueChatting: () => void;
@@ -181,6 +185,8 @@ const initialState: DeepResearchState = {
   searchProvider: readStoredSearchProvider(),
   maxSearches: readStoredMaxSearches(),
   providerLevel: readStoredProviderLevels(),
+  runMode: 'new_run',
+  targetCount: null,
 };
 
 const normalizeOutputSchema = (schema: OutputSchema | null | undefined): OutputSchema => {
@@ -206,6 +212,9 @@ const normalizeOutputSchema = (schema: OutputSchema | null | undefined): OutputS
   return { fields, identityColumns, sampleRows };
 };
 
+export const IDENTITY_COLUMNS_ERROR =
+  'Select at least one unique key before starting research.';
+
 export function validateOutputSchema(schema: OutputSchema | null): string | null {
   if (!schema || schema.fields.length === 0) {
     return 'The Output Schema needs at least one field.';
@@ -221,6 +230,9 @@ export function validateOutputSchema(schema: OutputSchema | null): string | null
       return `"${name}" is used twice. Field names must be unique.`;
     }
     seen.add(key);
+  }
+  if (!schema || schema.identityColumns.length === 0) {
+    return IDENTITY_COLUMNS_ERROR;
   }
   return null;
 }
@@ -264,41 +276,110 @@ const normalizeRecords = (
   return records;
 };
 
-const mergeRecords = (
+const normalizeIdentityPart = (value: string): string => {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return trimmed.toLowerCase();
+    }
+    const pathname = url.pathname.replace(/\/+$/, '');
+    return `${url.protocol.toLowerCase()}//${url.host.toLowerCase()}${pathname}${url.search}${url.hash}`;
+  } catch {
+    return trimmed.toLowerCase();
+  }
+};
+
+const identityKeyForRecord = (
+  record: DataRow,
+  schema: OutputSchema | null
+): string | null => {
+  if (!schema) return null;
+  const columns = schema.identityColumns.filter((name) =>
+    schema.fields.some((field) => field.name === name)
+  );
+  if (columns.length === 0) return null;
+  const parts = columns.map((column) => normalizeIdentityPart(record[column] ?? ''));
+  if (parts.some((part) => !part)) return null;
+  return JSON.stringify(parts);
+};
+
+const fullRecordKey = (record: DataRow, schema: OutputSchema | null): string => {
+  const fieldNames = schema?.fields.map((field) => field.name) ?? Object.keys(record);
+  return JSON.stringify(fieldNames.map((name) => record[name] ?? ''));
+};
+
+const mergeTableSnapshot = (
+  mode: DeepResearchRunMode,
   existing: DataRow[],
   incoming: DataRow[],
   schema: OutputSchema | null
 ): DataRow[] => {
-  if (incoming.length === 0) return existing;
-  const fieldNames = schema?.fields.map((field) => field.name) ?? [];
-  const identityKeys = (schema?.identityColumns ?? []).filter(
-    (name) => fieldNames.length === 0 || fieldNames.includes(name)
-  );
+  const normalizedIncoming = normalizeRecords(incoming, schema);
+  if (mode === 'new_run') return normalizedIncoming;
 
-  const recordKey = (record: DataRow): string => {
-    if (identityKeys.length > 0) {
-      const values = identityKeys.map((key) => (record[key] ?? '').trim().toLowerCase());
-      if (values.every((value) => value.length > 0)) {
-        return `identity:${values.join('\u0000')}`;
-      }
+  if (mode === 'enrich_records') {
+    const fieldNames = schema?.fields.map((field) => field.name) ?? [];
+    const patches = new Map<string, DataRow>();
+    const ambiguousIdentities = new Set<string>();
+    const existingKeyCounts = new Map<string, number>();
+
+    for (const record of existing) {
+      const key = identityKeyForRecord(record, schema);
+      if (!key) continue;
+      existingKeyCounts.set(key, (existingKeyCounts.get(key) ?? 0) + 1);
     }
-    const keys = fieldNames.length > 0 ? fieldNames : Object.keys(record);
-    return `row:${JSON.stringify(keys.map((key) => record[key] ?? ''))}`;
-  };
+    for (const [key, count] of existingKeyCounts) {
+      if (count > 1) ambiguousIdentities.add(key);
+    }
+
+    for (const record of normalizedIncoming) {
+      const key = identityKeyForRecord(record, schema);
+      if (!key) continue;
+      if (patches.has(key)) ambiguousIdentities.add(key);
+      patches.set(key, record);
+    }
+
+    return existing.map((record) => {
+      const key = identityKeyForRecord(record, schema);
+      if (!key || ambiguousIdentities.has(key)) return record;
+      const patch = patches.get(key);
+      if (!patch) return record;
+
+      const keysToFill = fieldNames.length > 0 ? fieldNames : Object.keys(patch);
+      let changed = false;
+      const next: DataRow = { ...record };
+      for (const name of keysToFill) {
+        if (schema?.identityColumns.includes(name)) continue;
+        const currentValue = (next[name] ?? '').trim();
+        const patchValue = (patch[name] ?? '').trim();
+        if (!currentValue && patchValue) {
+          next[name] = patch[name] ?? '';
+          changed = true;
+        }
+      }
+      return changed ? next : record;
+    });
+  }
 
   const merged = [...existing];
-  const keyToIndex = new Map<string, number>();
-  merged.forEach((record, index) => keyToIndex.set(recordKey(record), index));
+  const byIdentity = new Map<string, number>();
+  const byFullRecord = new Map<string, number>();
+  merged.forEach((record, index) => {
+    const key = identityKeyForRecord(record, schema);
+    if (key) byIdentity.set(key, index);
+    byFullRecord.set(fullRecordKey(record, schema), index);
+  });
 
-  for (const record of incoming) {
-    const key = recordKey(record);
-    const existingIndex = keyToIndex.get(key);
-    if (existingIndex === undefined) {
-      keyToIndex.set(key, merged.length);
-      merged.push(record);
-    } else {
-      merged[existingIndex] = { ...merged[existingIndex], ...record };
-    }
+  for (const record of normalizedIncoming) {
+    const key = identityKeyForRecord(record, schema);
+    const fullKey = fullRecordKey(record, schema);
+    if (key ? byIdentity.has(key) : byFullRecord.has(fullKey)) continue;
+    const index = merged.length;
+    merged.push(record);
+    if (key) byIdentity.set(key, index);
+    byFullRecord.set(fullKey, index);
   }
   return merged;
 };
@@ -335,9 +416,9 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
 
     sendClarificationMessage: async (content) => {
       const trimmed = content.trim();
-      if (!trimmed) return;
+      if (!trimmed) return null;
       const { isSendingChat, phase, runId, messages, model } = get();
-      if (isSendingChat || phase === 'researching') return;
+      if (isSendingChat || phase === 'researching') return null;
 
       const nextMessages: ChatMessage[] = [...messages, { role: 'user', content: trimmed }];
       set({
@@ -348,7 +429,7 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
       });
 
       let streamingText = '';
-      let completed: { runId?: string; reply: DeepResearchChatReply } | null = null;
+      let completed: ChatResponseBody | null = null;
       let streamError: string | null = null;
 
       const showStreamingBubble = () => {
@@ -374,7 +455,11 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
             break;
           }
           case 'chat_done': {
-            completed = { runId: event.runId, reply: event.reply };
+            completed = {
+              runId: event.runId,
+              reply: event.reply,
+              ...(event.messages ? { messages: event.messages } : {}),
+            };
             break;
           }
           case 'chat_failed': {
@@ -408,24 +493,44 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
         }
 
         const { reply } = completed;
-        const nextRunId = completed.runId ?? runId;
         const finalText = reply.text?.trim() ? reply.text : streamingText;
+
+        if (completed.runId && completed.runId !== runId) {
+          // The Orchestrator split the conversation into a new run. Do not
+          // switch tables here: the page confirms first when a visible table
+          // would be replaced, then calls activateNewRun.
+          set({
+            messages: [
+              ...nextMessages,
+              { role: 'assistant', content: finalText },
+            ],
+            isSendingChat: false,
+            error: null,
+          });
+          return { ...completed, reply: { ...reply, text: finalText } };
+        }
+
+        if (reply.kind === 'new_run') {
+          set({ messages, isSendingChat: false, error: null });
+          return { ...completed, reply: { ...reply, text: finalText } };
+        }
+
         const nextState: Partial<DeepResearchState> = {
-          runId: nextRunId,
+          runId: completed.runId ?? runId,
           messages: [...nextMessages, { role: 'assistant', content: finalText }],
           isSendingChat: false,
           error: null,
         };
 
-        if (reply.kind === 'output_schema_proposal' && reply.outputSchema) {
+        if (reply.kind === 'output_schema_proposal') {
           nextState.outputSchema = normalizeOutputSchema(reply.outputSchema);
           nextState.phase = 'schema_review';
-          nextState.records = [];
-          nextState.totalRecords = null;
-        } else {
-          nextState.phase = get().outputSchema ? 'schema_review' : 'clarifying';
+        } else if (reply.kind === 'enrich_records') {
+          nextState.outputSchema = normalizeOutputSchema(reply.outputSchema);
+          nextState.phase = 'schema_review';
         }
         set(nextState);
+        return { ...completed, reply: { ...reply, text: finalText } };
       } catch (err) {
         set({
           isSendingChat: false,
@@ -434,7 +539,31 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
               ? err.message
               : 'Failed to reach the AI Deep Researcher backend.',
         });
+        return null;
       }
+    },
+
+    activateNewRun: (completion) => {
+      const current = get();
+      const switchedSchema =
+        completion.reply.kind === 'output_schema_proposal' ||
+        completion.reply.kind === 'enrich_records'
+          ? normalizeOutputSchema(completion.reply.outputSchema)
+          : null;
+      set({
+        ...initialState,
+        runId: completion.runId,
+        messages:
+          completion.messages && completion.messages.length > 0
+            ? completion.messages
+            : [{ role: 'assistant', content: completion.reply.text }],
+        outputSchema: switchedSchema,
+        phase: switchedSchema ? 'schema_review' : 'clarifying',
+        model: current.model,
+        searchProvider: current.searchProvider,
+        maxSearches: current.maxSearches,
+        providerLevel: current.providerLevel,
+      });
     },
 
     approveOutputSchema: () => {
@@ -530,8 +659,8 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
       }));
     },
 
-    startRun: () => {
-      const { outputSchema, runId } = get();
+    startRun: (mode = 'new_run', targetCount) => {
+      const { runId } = get();
       if (!runId) {
         set({ error: 'The Deep Research Run has no run id yet. Send a goal first.' });
         return false;
@@ -541,10 +670,11 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
         phase: 'researching',
         agentStatuses: {},
         transcript: [],
-        records: [],
-        totalRecords: null,
+        ...(mode === 'new_run' ? { totalRecords: null } : {}),
         coverageReview: null,
         error: null,
+        runMode: mode,
+        targetCount: targetCount ?? null,
       });
       return true;
     },
@@ -581,8 +711,11 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
     },
 
     continueChatting: () => {
-      const { outputSchema } = get();
-      set({ phase: outputSchema ? 'schema_review' : 'clarifying', error: null });
+      const { outputSchema, phase } = get();
+      set({
+        phase: outputSchema ? 'schema_review' : 'clarifying',
+        ...(phase === 'failed' ? {} : { error: null }),
+      });
     },
 
     reviewResults: () => {
@@ -757,9 +890,10 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
         }
 
         case 'table_records_ready': {
-          const { records, outputSchema } = get();
-          const normalized = normalizeRecords(event.records, outputSchema);
-          set({ records: mergeRecords(records, normalized, outputSchema) });
+          const { outputSchema, records, runMode } = get();
+          set({
+            records: mergeTableSnapshot(runMode, records, event.records, outputSchema),
+          });
           break;
         }
 
