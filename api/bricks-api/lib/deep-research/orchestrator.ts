@@ -424,7 +424,12 @@ Return ONLY valid JSON:
     }
   }
 
-  return resolveSourceAssignments(requested, caps.maxSources);
+  return resolveSourceAssignments(
+    requested,
+    caps.maxSources,
+    input.goal,
+    input.outputSchema,
+  );
 }
 
 // ── Orchestrator run text (streamed into the transcript) ─────────────────────

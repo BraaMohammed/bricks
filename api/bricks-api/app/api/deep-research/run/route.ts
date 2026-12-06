@@ -80,6 +80,13 @@ export async function POST(request: NextRequest): Promise<Response> {
     );
   }
 
+  if (run.status === 'researching') {
+    return NextResponse.json(
+      { error: 'Run is already in progress' },
+      { status: 409, headers: corsHeaders },
+    );
+  }
+
   const caps = getDeepResearchCaps();
   const targetCount = Math.min(
     caps.maxRecords,

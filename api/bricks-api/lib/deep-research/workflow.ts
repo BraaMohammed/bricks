@@ -17,6 +17,7 @@ import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import { getDeepResearchCaps } from './env';
 import { emitRunEvent } from './event-bus';
+import { createRecordCheckpointer } from './record-checkpoint';
 import { streamOpeningBrief, planResearchSources } from './orchestrator';
 import {
   reviewCoverage,
@@ -43,6 +44,7 @@ const runInputSchema = z.object({
   outputSchema: outputSchemaZ,
   targetCount: z.number().int().positive(),
   model: z.string().min(1).max(200).optional(),
+  abortSignal: z.instanceof(AbortSignal).optional(),
 });
 
 const sourceAssignmentZ = z.object({
@@ -64,6 +66,7 @@ const planOutputSchema = z.object({
   startedAt: z.number(),
   deadline: z.number(),
   model: z.string().optional(),
+  abortSignal: z.instanceof(AbortSignal).optional(),
 });
 
 const sourceDigestZ = z.object({
@@ -147,6 +150,7 @@ const planSourcesStep = createStep({
       startedAt,
       deadline,
       model: inputData.model,
+      abortSignal: inputData.abortSignal,
     };
   },
 });
@@ -163,6 +167,11 @@ const researchRoundsStep = createStep({
     const maxRounds = caps.maxRespins + 1;
 
     const collected: unknown[] = [];
+    const checkpointer = createRecordCheckpointer(
+      inputData.runId,
+      outputSchema,
+      caps.maxRecords,
+    );
     const digestsBySource = new Map<string, SourceDigest>();
 
     let coverage: CoverageReviewResult = {
@@ -173,6 +182,9 @@ const researchRoundsStep = createStep({
     let reviewCompleted = false;
 
     for (let round = 0; round < maxRounds; round++) {
+      if (inputData.abortSignal?.aborted) {
+        throw new Error('Deep Research Run aborted by the client');
+      }
       const remaining = inputData.deadline - Date.now();
       if (remaining < 2_000) break;
 
@@ -193,11 +205,16 @@ const researchRoundsStep = createStep({
             maxToolCalls: caps.maxToolCallsPerSubAgent,
             round,
             reSpinNumber: round,
-            coverateFeedback:
+            coverageFeedback:
               round === 0 ? undefined : coverage.reason,
             deadline: inputData.deadline,
+            abortSignal: inputData.abortSignal,
             model: inputData.model,
-          }),
+          }).then((result) =>
+            result.records.length > 0
+              ? checkpointer.checkpoint(result.records).then(() => result)
+              : result,
+          ),
         ),
       );
 
@@ -217,6 +234,10 @@ const researchRoundsStep = createStep({
             ...(result.error ? { error: result.error } : {}),
           });
         }
+      }
+
+      if (inputData.abortSignal?.aborted) {
+        throw new Error('Deep Research Run aborted by the client');
       }
 
       coverage = await reviewCoverage({

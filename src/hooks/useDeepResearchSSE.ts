@@ -22,7 +22,12 @@ export function useDeepResearchSSE() {
   const abortRef = useRef<AbortController | null>(null);
 
   const startRun = useCallback(async () => {
-    if (abortRef.current) return;
+    if (abortRef.current) {
+      const previous = abortRef.current;
+      abortRef.current = null;
+      setDeepResearchAbortController(null);
+      previous.abort();
+    }
 
     const store = useDeepResearchStore.getState();
     const {
@@ -61,7 +66,14 @@ export function useDeepResearchSSE() {
       });
 
       if (!response.ok) {
-        throw new Error(`The Deep Research Run request failed (${response.status}).`);
+        let message = `The Deep Research Run request failed (${response.status}).`;
+        const body = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        if (typeof body?.error === 'string' && body.error) {
+          message = body.error;
+        }
+        throw new Error(message);
       }
       if (!response.body) {
         throw new Error('The Deep Research Run response has no stream body.');
@@ -79,10 +91,7 @@ export function useDeepResearchSSE() {
     } finally {
       const state = useDeepResearchStore.getState();
       if (!controller.signal.aborted && state.phase === 'researching') {
-        state.applyEvent({
-          event: 'deep_research_failed',
-          error: 'The run stream ended before the Deep Research Run completed.',
-        });
+        state.setRunNotice('Run still in progress — refresh to see results.');
       }
       if (abortRef.current === controller) {
         abortRef.current = null;

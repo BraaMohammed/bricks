@@ -52,7 +52,7 @@ export const ModelSelector = ({
   ollamaModelsCount,
   compact = false
 }: ModelSelectorProps) => {
-  const openCodeGo = useOpenCodeGoModels();
+  const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
   const models = provider === 'opencode-go' ? openCodeGo.models : availableModels;
   const selectedModelInfo = models.find(m => m.id === selectedModel);
   const isCustomProvider = provider.startsWith('custom:') && !!customProvider;

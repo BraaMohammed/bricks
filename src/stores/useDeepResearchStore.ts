@@ -128,6 +128,7 @@ export interface DeepResearchState {
   transcript: TranscriptItem[];
   records: DataRow[];
   totalRecords: number | null;
+  orchestratorFailed: boolean;
   coverageReview: CoverageReviewState | null;
   error: string | null;
   isSendingChat: boolean;
@@ -156,10 +157,16 @@ export interface DeepResearchActions {
   continueChatting: () => void;
   reviewResults: () => void;
   pushToEnrichment: () => boolean;
+  setRunNotice: (message: string) => void;
   applyEvent: (event: DeepResearchEvent) => void;
 }
 
 let activeAbortController: AbortController | null = null;
+let chatAbortController: AbortController | null = null;
+
+export const CHAT_TIMEOUT_MS = 120_000;
+
+let deepResearchRunTerminated = false;
 
 export function setDeepResearchAbortController(controller: AbortController | null) {
   activeAbortController = controller;
@@ -174,6 +181,7 @@ const initialState: DeepResearchState = {
   transcript: [],
   records: [],
   totalRecords: null,
+  orchestratorFailed: false,
   coverageReview: null,
   error: null,
   isSendingChat: false,
@@ -187,7 +195,7 @@ const normalizeOutputSchema = (schema: OutputSchema | null | undefined): OutputS
   const fields = (schema?.fields ?? [])
     .filter((field) => field && typeof field.name === 'string')
     .map((field) => ({
-      name: field.name,
+      name: field.name.trim(),
       description: typeof field.description === 'string' ? field.description : '',
     }));
   const fieldNames = new Set(fields.map((field) => field.name));
@@ -248,7 +256,7 @@ const normalizeRecords = (
   schema: OutputSchema | null
 ): DataRow[] => {
   if (!Array.isArray(incoming)) return [];
-  const fieldNames = schema?.fields.map((field) => field.name) ?? [];
+  const fieldNames = schema?.fields.map((field) => field.name.trim()) ?? [];
   const records: DataRow[] = [];
 
   for (const record of incoming) {
@@ -339,6 +347,14 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
       const { isSendingChat, phase, runId, messages, model } = get();
       if (isSendingChat || phase === 'researching') return;
 
+      if (chatAbortController) {
+        const previous = chatAbortController;
+        chatAbortController = null;
+        previous.abort();
+      }
+      const chatController = new AbortController();
+      chatAbortController = chatController;
+
       const nextMessages: ChatMessage[] = [...messages, { role: 'user', content: trimmed }];
       set({
         messages: nextMessages,
@@ -386,10 +402,16 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
         }
       };
 
+      const chatSignal = AbortSignal.any([
+        chatController.signal,
+        AbortSignal.timeout(CHAT_TIMEOUT_MS),
+      ]);
+
       try {
         const response = await fetch(deepResearchUrl('/chat'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: chatSignal,
           body: JSON.stringify({ runId, messages: nextMessages, model }),
         });
         if (!response.ok) {
@@ -427,6 +449,21 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
         }
         set(nextState);
       } catch (err) {
+        if (chatAbortController === chatController) {
+          chatAbortController = null;
+        }
+        if (chatSignal.aborted) {
+          if (chatSignal.reason?.name === 'TimeoutError') {
+            set({
+              isSendingChat: false,
+              messages: nextMessages,
+              error: 'The Orchestrator chat timed out. Try again.',
+            });
+          } else {
+            set({ isSendingChat: false });
+          }
+          return;
+        }
         set({
           isSendingChat: false,
           error:
@@ -532,6 +569,7 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
 
     startRun: () => {
       const { outputSchema, runId } = get();
+      deepResearchRunTerminated = false;
       if (!runId) {
         set({ error: 'The Deep Research Run has no run id yet. Send a goal first.' });
         return false;
@@ -543,6 +581,7 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
         transcript: [],
         records: [],
         totalRecords: null,
+        orchestratorFailed: false,
         coverageReview: null,
         error: null,
       });
@@ -571,6 +610,10 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
       const controller = activeAbortController;
       activeAbortController = null;
       if (controller) controller.abort();
+      const chatController = chatAbortController;
+      chatAbortController = null;
+      if (chatController) chatController.abort();
+      deepResearchRunTerminated = false;
       set({
         ...initialState,
         model: get().model,
@@ -606,7 +649,19 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
       return true;
     },
 
+    setRunNotice: (message) => {
+      set({
+        error: message,
+        transcript: appendStatusItem(
+          get().transcript,
+          ORCHESTRATOR_AGENT_ID,
+          message
+        ),
+      });
+    },
+
     applyEvent: (event) => {
+      if (deepResearchRunTerminated) return;
       switch (event.event) {
         case 'deep_research_started': {
           const agentStatuses: Record<string, AgentStatus> = {};
@@ -763,7 +818,19 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
           break;
         }
 
+        case 'table_records_progress': {
+          const { outputSchema } = get();
+          const normalized = normalizeRecords(event.records, outputSchema);
+          set({
+            records: normalized,
+            totalRecords:
+              typeof event.count === 'number' ? event.count : normalized.length,
+          });
+          break;
+        }
+
         case 'deep_research_completed': {
+          deepResearchRunTerminated = true;
           const totalRecords =
             typeof event.totalRecords === 'number'
               ? event.totalRecords
@@ -771,6 +838,7 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
           set({
             phase: 'results_review',
             totalRecords,
+            orchestratorFailed: event.orchestratorFailed === true,
             transcript: appendStatusItem(
               get().transcript,
               ORCHESTRATOR_AGENT_ID,
@@ -783,6 +851,7 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
         }
 
         case 'deep_research_failed': {
+          deepResearchRunTerminated = true;
           set({
             phase: 'failed',
             error: event.error ?? 'The Deep Research Run failed.',

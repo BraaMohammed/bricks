@@ -8,6 +8,19 @@
 
 import pLimit from 'p-limit';
 
+export function readOpenCodeGoRateLimit(
+  env: Record<string, string | boolean | undefined> = import.meta.env
+): { maxConcurrent: number; delayMs: number } {
+  const parse = (value: string | boolean | undefined, fallback: number): number => {
+    const parsed = typeof value === 'string' ? Number.parseInt(value, 10) : Number.NaN;
+    return Number.isInteger(parsed) && parsed >= 1 ? parsed : fallback;
+  };
+  return {
+    maxConcurrent: parse(env.VITE_OPENCODE_GO_MAX_CONCURRENT, 10),
+    delayMs: parse(env.VITE_OPENCODE_GO_DELAY_MS, 200),
+  };
+}
+
 export async function executeWithRateLimit<T>(
   promises: Array<() => Promise<T>>,
   options: {
@@ -151,8 +164,7 @@ export function getRateLimitConfig(provider: string, model?: string): {
 
     case 'opencode-go': {
       const config = {
-        maxConcurrent: 10,
-        delayMs: 200,
+        ...readOpenCodeGoRateLimit(),
         description: 'OpenCode Go (backend proxy)'
       };
       console.log('✅ OpenCode Go config selected:', config);

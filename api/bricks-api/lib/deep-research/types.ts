@@ -125,5 +125,14 @@ export type DeepResearchEvent =
       reSpinNumber: number;
     }
   | { event: 'table_records_ready'; records: ResearchRecord[] }
-  | { event: 'deep_research_completed'; totalRecords: number }
+  | {
+      event: 'table_records_progress';
+      count: number;
+      records: ResearchRecord[];
+    }
+  | {
+      event: 'deep_research_completed';
+      totalRecords: number;
+      orchestratorFailed?: true;
+    }
   | { event: 'deep_research_failed'; error: string };

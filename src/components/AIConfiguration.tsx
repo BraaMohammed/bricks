@@ -116,7 +116,7 @@ export const AIConfiguration = () => {
         <Button variant="outline" size="sm" className="flex h-9 items-center gap-2 rounded-md border-border font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground hover:border-primary/60 hover:bg-transparent hover:text-foreground">
           <Key className="text-[14px]" />
           AI Config
-          {(settings.aiProvider === 'waterfall' || settings.hasApiKey || settings.hasGeminiKey || settings.hasGroqKey || settings.customProviders.some(p => !!p.apiKey)) && (
+          {(settings.aiProvider === 'waterfall' || settings.aiProvider === 'opencode-go' || settings.hasApiKey || settings.hasGeminiKey || settings.hasGroqKey || settings.customProviders.some(p => !!p.apiKey)) && (
             <div className="w-1.5 h-1.5 bg-primary rounded-full brick-pulse-dot" />
           )}
         </Button>

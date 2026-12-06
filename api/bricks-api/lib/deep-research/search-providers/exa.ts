@@ -43,7 +43,8 @@ const LEVELS: ProviderLevel[] = [
 function maxCostDollars(): number {
   const raw = process.env.EXA_MAX_COST_DOLLARS;
   const parsed = raw !== undefined && raw !== '' ? Number(raw) : NaN;
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 2;
+  if (!Number.isFinite(parsed) || parsed <= 0) return 2;
+  return Math.min(100, Math.max(1, parsed));
 }
 
 function apiKey(): string {
@@ -293,7 +294,12 @@ export const exaSearchProvider: SearchProviderAdapter = {
         const { event, data: raw } = parsed;
 
         if (event === 'agent_run.created' || event === 'agent_run.started') {
-          const record = asRecord(JSON.parse(raw));
+          let record: Record<string, unknown> | null;
+          try {
+            record = asRecord(JSON.parse(raw));
+          } catch {
+            return;
+          }
           if (event === 'agent_run.created' && typeof record?.id === 'string') {
             runId = record.id;
           }

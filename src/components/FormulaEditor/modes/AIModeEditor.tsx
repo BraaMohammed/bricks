@@ -15,6 +15,9 @@ import { useAIModeStore } from '@/stores/editor/useAIModeStore';
 import { useAISettingsStore, getAvailableModels } from '@/stores/useAISettingsStore';
 import { useOllamaConnection } from '@/hooks/useOllamaConnection';
 import { useBackendStatus } from '@/hooks/useBackendStatus';
+import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
+import { toast } from '@/hooks/use-toast';
+import { DEFAULT_OPENCODE_GO_MODEL } from '@/lib/constants/aiModels';
 import { useUIStore } from '@/stores/editor/useUIStore';
 
 export const AIModeEditor = () => {
@@ -51,6 +54,7 @@ export const AIModeEditor = () => {
   const { showAdvancedSettings, setShowAdvancedSettings: onAdvancedSettingsChange, setHasChanges } = useUIStore();
 
   const availableModels = getAvailableModels(provider, ollamaModels, backend.models);
+  const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
   const selectedModelInfo = availableModels.find(m => m.id === selectedModel);
   const supportsThinking = selectedModelInfo?.supportsThinking || false;
 
@@ -58,8 +62,24 @@ export const AIModeEditor = () => {
   useEffect(() => {
     if (availableModels.length > 0 && (!selectedModel || !availableModels.some(m => m.id === selectedModel))) {
       onModelChange(availableModels[0].id);
+      return;
     }
-  }, [availableModels, selectedModel, onModelChange]);
+    if (
+      provider === 'opencode-go' &&
+      !openCodeGo.loading &&
+      openCodeGo.models.length > 0 &&
+      selectedModel &&
+      selectedModel !== DEFAULT_OPENCODE_GO_MODEL &&
+      !openCodeGo.models.some(m => m.id === selectedModel)
+    ) {
+      onModelChange(DEFAULT_OPENCODE_GO_MODEL);
+      toast({
+        title: 'Model unavailable',
+        description: `Model ${selectedModel} is no longer available — switched to default.`,
+        variant: 'destructive',
+      });
+    }
+  }, [availableModels, selectedModel, onModelChange, provider, openCodeGo.loading, openCodeGo.models]);
 
   const handleInputChange = () => {
     setHasChanges(true);

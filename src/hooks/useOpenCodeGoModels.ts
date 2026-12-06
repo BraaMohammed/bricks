@@ -43,10 +43,7 @@ async function loadModels(): Promise<OpenCodeGoModelsCache> {
       };
       return cache;
     })
-    .catch(() => {
-      cache = { ...cache, loaded: true };
-      return cache;
-    })
+    .catch(() => cache)
     .finally(() => {
       pendingRequest = null;
     });
@@ -54,11 +51,11 @@ async function loadModels(): Promise<OpenCodeGoModelsCache> {
   return pendingRequest;
 }
 
-export function useOpenCodeGoModels(): OpenCodeGoModelsState {
+export function useOpenCodeGoModels(enabled: boolean = true): OpenCodeGoModelsState {
   const [state, setState] = useState<OpenCodeGoModelsHookState>(() => ({
     models: cache.models,
     configured: cache.configured,
-    loading: !cache.loaded,
+    loading: enabled ? !cache.loaded : false,
     error: null,
   }));
 
@@ -83,6 +80,8 @@ export function useOpenCodeGoModels(): OpenCodeGoModelsState {
   }, []);
 
   useEffect(() => {
+    if (!enabled) return;
+
     if (cache.loaded) {
       setState({
         models: cache.models,
@@ -94,7 +93,7 @@ export function useOpenCodeGoModels(): OpenCodeGoModelsState {
     }
 
     void refresh();
-  }, [refresh]);
+  }, [refresh, enabled]);
 
   return { ...state, refresh };
 }
