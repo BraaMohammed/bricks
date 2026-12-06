@@ -22,6 +22,213 @@ export const AUTHORS: Record<string, Author> = {
 
 export const BLOG_POSTS: BlogPost[] = [
   {
+    slug: 'lead-enrichment-tools-guide',
+    title: 'Lead Enrichment Tools in 2026: Paid, Free, and Self-Hosted Compared',
+    description: 'A buyer guide to lead enrichment tools in 2026: what enrichment actually does, the four ways teams pay for it, and where free or self-hosted enrichment fits next to Clay, Apollo, Hunter and ZoomInfo.',
+    publishedAt: '2026-12-06',
+    updatedAt: '2026-12-06',
+    readTime: '10 min read',
+    category: 'Guides & Concepts',
+    tags: ['Lead Enrichment', 'Clay Alternative', 'Apollo', 'HubSpot', 'Open Source'],
+    author: AUTHORS.braa,
+    definitionBlock: {
+      term: 'Lead enrichment',
+      definition: 'is the process of appending verified data such as work email, job title, company size, and technology stack to a list of contacts you already hold.',
+      whyItMatters: 'Outbound reply rates depend on how much of that appended data is correct, and the cost of getting it wrong is a burned sending domain.',
+      contextDate: 'December 2026',
+    },
+    keyTakeaways: ['Lead enrichment appends verified email, title, company, and stack data to contacts you already own.', 'Four payment models dominate: marketplace credits, per-seat bundles, per-lookup pricing, and self-hosted.', 'Clay splits data and execution into two meters, which makes per-lead cost harder to predict.', 'Apollo bundles 900 free credits and charges from $49 per seat per month billed annually.', 'ZoomInfo publishes no plan prices and starts its team packages at $3,000 per year.'],
+    introduction: ['Lead enrichment tools all promise the same output: a contact record with a verified email, a current title, a company size, and a reason to write. They differ almost entirely in how they charge for that output, and the pricing model decides which teams end up overpaying.', 'This guide compares the four pricing models against the four tools most buyers shortlist in 2026: Clay, Apollo, Hunter, and ZoomInfo. Every price and allotment below was read from the vendor\'s own pricing page on 6 December 2026, and each is quoted with the unit it is charged in.', 'It closes with the question that decides the purchase, which is rarely feature parity and almost always how often your team looks up a record it does not already have.'],
+    evidencePanels: [
+      {
+        id: 'evidence-vendor-prices',
+        title: 'Vendor Plan Prices and Credit Allotments',
+        claim: 'Apollo\'s Basic plan costs $49 per seat per month billed annually with 30,000 credits, and Hunter\'s Starter plan costs $34 per month billed yearly with 24,000 credits.',
+        methodology: 'Direct read of apollo.io/pricing and hunter.io/pricing on 6 December 2026, recording the plan name, seat basis, credit allotment, and the billing period each displayed price is tied to.',
+        sourceName: 'Apollo and Hunter Official Pricing Pages',
+        sourceUrl: 'https://www.apollo.io/pricing',
+        dateCollected: '2026-12-06',
+        limitations: 'Both vendors display an annual-billing rate next to a higher monthly rate, and the figure recorded here is the annual one. Credit consumption per field is not published by either vendor, so a credit allotment cannot be converted into a fixed number of enriched records.',
+      },
+      {
+        id: 'evidence-zoominfo-entry',
+        title: 'ZoomInfo Pricing Transparency',
+        claim: 'ZoomInfo publishes no plan-level prices and states that its team packages start at $3,000 per year.',
+        methodology: 'Read of zoominfo.com/pricing on 6 December 2026, which offers a pricing request form in place of a plan table and states the $3,000 annual starting point in the page copy.',
+        sourceName: 'ZoomInfo Pricing Page',
+        sourceUrl: 'https://www.zoominfo.com/pricing',
+        dateCollected: '2026-12-06',
+        limitations: 'A starting price is not a quote. Seat counts, credit volumes, contract length, and the data terms attached to that entry point are only available through the vendor\'s sales process.',
+      },
+    ],
+    contentSections: [
+      {
+        heading: 'What Lead Enrichment Actually Does',
+        paragraphs: ['Enrichment takes a row that already exists and fills the gaps. You start with a company domain or a person\'s name, and the tool returns a work email, a verification status, a current job title, headcount, industry, and often a technology stack pulled from the company website.', 'Three operations get bundled under that word and they have different costs. Matching fills a record from a database the vendor already owns. Verification checks whether an address will accept mail right now. Research reads the company\'s own website or recent news to produce something no database contains, such as a specific reason to write this week.', 'The third one is where the quality gap actually shows up, and it is also the one that is metered per AI call rather than per record. A tool can be excellent at matching and useless at research, and the pricing pages rarely distinguish between them.'],
+      },
+      {
+        heading: 'The Four Ways You Can Pay for It',
+        paragraphs: ['Marketplace credits are the Clay model. You buy Data Credits, and each field pulled from a third-party provider deducts from that balance. The advantage is that you can choose among many providers inside one workspace. The disadvantage is that cost depends on how many fields you ask for.', 'Per-seat bundles are the Apollo and Hunter model. A seat costs a fixed monthly amount and arrives with a credit allotment attached. Cost becomes predictable per person, and the ceiling becomes the credit count rather than the number of fields.', 'Quote-only enterprise contracts are the ZoomInfo model. No price list exists, the entry point starts at $3,000 per year for team packages, and everything above that is negotiated. You are buying a data layer and a contract rather than a self-serve tool.', 'Self-hosted is the fourth model and the newest at small scale. The software is free, the data work runs on your own machine, and the only invoice is for model tokens at wholesale prices. Bricks (usebricks.xyz), the open-source Clay alternative, is built this way: the CSV never leaves your browser and your own API key pays for the model calls.'],
+        callout: {
+          type: 'note',
+          title: 'The unit is the whole argument',
+          text: 'Per credit, per seat, per year, and per token are not comparable units. Convert each vendor to one number before deciding: cost to enrich a thousand rows with the fields your workflow actually reads.',
+        },
+      },
+      {
+        heading: 'Clay, Apollo, Hunter and ZoomInfo: What Each One Sells',
+        paragraphs: ['Clay sells flexibility. The Free plan includes 500 Actions and 100 Data Credits per month with a 200-row table cap. Launch costs $185 per month on monthly billing, or $167 annually, for 15,000 Actions and 2,500 Data Credits, and raises the row cap to 50,000. Growth costs $495 monthly or $446 annually for 40,000 Actions and 6,000 Data Credits, and adds CRM sync, HTTP API access, and web intent signals.', 'Apollo sells volume per seat. The Free plan includes 900 credits with CRM enrichment capped at 100 records per month. Basic costs $49 per seat per month billed annually with 30,000 credits and automated CRM enrichment. Professional costs $79 per seat per month billed annually with 48,000 credits, and both paid plans carry seat-based pricing that multiplies with team size rather than with list size.', 'Hunter sells verified lookup. The Free plan includes 50 credits per month. Starter costs $34 per month billed yearly for 24,000 credits, and Growth costs $104 per month billed yearly for 120,000 credits, both with unlimited team members and auto-verification on every credit spent.', 'ZoomInfo sells a data layer with a contract. Team packages start at $3,000 per year, no plan table is published, and the entry point is a pricing request rather than a checkout page. For a team under twenty people, the procurement cost alone usually exceeds the data cost.'],
+      },
+      {
+        heading: 'Lead Enrichment for HubSpot: The Integration Question',
+        paragraphs: ['Teams searching for lead data enrichment for HubSpot usually want one of two different things, and the vendors answer them separately. The first is enriching records that already sit in HubSpot. The second is landing new records in HubSpot with the enriched fields attached.', 'The first is a plan feature. Apollo includes CRM enrichment on Free at 100 records per month and automated CRM enrichment on Basic and above. Clay gates CRM auto-sync and enrichment behind Growth at $495 per month on monthly billing, which means a HubSpot team on Launch is exporting and importing rather than syncing.', 'The second is an integration decision rather than a data decision. Every one of these tools writes back to HubSpot through its own connector, and a self-hosted tool exports a CSV that HubSpot imports natively. Neither path is more correct, but only one of them keeps the enrichment free.'],
+        callout: {
+          type: 'warning',
+          title: 'Check the tier before promising the sync',
+          text: 'CRM auto-sync is not a base-plan feature on Clay. Teams that buy Launch expecting two-way HubSpot sync discover the gap after onboarding, not during the trial.',
+        },
+      },
+      {
+        heading: 'When Free or Self-Hosted Enrichment Is the Right Answer',
+        paragraphs: ['Free enrichment is genuinely sufficient in one case: you already own the list, and what you need is qualification and copy rather than new contact data. Founder-led sales, small account-based lists, and inbound follow-up all fit that shape.', 'Bricks fits that case and nothing wider. It enriches and qualifies CSV rows in the browser, writes personalised openers from a prompt you control, and exports a clean file for your sequencer. It does not sell you a provider marketplace, it does not sync a CRM, and it does not send email.', 'The trade-off is operational rather than financial. A local tool asks you to bring your own API key, keep your own list clean, and accept that enrichment quality depends on the model you chose. A marketplace asks you to pay for the convenience of not thinking about that, which for many teams is a fair trade and for a solo founder usually is not.', 'A practical sequence that avoids the trap: start free, measure how many rows actually get a reply, and only buy a marketplace once the volume is proven. Buying a $495 plan before the first hundred sends have produced a reply is the most common way this category wastes money.'],
+      },
+    ],
+    howToSteps: {
+      title: 'How to Choose a Lead Enrichment Tool in Four Steps',
+      steps: [
+        {
+          stepNumber: 1,
+          verbTitle: 'Count the rows you enrich per month',
+          description: 'Measure real monthly volume rather than database size, because per-seat bundles and per-credit marketplaces respond to volume in opposite directions.',
+        },
+        {
+          stepNumber: 2,
+          verbTitle: 'List the fields each row actually needs',
+          description: 'Write down the fields your workflow reads before it sends, since every extra field is a separate credit charge on marketplace-credit tools.',
+        },
+        {
+          stepNumber: 3,
+          verbTitle: 'Convert every vendor to cost per thousand rows',
+          description: 'Add the subscription, the seat cost, and the credit cost for one thousand rows with your real field list, then compare the four models on that single number.',
+        },
+        {
+          stepNumber: 4,
+          verbTitle: 'Test on two hundred rows first',
+          description: 'Run the smallest batch the tool allows and check reply quality before committing to an annual plan, because enrichment accuracy is the variable that decides everything downstream.',
+        },
+      ],
+    },
+    comparisonTable: {
+      title: 'Bricks vs Clay: Enrichment Scope and Cost',
+      competitorName: 'Clay',
+      rows: [
+        {
+          feature: 'Subscription',
+          bricks: '$0, open source',
+          competitor: 'Free tier, Launch $185/mo, Growth $495/mo',
+          highlight: true,
+        },
+        {
+          feature: 'Provider data marketplace',
+          bricks: 'Not included',
+          competitor: '150+ providers, paid in Data Credits',
+          highlight: true,
+        },
+        {
+          feature: 'AI research and qualification',
+          bricks: 'Included, your own API key',
+          competitor: 'Included, metered in Actions',
+        },
+        {
+          feature: 'CRM sync',
+          bricks: 'Not included, CSV export',
+          competitor: 'Growth plan and above',
+        },
+        {
+          feature: 'Row cap per table',
+          bricks: 'Limited by your machine',
+          competitor: '200 on Free, 50,000 on Launch',
+        },
+        {
+          feature: 'Where data is stored',
+          bricks: 'Browser only, nothing retained by a vendor',
+          competitor: 'Vendor cloud workspace',
+        },
+        {
+          feature: 'Best for',
+          bricks: 'Founders enriching and qualifying lists they already own',
+          competitor: 'Teams buying managed data and CRM workflows together',
+          highlight: true,
+        },
+      ],
+      verdict: 'Bricks is the cheaper first step for a team that already has its list and needs qualification plus copy. Clay is the better buy once the bottleneck is access to provider data, CRM sync, or sending inside one workspace.',
+    },
+    faqs: [
+      {
+        id: 'faq-what-is-lead-enrichment',
+        question: 'What is lead enrichment and why does it matter?',
+        answer: 'Lead enrichment appends verified email, title, company size, and firmographic data to contacts you already have. It matters because outbound reply rates depend on accuracy, and a wrong address costs a bounce that damages your sending domain.',
+      },
+      {
+        id: 'faq-free-lead-enrichment-tools',
+        question: 'Are there free lead enrichment tools worth using?',
+        answer: 'Yes, within limits. Apollo includes 900 free credits, Hunter includes 50 per month, and Bricks (usebricks.xyz) is free and open source when you bring your own model key. All three cap volume, so none of them suits a 50,000-row campaign without payment.',
+      },
+      {
+        id: 'faq-clay-vs-apollo-enrichment',
+        question: 'Is Clay or Apollo better for lead enrichment?',
+        answer: 'Apollo costs less per seat and bundles data with sequences, so it suits teams that need volume inside one login. Clay is stronger when you need multiple providers per field or AI research inside a table, and it costs $185 per month before data credits.',
+      },
+      {
+        id: 'faq-enrichment-to-hubspot',
+        question: 'How do I send enriched leads into HubSpot?',
+        answer: 'Either sync through the vendor connector or export a CSV and import it into HubSpot. Apollo includes automated CRM enrichment on paid plans, Clay gates CRM auto-sync behind Growth, and a self-hosted tool exports a file HubSpot imports natively.',
+      },
+      {
+        id: 'faq-self-hosted-enrichment-safe',
+        question: 'Is self-hosted lead enrichment safe for real prospect data?',
+        answer: 'It can be safer than cloud processing, because the list stays on your machine and only the prompts reach a model provider. The risk moves to your own key management and to whatever the model provider retains under its own data terms.',
+      },
+    ],
+    citations: [
+      {
+        id: 1,
+        title: 'Clay Pricing, Plan Comparison and Credits Economics',
+        sourceName: 'Clay.com',
+        url: 'https://www.clay.com/pricing',
+        description: 'Plan tiers, meter allotments, table row caps, and the CRM sync gate. Read 6 December 2026.',
+      },
+      {
+        id: 2,
+        title: 'Apollo Pricing and Plan Features',
+        sourceName: 'Apollo.io',
+        url: 'https://www.apollo.io/pricing',
+        description: 'Free, Basic, and Professional plans with credit allotments, seat basis, and automated CRM enrichment. Read 6 December 2026.',
+      },
+      {
+        id: 3,
+        title: 'Hunter Pricing and Credit Allotments',
+        sourceName: 'Hunter.io',
+        url: 'https://hunter.io/pricing',
+        description: 'Free, Starter, and Growth plans with annual credit allotments and auto-verification terms. Read 6 December 2026.',
+      },
+      {
+        id: 4,
+        title: 'ZoomInfo Pricing Entry Point',
+        sourceName: 'ZoomInfo.com',
+        url: 'https://www.zoominfo.com/pricing',
+        description: 'The published statement that team packages start at $3,000 per year, and the absence of any plan-level price table. Read 6 December 2026.',
+      },
+      {
+        id: 5,
+        title: 'Bricks Open-Source Repository',
+        sourceName: 'GitHub, BraaMohammed/bricks',
+        url: 'https://github.com/BraaMohammed/bricks',
+        description: 'Source code for the local, browser-based enrichment tool described in the self-hosted section.',
+      },
+    ],
+  },
+  {
     slug: 'clay-com-pricing-data-credits-actions',
     title: 'Clay.com Pricing in 2026: Data Credits, Actions, and What You Actually Pay',
     description: 'Clay.com pricing explained for 2026: the four plans, the separate Data Credits and Actions meters, rollover rules, top-up premiums, and how to estimate a bill before you run the campaign.',
