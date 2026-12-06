@@ -49,7 +49,7 @@ export function getDeepResearchCaps(): DeepResearchCaps {
     maxRespins: nonNegativeInt('DEEP_RESEARCH_MAX_RESPINS', 2),
     maxWallClockMs: positiveInt(
       'DEEP_RESEARCH_MAX_WALL_CLOCK_MS',
-      900_000,
+      840_000,
     ),
     hostedMaxCallMs: positiveInt('DEEP_RESEARCH_HOSTED_MAX_MS', 300_000),
   };

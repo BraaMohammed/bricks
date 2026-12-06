@@ -6,7 +6,7 @@
  * Supabase in production (docs/adr/0002-local-postgres-pglite-drizzle.md).
  */
 
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { getDbClient } from '../db/client';
 import {
   deepResearchRecords,
@@ -14,6 +14,9 @@ import {
   deepResearchRunMessages,
 } from '../db/schema';
 import type { OutputSchema, ResearchRecord } from './types';
+
+/** Keeps a single INSERT well below Postgres's bind-parameter limit. */
+const RECORD_INSERT_CHUNK_SIZE = 500;
 
 export type RunStatus =
   | 'clarifying'
@@ -89,6 +92,23 @@ export async function updateRun(
 }
 
 /**
+ * Marks runs stuck in 'researching' (a process death mid-run leaves no one to
+ * flip the status) as 'failed', so the 409 conflict guard does not block
+ * re-running them. Skipped when the table does not exist yet (pre-migration).
+ */
+export async function failStaleRuns(): Promise<void> {
+  const { pglite, db } = await getDbClient();
+  const exists = await pglite.query<{ present: boolean }>(
+    `SELECT to_regclass('public.deep_research_runs') IS NOT NULL AS present`,
+  );
+  if (!exists.rows[0]?.present) return;
+  await db
+    .update(deepResearchRuns)
+    .set({ status: 'failed' })
+    .where(eq(deepResearchRuns.status, 'researching'));
+}
+
+/**
  * Replaces the run's message history with the caller-supplied conversation.
  * The chat route receives the full history on every turn, so replacing keeps
  * persisted messages duplicate-free and ordered.
@@ -104,10 +124,11 @@ export async function replaceRunMessages(
       .where(eq(deepResearchRunMessages.runId, runId));
     if (messages.length === 0) return;
     await tx.insert(deepResearchRunMessages).values(
-      messages.map((message) => ({
+      messages.map((message, index) => ({
         runId,
         role: message.role,
         content: message.content,
+        messageOrder: index + 1,
       })),
     );
   });
@@ -118,10 +139,20 @@ export async function appendRunMessage(
   message: StoredMessage,
 ): Promise<void> {
   const { db } = await getDbClient();
-  await db.insert(deepResearchRunMessages).values({
-    runId,
-    role: message.role,
-    content: message.content,
+  await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({
+        maxOrder:
+          sql<number>`coalesce(max(${deepResearchRunMessages.messageOrder}), 0)::int`,
+      })
+      .from(deepResearchRunMessages)
+      .where(eq(deepResearchRunMessages.runId, runId));
+    await tx.insert(deepResearchRunMessages).values({
+      runId,
+      role: message.role,
+      content: message.content,
+      messageOrder: (row?.maxOrder ?? 0) + 1,
+    });
   });
 }
 
@@ -134,7 +165,7 @@ export async function getRunMessages(runId: string): Promise<StoredMessage[]> {
     })
     .from(deepResearchRunMessages)
     .where(eq(deepResearchRunMessages.runId, runId))
-    .orderBy(asc(deepResearchRunMessages.createdAt), asc(deepResearchRunMessages.id));
+    .orderBy(asc(deepResearchRunMessages.messageOrder));
   return rows;
 }
 
@@ -148,10 +179,16 @@ export async function replaceRunRecords(
     await tx
       .delete(deepResearchRecords)
       .where(eq(deepResearchRecords.runId, runId));
-    if (records.length === 0) return;
-    await tx
-      .insert(deepResearchRecords)
-      .values(records.map((data) => ({ runId, data })));
+    for (
+      let start = 0;
+      start < records.length;
+      start += RECORD_INSERT_CHUNK_SIZE
+    ) {
+      const chunk = records.slice(start, start + RECORD_INSERT_CHUNK_SIZE);
+      await tx
+        .insert(deepResearchRecords)
+        .values(chunk.map((data) => ({ runId, data })));
+    }
   });
 }
 

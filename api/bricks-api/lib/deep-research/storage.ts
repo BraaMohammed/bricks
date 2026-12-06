@@ -7,6 +7,8 @@
  * the in-process PGlite instance over TCP with `@electric-sql/pglite-socket` and
  * point `@mastra/pg` at it. In production, `DATABASE_URL` (Supabase) is used
  * directly. Either way the same Postgres adapter, schema and migrations apply.
+ * `DATABASE_URL` covers Mastra storage only: Deep Research Run data (runs,
+ * messages, records) always persists to the local PGlite instance via lib/db.
  * See docs/adr/0001-agent-orchestration-server-side-mastra.md and
  * docs/adr/0002-local-postgres-pglite-drizzle.md.
  */
@@ -17,10 +19,22 @@ import type { MastraStorage } from '@mastra/core/storage';
 import { getDbClient } from '../db/client';
 
 const LOCAL_SOCKET_HOST = '127.0.0.1';
-const LOCAL_SOCKET_PORT = Number(process.env.PGLITE_SOCKET_PORT ?? 5432);
+const LOCAL_SOCKET_PORT = parsePgliteSocketPort(process.env.PGLITE_SOCKET_PORT);
 const LOCAL_SOCKET_USER = process.env.PGLITE_SOCKET_USER ?? 'postgres';
 const LOCAL_SOCKET_PASSWORD = process.env.PGLITE_SOCKET_PASSWORD ?? 'postgres';
 const LOCAL_SOCKET_DATABASE = process.env.PGLITE_SOCKET_DATABASE ?? 'postgres';
+
+export function parsePgliteSocketPort(raw: string | undefined): number {
+  const trimmed = raw?.trim();
+  if (trimmed === undefined || trimmed === '') return 5432;
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(
+      `Invalid PGLITE_SOCKET_PORT: expected a positive integer, got "${raw}"`,
+    );
+  }
+  return parsed;
+}
 
 let localSocket: PGLiteSocketServer | undefined;
 
@@ -69,12 +83,16 @@ export async function startLocalPgliteSocket(): Promise<string> {
   try {
     await server.start();
   } catch (error) {
-    if (!isEaddrinuse(error)) throw error;
-    // Something is already listening on the socket port. In dev this is an
-    // earlier module copy of this same server exposing the same shared PGlite
-    // instance (file-backed at .pglite-data/), so connecting to it is safe.
-    // Return the connection string pointing at the existing listener.
-    return localConnectionString();
+    if (isEaddrinuse(error)) {
+      throw new Error(
+        `Port ${LOCAL_SOCKET_PORT} is already in use — set PGLITE_SOCKET_PORT to a free port.`,
+      );
+    }
+    throw new Error(
+      `Failed to start the PGlite socket bridge on port ${LOCAL_SOCKET_PORT} — set PGLITE_SOCKET_PORT to a free port. (${
+        error instanceof Error ? error.message : String(error)
+      })`,
+    );
   }
 
   localSocket = server;

@@ -1,7 +1,7 @@
 /**
  * prove-deep-research-persistence.ts
  *
- * Round-trips a Deep Research Run through lib/deep-research/persistence.ts and
+ * Round-trips a Deep Research Run through lib/deep-research/repository.ts and
  * prints the public tables plus the stored run, messages and records.
  *
  * Run with: npx --yes tsx scripts/prove-deep-research-persistence.ts
@@ -10,13 +10,14 @@
 import assert from 'node:assert/strict';
 import { closeDbClient, getDbClient } from '../lib/db/client';
 import {
-  appendDeepResearchMessage,
-  createDeepResearchRun,
-  getDeepResearchRun,
-  insertDeepResearchRecords,
-  saveDeepResearchOutputSchema,
-  updateDeepResearchRunStatus,
-} from '../lib/deep-research/persistence';
+  appendRunMessage,
+  createRun,
+  getRun,
+  getRunMessages,
+  getRunRecords,
+  replaceRunRecords,
+  updateRun,
+} from '../lib/deep-research/repository';
 import type { OutputSchema, ResearchRecord } from '../lib/deep-research/types';
 
 const outputSchema: OutputSchema = {
@@ -59,40 +60,47 @@ async function main(): Promise<void> {
        order by tc.table_name`,
     );
 
-    const run = await createDeepResearchRun('Find B2B SaaS companies in Europe');
-    await appendDeepResearchMessage(run.id, 'user', 'Find B2B SaaS companies in Europe');
-    await appendDeepResearchMessage(run.id, 'assistant', 'Which countries and company size?');
-    await saveDeepResearchOutputSchema(run.id, outputSchema);
-    await updateDeepResearchRunStatus(run.id, 'researching');
-    await updateDeepResearchRunStatus(run.id, 'completed');
-    const insertedCount = await insertDeepResearchRecords(run.id, records);
-    const stored = await getDeepResearchRun(run.id);
+    const run = await createRun('Find B2B SaaS companies in Europe');
+    await appendRunMessage(run.id, {
+      role: 'user',
+      content: 'Find B2B SaaS companies in Europe',
+    });
+    await appendRunMessage(run.id, {
+      role: 'assistant',
+      content: 'Which countries and company size?',
+    });
+    await updateRun(run.id, { outputSchema });
+    await updateRun(run.id, { status: 'researching' });
+    await updateRun(run.id, { status: 'completed' });
+    await replaceRunRecords(run.id, records);
+    const stored = await getRun(run.id);
+    const messages = await getRunMessages(run.id);
+    const storedRecords = await getRunRecords(run.id);
 
     assert.ok(stored, 'run should exist');
-    assert.equal(stored.run.status, 'completed');
-    assert.equal(stored.run.outputSchema?.identityColumns[0], 'company');
-    assert.equal(stored.messages.length, 2);
-    assert.equal(stored.messages[0].role, 'user');
-    assert.equal(stored.messages[1].role, 'assistant');
-    assert.equal(insertedCount, 2);
-    assert.equal(stored.records.length, 2);
+    assert.equal(stored.status, 'completed');
+    assert.equal(stored.outputSchema?.identityColumns[0], 'company');
+    assert.equal(messages.length, 2);
+    assert.equal(messages[0].role, 'user');
+    assert.equal(messages[1].role, 'assistant');
+    assert.equal(storedRecords.length, records.length);
     for (const expected of records) {
       assert.deepEqual(
-        stored.records.find((record) => record.company === expected.company),
+        storedRecords.find((record) => record.company === expected.company),
         expected,
       );
     }
-    assert.ok(stored.run.createdAt && stored.run.updatedAt);
+    assert.ok(stored.createdAt && stored.updatedAt);
 
     console.log(
       JSON.stringify(
         {
           tables: tables.rows.map((row) => row.table_name),
           foreignKeys: foreignKeys.rows,
-          insertedCount,
-          run: stored.run,
-          messages: stored.messages,
-          records: stored.records,
+          insertedCount: storedRecords.length,
+          run: stored,
+          messages,
+          records: storedRecords,
         },
         null,
         2,
