@@ -7,7 +7,7 @@ import { SearchProviderSelector } from '@/components/deepResearch/SearchProvider
 import { MaxSearchesSelector } from '@/components/deepResearch/MaxSearchesSelector';
 import { OutputSchemaEditor } from '@/components/deepResearch/OutputSchemaEditor';
 import { useDeepResearchStore } from '@/stores/useDeepResearchStore';
-import type { ChatMessage } from '@/lib/deepResearch/types';
+import type { ChatMessage, ChatResponseBody } from '@/lib/deepResearch/types';
 
 const SUGGESTIONS = [
   'Find 25 US companies hiring SDRs right now',
@@ -46,9 +46,10 @@ const ChatBubble = ({
 
 interface ClarifyChatProps {
   onApproveAndStart: () => void;
+  onChatComplete: (completion: ChatResponseBody) => void;
 }
 
-export const ClarifyChat = ({ onApproveAndStart }: ClarifyChatProps) => {
+export const ClarifyChat = ({ onApproveAndStart, onChatComplete }: ClarifyChatProps) => {
   const messages = useDeepResearchStore((s) => s.messages);
   const isSendingChat = useDeepResearchStore((s) => s.isSendingChat);
   const error = useDeepResearchStore((s) => s.error);
@@ -70,7 +71,8 @@ export const ClarifyChat = ({ onApproveAndStart }: ClarifyChatProps) => {
     const content = draft.trim();
     if (!content || isSendingChat) return;
     setDraft('');
-    await sendClarificationMessage(content);
+    const completion = await sendClarificationMessage(content);
+    if (completion) onChatComplete(completion);
   };
 
   const isEmpty = messages.length === 0;

@@ -9,6 +9,7 @@
  */
 
 import {
+  integer,
   jsonb,
   pgTable,
   text,
@@ -35,6 +36,7 @@ export const deepResearchRuns = pgTable('deep_research_runs', {
   goal: text('goal').notNull(),
   status: text('status').notNull().default('clarifying'),
   outputSchema: jsonb('output_schema'),
+  providerState: jsonb('provider_state'),
   createdAt: timestamp('created_at', { withTimezone: true })
     .defaultNow()
     .notNull(),
@@ -52,6 +54,8 @@ export const deepResearchRunMessages = pgTable(
       .references(() => deepResearchRuns.id, { onDelete: 'cascade' }),
     role: text('role').notNull(),
     content: text('content').notNull(),
+    /** Monotonic per-run order; createdAt is identical within one batch. */
+    position: integer('position').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -64,6 +68,8 @@ export const deepResearchRecords = pgTable('deep_research_records', {
     .notNull()
     .references(() => deepResearchRuns.id, { onDelete: 'cascade' }),
   data: jsonb('data').notNull(),
+  /** Stable table order; createdAt/ids are not order-safe within one insert. */
+  position: integer('position').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true })
     .defaultNow()
     .notNull(),

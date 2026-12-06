@@ -40,7 +40,7 @@ function fieldsForPrompt(outputSchema: OutputSchema): string {
 
 function identityColumnsForPrompt(outputSchema: OutputSchema): string {
   if (outputSchema.identityColumns.length === 0) {
-    return '(none designated: deduplicate on the whole Record)';
+    return '(none designated; Identity Columns are required for a run)';
   }
   return outputSchema.identityColumns.map((name) => `"${name}"`).join(', ');
 }
@@ -59,8 +59,7 @@ ${fieldsForPrompt(outputSchema)}
 Identity Columns: ${identityColumnsForPrompt(outputSchema)}
 - Every Record must contain exactly these keys and no others. All values must be strings.
 - Use an empty string for a value you could not verify. Never invent or guess a value.
-- Deduplicate Records on the Identity Columns: never return two Records with the same combination of Identity Column values.
-- When no Identity Columns are designated, deduplicate on the whole Record.`;
+- Return the Records you actually find. The backend deterministically deduplicates on the Identity Columns, so do not perform a separate duplicate-decision step.`;
 }
 
 // ── Registry ─────────────────────────────────────────────────────────────────

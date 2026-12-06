@@ -16,13 +16,19 @@ export interface ChatMessage {
   content: string;
 }
 
+export type DeepResearchRunMode = 'new_run' | 'more_records' | 'enrich_records';
+
 export type DeepResearchChatReply =
   | { kind: 'clarification'; text: string }
-  | { kind: 'output_schema_proposal'; text: string; outputSchema: OutputSchema };
+  | { kind: 'output_schema_proposal'; text: string; outputSchema: OutputSchema }
+  | { kind: 'more_records'; text: string; additionalCount?: number }
+  | { kind: 'enrich_records'; text: string; outputSchema: OutputSchema }
+  | { kind: 'new_run'; text: string };
 
 export interface ChatResponseBody {
   runId: string;
   reply: DeepResearchChatReply;
+  messages?: ChatMessage[];
 }
 
 export interface ResearchSourceRef {
@@ -49,7 +55,7 @@ export type DeepResearchEvent =
   | { event: 'deep_research_completed'; totalRecords: number }
   | { event: 'deep_research_failed'; error: string }
   | { event: 'clarifier_token_delta'; text: string }
-  | { event: 'chat_done'; runId: string; reply: DeepResearchChatReply }
+  | { event: 'chat_done'; runId: string; reply: DeepResearchChatReply; messages?: ChatMessage[] }
   | { event: 'chat_failed'; error: string };
 
 export type SearchProviderId = 'exa' | 'firecrawl' | 'parallel';

@@ -21,6 +21,7 @@ import { getDeepResearchCaps, getDeepResearchModelCandidates } from './env';
 import {
   outputSchemaForPrompt,
   parseOutputSchema,
+  validateEnrichmentSchema,
 } from './output-schema';
 import type {
   DeepResearchChatReply,
@@ -49,7 +50,7 @@ Output Schema rules:
 - Fields must be exactly what the user needs in the final table; do not add
   filler fields.
 - identityColumns is a subset of field names that identifies a record (usually
-  the name or the official website). It may be an empty array.
+  the name or the official website). At least one Identity Column is required.
 - sampleRows contains EXACTLY 3 clearly fake sample rows. Every row must contain
   every field key, with short obviously-fake values (e.g. "Example Roastery 1").
 - The schema must fit the goal, not a fixed template.
@@ -83,7 +84,7 @@ Output Schema rules:
 - Fields must be exactly what the user needs in the final table; do not add
   filler fields.
 - identityColumns is a subset of field names that identifies a record (usually
-  the name or the official website). It may be an empty array.
+  the name or the official website). At least one Identity Column is required.
 - sampleRows contains EXACTLY 3 clearly fake sample rows. Every row must contain
   every field key, with short obviously-fake values (e.g. "Example Roastery 1").
 - The schema must fit the goal, not a fixed template.
@@ -132,7 +133,7 @@ function normalizeReply(value: unknown): DeepResearchChatReply | null {
     record.schema !== undefined
   ) {
     const schema = parseOutputSchema(record.outputSchema ?? record.schema);
-    if (!schema) return null;
+    if (!schema || schema.identityColumns.length === 0) return null;
     return {
       kind: 'output_schema_proposal',
       text:
@@ -330,6 +331,163 @@ export async function streamProposeOrClarify(
   return {
     reply,
     proposed: reply.kind === 'output_schema_proposal',
+    streamed: false,
+  };
+}
+
+// ── Continuation turns ───────────────────────────────────────────────────────
+
+const CONTINUATION_SYSTEM = `You are the Orchestrator of Bricks' AI Deep Researcher continuing an existing run.
+Choose EXACTLY ONE mode for the latest user turn:
+- more_records: keep the same run/table and locked Output Schema, and append additional unique Records.
+- enrich_records: keep the same run/rows and only add or fill fields.
+- new_run: the user wants a different research goal or a separate table. Never modify the old run.
+- clarification: the instruction is too ambiguous to execute. Ask one short question.
+
+more_records JSON may include additionalCount, the number of NEW rows requested (not the final total). enrich_records may include an additive outputSchema; omit it for fill-only. Enrichment must preserve every existing field name and description, keep Identity Columns unchanged, and append any new fields after existing fields. Never choose enrich_records when the current row count is 0; choose more_records, new_run or clarification instead.
+Never execute research in this turn. Write visible prose first, then exactly one fenced continuation JSON block and nothing after it:
+\`\`\`continuation
+{"kind":"more_records","text":"I’ll find additional unique records.","additionalCount":5}
+\`\`\`
+Other shapes: {"kind":"enrich_records","text":"...","outputSchema":{"fields":[],"identityColumns":[],"sampleRows":[]}}, {"kind":"new_run","text":"..."}, {"kind":"clarification","text":"..."}`;
+
+export function normalizeContinuationReply(
+  value: unknown,
+  storedSchema: OutputSchema,
+  recordCount: number,
+): DeepResearchChatReply | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  const kind = String(record.kind ?? '').toLowerCase();
+  const text =
+    typeof record.text === 'string' && record.text.trim()
+      ? record.text.trim()
+      : 'Understood.';
+
+  if (kind === 'clarification' || kind === 'new_run') {
+    return { kind, text };
+  }
+  if (kind === 'more_records') {
+    const additionalCount = Number(record.additionalCount);
+    return {
+      kind,
+      text,
+      ...(Number.isInteger(additionalCount) && additionalCount > 0
+        ? { additionalCount }
+        : {}),
+    };
+  }
+  if (kind === 'enrich_records') {
+    if (recordCount === 0) {
+      return {
+        kind: 'clarification',
+        text: 'The table has no rows to enrich yet. Should I find additional records or start a new run?',
+      };
+    }
+    const proposed = record.outputSchema
+      ? parseOutputSchema(record.outputSchema)
+      : storedSchema;
+    if (
+      !proposed ||
+      proposed.identityColumns.length === 0 ||
+      validateEnrichmentSchema(storedSchema, proposed)
+    ) {
+      return null;
+    }
+    return { kind, text, outputSchema: proposed };
+  }
+  return null;
+}
+
+export function parseContinuationReply(
+  text: string,
+  storedSchema: OutputSchema,
+  recordCount: number,
+): DeepResearchChatReply | null {
+  const trimmed = text.trim();
+  const fenceMatch = trimmed.match(/```[a-zA-Z]*\s*([\s\S]*?)```/);
+  const prose = fenceMatch
+    ? trimmed.slice(0, trimmed.indexOf(fenceMatch[0])).trim()
+    : trimmed;
+  const parsed = fenceMatch
+    ? extractJsonValue(fenceMatch[1])
+    : extractJsonValue(trimmed);
+  const reply = normalizeContinuationReply(parsed, storedSchema, recordCount);
+  if (!reply) return null;
+  return prose && reply.kind !== 'clarification'
+    ? ({ ...reply, text: prose } as DeepResearchChatReply)
+    : reply;
+}
+
+export interface StreamContinuationInput {
+  messages: ChatTurn[];
+  outputSchema: OutputSchema;
+  records: ResearchRecord[];
+  model?: string;
+  onTextDelta: (text: string) => void;
+}
+
+export async function streamContinuationTurn(
+  input: StreamContinuationInput,
+): Promise<StreamProposeOrClarifyResult> {
+  const identities = input.records.map((record) =>
+    Object.fromEntries(
+      input.outputSchema.identityColumns.map((name) => [
+        name,
+        record[name] ?? '',
+      ]),
+    ),
+  );
+  const prompt = `${conversationText(input.messages)}
+
+Current Output Schema:
+${JSON.stringify({ fields: input.outputSchema.fields, identityColumns: input.outputSchema.identityColumns })}
+Current row count: ${input.records.length}
+Current identities:
+${JSON.stringify(identities)}
+
+Return exactly one continuation mode.`;
+
+  let streamedText = '';
+  for (const candidate of getDeepResearchModelCandidates(input.model)) {
+    streamedText = '';
+    let sawDelta = false;
+    try {
+      await streamChat({
+        messages: [
+          { role: 'system', content: CONTINUATION_SYSTEM },
+          { role: 'user', content: prompt },
+        ],
+        onTextDelta: (delta) => {
+          streamedText += delta;
+          sawDelta = true;
+          input.onTextDelta(delta);
+        },
+        temperature: 0.1,
+        maxTokens: 1_600,
+        model: candidate,
+      });
+    } catch (err) {
+      console.warn(
+        `  ⚠️ [deep-research] continuation via ${candidate} failed: ${String(err)}`,
+      );
+    }
+
+    const reply = parseContinuationReply(
+      streamedText,
+      input.outputSchema,
+      input.records.length,
+    );
+    if (reply) return { reply, proposed: false, streamed: sawDelta };
+    if (sawDelta) break;
+  }
+
+  return {
+    reply: {
+      kind: 'clarification',
+      text: 'Should I add more records, enrich the current rows, or start a separate run?',
+    },
+    proposed: false,
     streamed: false,
   };
 }

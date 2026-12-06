@@ -64,6 +64,17 @@ export interface SearchProviderResult {
   text?: string;
   usage?: { costUsd?: number; credits?: number };
   stopReason?: string;
+  /** Latest usable provider continuation ID from a completed call. */
+  continuationId?: string;
+}
+
+export interface ProviderContinuation {
+  mode: 'more_records' | 'enrich_records';
+  previousId?: string;
+  /** Identity-only Records the provider should avoid returning again. */
+  exclusions: Record<string, string>[];
+  /** Exact execution-local rows selected for one enrichment call. */
+  selectedRecords: { rowIndex: number; record: Record<string, string> }[];
 }
 
 export interface SearchProviderRunParams {
@@ -75,6 +86,7 @@ export interface SearchProviderRunParams {
   level: string;
   /** Hard wall-clock cap for this single provider call (ms). */
   maxWaitMs: number;
+  continuation?: ProviderContinuation;
   signal: AbortSignal;
   onEvent: (event: SearchProviderEvent) => void;
 }

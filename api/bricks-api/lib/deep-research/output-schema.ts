@@ -8,7 +8,12 @@
  * dedup keys (docs/adr/0004-output-schema-drives-the-run.md).
  */
 
-import type { OutputSchema, OutputSchemaField, ResearchRecord } from './types';
+import type {
+  DeepResearchRunMode,
+  OutputSchema,
+  OutputSchemaField,
+  ResearchRecord,
+} from './types';
 
 function asString(value: unknown): string {
   if (typeof value === 'string') return value.trim();
@@ -64,9 +69,6 @@ export function parseOutputSchema(value: unknown): OutputSchema | null {
   const fields = normalizeFields(record.fields);
   if (fields.length === 0) return null;
 
-  const fieldNames = new Set(fields.map((f) => f.name));
-  const fieldNamesLower = new Set(fields.map((f) => f.name.toLowerCase()));
-
   const identityColumns: string[] = [];
   const seenIdentity = new Set<string>();
   if (Array.isArray(record.identityColumns)) {
@@ -77,7 +79,6 @@ export function parseOutputSchema(value: unknown): OutputSchema | null {
         fields.find((f) => f.name === name) ??
         fields.find((f) => f.name.toLowerCase() === name.toLowerCase());
       if (!match) continue;
-      if (!fieldNamesLower.has(match.name.toLowerCase())) continue;
       if (seenIdentity.has(match.name)) continue;
       seenIdentity.add(match.name);
       identityColumns.push(match.name);
@@ -112,9 +113,6 @@ export function parseOutputSchema(value: unknown): OutputSchema | null {
     sampleRows.push(row);
   }
 
-  // Keep the field-name check meaningful if callers mutate fields later.
-  void fieldNames;
-
   return { fields, identityColumns, sampleRows };
 }
 
@@ -144,49 +142,221 @@ export function coerceRecord(
   return hasValue ? row : null;
 }
 
-function normalizeKeyPart(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .replace(/^https?:\/\//, '')
-    .replace(/^www\./, '')
-    .replace(/\/+$/, '')
-    .trim();
+/** Conservative Identity Column normalization. No fuzzy or suffix stripping. */
+export function normalizeIdentityPart(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return trimmed.toLowerCase();
+    }
+    const pathname = url.pathname.replace(/\/+$/, '');
+    return `${url.protocol.toLowerCase()}//${url.host.toLowerCase()}${pathname}${url.search}${url.hash}`;
+  } catch {
+    return trimmed.toLowerCase();
+  }
 }
 
-/**
- * Deduplicates Records on the designated Identity Columns, falling back to
- * whole-record matching when none are designated
- * (docs/adr/0004-output-schema-drives-the-run.md).
- */
+/** Returns a safely serialized composite key, or null for blank identities. */
+export function identityKeyForRecord(
+  record: ResearchRecord,
+  outputSchema: OutputSchema,
+): string | null {
+  const columns = outputSchema.identityColumns.filter((name) =>
+    outputSchema.fields.some((field) => field.name === name),
+  );
+  if (columns.length === 0) return null;
+
+  const parts = columns.map((column) =>
+    normalizeIdentityPart(record[column] ?? ''),
+  );
+  if (parts.some((part) => !part)) return null;
+  return JSON.stringify(parts);
+}
+
+/** Deduplicates candidates deterministically on the required Identity Columns. */
 export function dedupeRecords(
   values: unknown[],
   outputSchema: OutputSchema,
 ): ResearchRecord[] {
-  const identityColumns = outputSchema.identityColumns.filter((name) =>
-    outputSchema.fields.some((f) => f.name === name),
+  return appendUniqueRecords([], values, outputSchema).records;
+}
+
+export interface AppendUniqueResult {
+  records: ResearchRecord[];
+  accepted: ResearchRecord[];
+}
+
+/**
+ * Appends only additional unique Records. Existing stored rows are preserved
+ * verbatim and are never destructively re-deduplicated or re-coerced.
+ */
+export function appendUniqueRecords(
+  existing: ResearchRecord[],
+  candidates: unknown[],
+  outputSchema: OutputSchema,
+  targetCount = Number.POSITIVE_INFINITY,
+): AppendUniqueResult {
+  const records = [...existing];
+  const accepted: ResearchRecord[] = [];
+  const seen = new Set(
+    existing
+      .map((record) => identityKeyForRecord(record, outputSchema))
+      .filter((key): key is string => key !== null),
   );
+  const limit = Math.max(existing.length, Math.floor(targetCount));
 
-  const seen = new Set<string>();
-  const records: ResearchRecord[] = [];
-
-  for (const value of values) {
-    const record = coerceRecord(value, outputSchema);
+  for (const candidate of candidates) {
+    if (records.length >= limit) break;
+    const record = coerceRecord(candidate, outputSchema);
     if (!record) continue;
-
-    const parts = identityColumns.length
-      ? identityColumns.map((column) => normalizeKeyPart(record[column] ?? ''))
-      : outputSchema.fields.map((field) =>
-          normalizeKeyPart(record[field.name] ?? ''),
-        );
-
-    const key = parts.join('|');
-    if (seen.has(key)) continue;
+    const key = identityKeyForRecord(record, outputSchema);
+    if (!key || seen.has(key)) continue;
     seen.add(key);
     records.push(record);
+    accepted.push(record);
+  }
+
+  return { records, accepted };
+}
+
+/**
+ * Deterministically left-joins enrichment patches by Identity Columns. Unknown
+ * identities are ignored, row count/order stay stable, and nonblank values win.
+ */
+export function leftJoinEnrichmentRecords(
+  existing: ResearchRecord[],
+  patches: unknown[],
+  outputSchema: OutputSchema,
+): ResearchRecord[] {
+  const records = existing.map((record) => ({ ...record }));
+  const indexByIdentity = new Map<string, number>();
+  const ambiguousIdentities = new Set<string>();
+  records.forEach((record, index) => {
+    const key = identityKeyForRecord(record, outputSchema);
+    if (!key) return;
+    if (indexByIdentity.has(key)) {
+      ambiguousIdentities.add(key);
+      return;
+    }
+    indexByIdentity.set(key, index);
+  });
+
+  for (const value of patches) {
+    const patch = coerceRecord(value, outputSchema);
+    if (!patch) continue;
+    const key = identityKeyForRecord(patch, outputSchema);
+    if (!key || ambiguousIdentities.has(key)) continue;
+    const index = indexByIdentity.get(key);
+    if (index === undefined) continue;
+
+    const current = records[index];
+    for (const field of outputSchema.fields) {
+      if (outputSchema.identityColumns.includes(field.name)) continue;
+      const currentValue = current[field.name] ?? '';
+      const patchValue = patch[field.name] ?? '';
+      if (!currentValue.trim() && patchValue.trim()) {
+        current[field.name] = patchValue;
+      }
+    }
   }
 
   return records;
+}
+
+/** Enrichment may add fields, but identities and existing fields are stable. */
+export function validateEnrichmentSchema(
+  base: OutputSchema,
+  proposed: OutputSchema,
+): string | null {
+  const baseNames = base.fields.map((field) => field.name);
+  const proposedNames = proposed.fields.map((field) => field.name);
+  const proposedByName = new Map(
+    proposed.fields.map((field) => [field.name.toLowerCase(), field]),
+  );
+
+  for (const field of base.fields) {
+    const match = proposedByName.get(field.name.toLowerCase());
+    if (!match || match.name !== field.name) {
+      return `Enrichment cannot remove or rename the existing field "${field.name}".`;
+    }
+    if (match.description !== field.description) {
+      return `Enrichment cannot repurpose the existing field "${field.name}".`;
+    }
+  }
+
+  if (
+    base.identityColumns.length !== proposed.identityColumns.length ||
+    base.identityColumns.some(
+      (name, index) => proposed.identityColumns[index] !== name,
+    )
+  ) {
+    return 'Enrichment must keep the existing Identity Columns unchanged.';
+  }
+
+  const existingNames = new Set(baseNames.map((name) => name.toLowerCase()));
+  if (
+    proposedNames.length < baseNames.length ||
+    proposedNames.slice(0, baseNames.length).join('\u0000') !==
+      baseNames.join('\u0000')
+  ) {
+    return 'Enrichment fields must be additive after the existing fields.';
+  }
+
+  if (proposed.identityColumns.some((name) => !existingNames.has(name.toLowerCase()))) {
+    return 'Enrichment Identity Columns must come from the existing fields.';
+  }
+
+  return null;
+}
+
+/**
+ * Rows that still need an enrichment field. Used by the Bricks continuation so
+ * complete rows are never sent back to a Search Sub-Agent unnecessarily.
+ */
+export function selectRecordsForEnrichment(
+  records: ResearchRecord[],
+  outputSchema: OutputSchema,
+  baseOutputSchema: OutputSchema,
+): ResearchRecord[] {
+  const baseNames = new Set(
+    baseOutputSchema.fields.map((field) => field.name),
+  );
+  const addedNames = outputSchema.fields
+    .filter((field) => !baseNames.has(field.name))
+    .map((field) => field.name);
+  const targetNames = addedNames.length
+    ? addedNames
+    : outputSchema.fields
+        .filter(
+          (field) => !outputSchema.identityColumns.includes(field.name),
+        )
+        .map((field) => field.name);
+
+  if (targetNames.length === 0) return [];
+  return records.filter((record) =>
+    targetNames.some((name) => !(record[name] ?? '').trim()),
+  );
+}
+
+/**
+ * Single authoritative table-merge step shared by the provider loop, the
+ * Bricks continuation and the Table Builder. Deterministic code owns identity
+ * dedupe (append) and enrichment joins (left join).
+ */
+export function mergeTableRecords(
+  mode: DeepResearchRunMode,
+  existing: ResearchRecord[],
+  candidates: unknown[],
+  outputSchema: OutputSchema,
+  targetCount = Number.POSITIVE_INFINITY,
+): ResearchRecord[] {
+  return mode === 'enrich_records'
+    ? leftJoinEnrichmentRecords(existing, candidates, outputSchema)
+    : appendUniqueRecords(existing, candidates, outputSchema, targetCount)
+        .records;
 }
 
 export function outputSchemaForPrompt(outputSchema: OutputSchema): string {
@@ -195,6 +365,6 @@ export function outputSchemaForPrompt(outputSchema: OutputSchema): string {
     .join('\n');
   const identity = outputSchema.identityColumns.length
     ? outputSchema.identityColumns.join(', ')
-    : '(none designated; deduplicate on the whole record)';
+    : '(none designated; Identity Columns are required for a run)';
   return `${fields}\nIdentity Columns: ${identity}`;
 }

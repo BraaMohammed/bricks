@@ -18,6 +18,7 @@ import { useDeepResearchSSE } from '@/hooks/useDeepResearchSSE';
 import { useDeepResearchStore } from '@/stores/useDeepResearchStore';
 import { useDataStore } from '@/stores/useDataStore';
 import { toast } from '@/hooks/use-toast';
+import type { ChatResponseBody } from '@/lib/deepResearch/types';
 
 const DeepResearch = () => {
   const navigate = useNavigate();
@@ -31,6 +32,7 @@ const DeepResearch = () => {
   const messages = useDeepResearchStore((s) => s.messages);
   const isSendingChat = useDeepResearchStore((s) => s.isSendingChat);
   const approveOutputSchema = useDeepResearchStore((s) => s.approveOutputSchema);
+  const activateNewRun = useDeepResearchStore((s) => s.activateNewRun);
   const pushToEnrichment = useDeepResearchStore((s) => s.pushToEnrichment);
   const resetRun = useDeepResearchStore((s) => s.resetRun);
   const continueChatting = useDeepResearchStore((s) => s.continueChatting);
@@ -46,7 +48,53 @@ const DeepResearch = () => {
   };
 
   const handleRetry = () => {
-    void startRun();
+    const {
+      runMode,
+      targetCount: previousTargetCount,
+    } = useDeepResearchStore.getState();
+    void startRun(runMode, previousTargetCount ?? undefined);
+  };
+
+  const handleChatComplete = (completion: ChatResponseBody) => {
+    const current = useDeepResearchStore.getState();
+    if (completion.runId && completion.runId !== current.runId) {
+      if (
+        current.records.length > 0 &&
+        !window.confirm(
+          'This starts a new Deep Research Run and replaces the table shown for the current run. The current run is kept on the server. Continue?'
+        )
+      ) {
+        return;
+      }
+      activateNewRun(completion);
+      return;
+    }
+
+    const { reply } = completion;
+    if (reply.kind === 'more_records') {
+      const additionalCount =
+        typeof reply.additionalCount === 'number' && reply.additionalCount > 0
+          ? reply.additionalCount
+          : undefined;
+      void startRun('more_records', additionalCount);
+      return;
+    }
+    if (reply.kind === 'enrich_records') {
+      void startRun('enrich_records');
+      return;
+    }
+    if (reply.kind === 'new_run') {
+      const hasVisibleTable = useDeepResearchStore.getState().records.length > 0;
+      if (
+        hasVisibleTable &&
+        !window.confirm(
+          'This starts a new Deep Research Run and replaces the table shown for the current run. The current run is kept on the server. Continue?'
+        )
+      ) {
+        return;
+      }
+      activateNewRun(completion);
+    }
   };
 
   const handlePushToEnrichment = () => {
@@ -111,7 +159,10 @@ const DeepResearch = () => {
                   </p>
                 )}
 
-                <ClarifyChat onApproveAndStart={handleApproveAndStart} />
+                <ClarifyChat
+                  onApproveAndStart={handleApproveAndStart}
+                  onChatComplete={handleChatComplete}
+                />
               </div>
             ) : (
               <div className="px-6 pb-20 pt-6">
@@ -227,6 +278,15 @@ const DeepResearch = () => {
                       >
                         <Refresh className="text-[14px]" />
                         Retry run
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={continueChatting}
+                        className="h-9 gap-2 rounded-md border-border font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground hover:border-primary/60 hover:text-foreground"
+                      >
+                        <ChatLines className="text-[14px]" />
+                        Continue chatting
                       </Button>
                       <Button
                         variant="ghost"
