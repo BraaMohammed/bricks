@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Working rules for coding agents in this repo. Installation and setup live in `docs/INSTALLATION.md`. Product language and glossary live in `CONTEXT.md`. Project skills live in `.agents/skills/`.
+Working rules for coding agents in this repo. Installation and setup live in `docs/INSTALLATION.md`. Product language and glossary live in `CONTEXT.md`. Required skills are installed on the developer's machine, not committed to the repo.
 
 ## Operating model
 
@@ -9,6 +9,23 @@ Working rules for coding agents in this repo. Installation and setup live in `do
 - Work in parallel: run sub-agents concurrently and batch independent tool calls in one message.
 - Each session gets a fresh git worktree. Do not reinstall packages every time — link `node_modules` from the original checkout instead.
 - Watch the main agent's context window. If it exceeds 500k tokens and it is safe to stop, tell the engineer to start a new session with a handoff.
+
+## Required skills
+
+Check whether a skill is already available on this machine before using it. If it is missing, install it globally with skills.sh (`npx skills add <owner/repo@skill> -g -y`); never commit skills to this repo.
+
+```bash
+npx skills add mattpocock/skills@grill-me -g -y
+npx skills add mattpocock/skills@improve-codebase-architecture -g -y
+npx skills add mattpocock/skills@tdd -g -y
+npx skills add mattpocock/skills@code-review -g -y
+npx skills add cursor/plugins@create-verification-skill -g -y
+npx skills add cursor/plugins@deslop -g -y
+npx skills add cursor/plugins@thermo-nuclear-code-quality-review -g -y
+npx skills add cloudflare/security-audit-skill@security-audit -g -y
+npx skills add wondelai/skills@clean-code -g -y
+npx skills add dietrichgebert/ponytail@ponytail -g -y
+```
 
 ## Engineering rules
 
