@@ -85,7 +85,7 @@ git clone https://github.com/BraaMohammed/bricks.git
 cd bricks
 ```
 
-> **Rather not do it by hand?** Open this folder in Claude Code, Codex, Cursor or any agent that reads `AGENTS.md`, and say *"set bricks up for me"*. It checks Node, installs the API, writes your `.env.local`, starts it, and proves the API is up before it tells you it's done.
+> **Rather not do it by hand?** Open this folder in Claude Code, Codex, Cursor or any agent that reads `AGENTS.md` and `docs/INSTALLATION.md`, and say *"set bricks up for me"*. It checks Node, installs the API, writes your `.env.local`, starts it, and proves the API is up before it tells you it's done.
 
 ### 2. Start the Backend API
 ```bash

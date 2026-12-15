@@ -932,7 +932,7 @@ export const BLOG_POSTS: BlogPost[] = [
           stepNumber: 4,
           verbTitle: 'Write the setup guide for an agent',
           description:
-            'A conversational AGENTS.md that asks one question at a time gets a non-technical buyer running a local tool. It also puts the product inside every coding-agent session that reads the repo.',
+            'A conversational docs/INSTALLATION.md that asks one question at a time gets a non-technical buyer running a local tool. It also puts the product inside every coding-agent session that reads the repo.',
         },
       ],
     },
