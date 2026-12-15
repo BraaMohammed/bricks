@@ -1,6 +1,10 @@
 # AGENTS.md
 
-Working rules for coding agents in this repo. Installation and setup live in `docs/INSTALLATION.md`. Product language and glossary live in `CONTEXT.md`. Required skills are installed on the developer's machine, not committed to the repo.
+Working rules for coding agents in this repo. Product language and glossary live in `CONTEXT.md`. Required skills are installed on the developer's machine, not committed to the repo.
+
+## Installation
+
+Follow `docs/INSTALLATION.md` for installation and setup. This file intentionally carries no installation steps.
 
 ## Operating model
 
