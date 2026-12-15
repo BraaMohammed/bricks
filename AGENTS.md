@@ -4,7 +4,7 @@ Working rules for coding agents in this repo. Product language for AI Deep Resea
 
 ## Installation
 
-Follow `docs/INSTALLATION.md` for installation and setup. This file intentionally carries no installation steps.
+Follow `docs/INSTALLATION.md` for installation and setup. This file intentionally carries no product installation steps.
 
 ## Operating model
 
