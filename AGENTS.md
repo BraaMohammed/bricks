@@ -11,12 +11,12 @@ Follow `docs/INSTALLATION.md` for installation and setup. This file intentionall
 - The lead coding agent plans, delegates all heavy work to sub-agents, reviews their results, and keeps its own context clean.
 - Start non-small tasks with a grilling session in rounds: ask all unblocked questions numbered, each with your recommended answer; look up facts yourself; stop only when no decisions remain and the developer confirms. Record settled decisions in the plan/ADR.
 - Work in parallel: run sub-agents concurrently and batch independent tool calls in one message.
-- Each session gets a fresh git worktree. Do not reinstall packages every time — link `node_modules` from the original checkout instead.
+- Each session gets a fresh git worktree. Do not reinstall packages every time — link `node_modules` from the original checkout only when the lockfile matches it; if dependencies changed, install in the worktree instead.
 - Watch the lead coding agent's context window. If it exceeds 500k tokens and it is safe to stop, tell the developer to start a new session with a handoff.
 
 ## Required skills
 
-Check whether a skill is already available on this machine before using it. Never auto-install skills or commit them to this repo. If a skill is missing, tell the developer what is missing and get explicit approval before installing it globally with skills.sh (`npx skills add <owner/repo@skill> -g -y`). Read-only audit sub-agents must never install or fetch anything.
+Check whether a skill is already available on this machine before using it. Never auto-install third-party skills or commit them to this repo. If a skill is missing, tell the developer what is missing and get explicit approval before installing it globally with skills.sh (`npx skills add <owner/repo@skill> -g -y`). Exception: project-local `verify-<app>` verification skills may be committed so they survive fresh worktrees. Read-only audit sub-agents must never install or fetch anything.
 
 ```bash
 npx skills add mattpocock/skills@grilling -g -y
@@ -34,7 +34,7 @@ npx skills add dietrichgebert/ponytail@ponytail -g -y
 ## Engineering rules
 
 1. **TDD.** Bug fixes and features are red-green-refactor in vertical slices: write a failing test first, add only enough code to pass, test observable behavior through public interfaces, use independent expected values, and mock only system boundaries. Write characterization tests before refactoring untested code.
-2. **Real testing and verification.** Test in two phases: development, and production after deployment. Real tests open the browser and click the button, trigger the cron, spend the money, send the message. Production side effects (spend money, send message, trigger cron) require explicit developer approval first. Unit tests are good but not enough — no edit is allowed without a real test. Every edit runs the repo's `verify-<app>` skill (use `create-verification-skill` to create or maintain it if absent), captures named evidence, cleans up, and never weakens a journey to pass.
+2. **Real testing and verification.** Test in two phases: development, and production after deployment. Real tests open the browser and click the button, trigger the cron, spend the money, send the message. Production side effects (spend money, send message, trigger cron) require explicit developer approval first. Unit tests are good but not enough — no edit is allowed without a real test. Every edit runs the repo's committed `verify-<app>` skill (use `create-verification-skill` to create or maintain it if absent), captures named evidence, cleans up, and never weakens a journey to pass.
 3. **Monitor production on every PR.** After deployment, verify the change met its original goal and did not break anything else.
 4. **PR merge gate.** No PR may be merged without sub-agent review in two rounds:
    - Round 1: an independent `/code-review` sub-agent reviews `merge-base...HEAD` on separate **Standards** and **Spec** axes; if no spec exists, record Spec as skipped. Findings block until resolved or explicitly waived by the developer.
