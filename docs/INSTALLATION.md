@@ -50,7 +50,8 @@ cd bricks
 Ask: "Hosted UI at usebricks.xyz, or the UI on your own machine?"
 
 Hosted is the normal answer: nothing to install, one browser flag later. Local
-is fully offline, costs a second `npm install` and dev server. Remember it.
+is fully offline and needs its own deps and dev server: from the repo root run
+`npm install && npm run dev`; the UI runs at `http://localhost:8080`. Remember it.
 
 ## Step 3 — install the API
 
@@ -73,8 +74,9 @@ Then say this in your own words:
 > sent per request. The file only matters if you want the backend's own
 > pieces — AI waterfall, scraper fallbacks, email checks — keyed up front.
 
-The one thing that changes results: with no `SERPER_API_KEY` and no
-`TAVILY_API_KEY`, search falls back to scraping DuckDuckGo — slower, throttled.
+Search uses the first configured key in this chain: `SERPER_API_KEY` →
+`TINYFISH_API_KEY` → `EXA_API_KEY` → `TAVILY_API_KEY` → free DuckDuckGo
+scraping fallback (slower, throttled).
 
 Never ask for keys in chat or echo one back.
 
@@ -136,7 +138,7 @@ credit fast.
 |---|---|---|
 | UI says offline | API not running, or wrong URL | Curl the up-check, then look at settings |
 | Everything fails on the hosted UI | Local network access block | Step 6 |
-| Search slow or empty | No Serper/Tavily key, DuckDuckGo throttled | Add `SERPER_API_KEY`, restart the API |
+| Search slow or empty | No search provider key, DuckDuckGo throttled | Add `SERPER_API_KEY` (or TinyFish/Exa/Tavily), restart the API |
 | Ollama won't connect | `OLLAMA_ORIGINS` set, Ollama never restarted | Quit it fully, start it again |
 | Puppeteer times out | Bundled Chromium missing, or the site wants a real browser | Read the API log, then set `PUPPETEER_BROWSER_PATH` to installed Chrome |
 | Cloudflare provider skipped | Account ID typo | Code reads `CLOUDFLARE_ACCOUNT_ID`, falls back to `CLOUDFLARE_ACOUNT_ID` |
