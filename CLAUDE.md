@@ -1,3 +1,3 @@
 # CLAUDE.md
 
-setup and run instructions live in AGENTS.md next to this file. read that, don't duplicate it here.
+Working rules live in AGENTS.md. Installation and run instructions live in docs/INSTALLATION.md. Read both; don't duplicate them here.
