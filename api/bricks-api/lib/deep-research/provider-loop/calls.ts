@@ -8,6 +8,7 @@ import {
   asSearchProviderError,
   isPartialStopReason,
 } from '../search-providers/continuation';
+import { isWallClockAbort } from '../signals';
 import type { ProviderContinuation } from '../search-providers/contract';
 import type { OutputSchema, ResearchRecord } from '../types';
 import type {
@@ -146,6 +147,28 @@ async function runOneProviderSearch(
       },
     };
   } catch (err) {
+    if (input.signal?.aborted) {
+      // Outer client/wall-clock aborts are partial stops; a thrown transport
+      // abort must never enter retryable-provider-failure/streak accounting.
+      const stopReason = isWallClockAbort(input.signal) ? 'timeout' : 'aborted';
+      emitRunEvent(input.runId, {
+        event: 'search_sub_agent_finished',
+        agentId: input.agentId,
+        recordsFound: 0,
+        summary: `Ended early (${stopReason}) with no records.`,
+      });
+      return {
+        successful: true,
+        candidates: [],
+        partialStopReason: stopReason,
+        payload: {
+          recordsFound: 0,
+          records: [],
+          stopReason,
+          note: `Partial results kept (${stopReason}).`,
+        },
+      };
+    }
     const providerError = asSearchProviderError(err, input.adapter.label);
     emitRunEvent(input.runId, {
       event: 'search_sub_agent_failed',

@@ -159,7 +159,8 @@ about the schema is hardcoded (ADR-0004).
 Client cancellation (response-stream cancel or `request.signal` abort) aborts
 the Orchestrator LLM signal and re-checks abort before each late
 status/assistant-message persistence step, skipping any remaining late writes
-after abort.
+after abort. A cancelled `new_run` split also aborts its proposal LLM and
+discards the empty draft run.
 
 ## `POST /api/deep-research/run` (SSE)
 
@@ -257,7 +258,7 @@ Responses:
 | `search_sub_agent_finished` | `{ agentId, recordsFound, summary }` |
 | `search_sub_agent_failed` | `{ agentId, error }` |
 | `coverage_review_completed` | `{ decision: "sufficient" \| "research_more", reason, reSpinNumber }` |
-| `table_records_ready` | `{ records: Record<string,string>[] }` (final table) |
+| `table_records_ready` | `{ records: Record<string,string>[] }` (authoritative full-table snapshot for every mode and round) |
 | `table_records_progress` | `{ count, records: Record<string,string>[] }` (cumulative authoritative snapshot; final snapshot follows ready) |
 | `deep_research_completed` | `{ totalRecords, orchestratorFailed?: true, capReached?: true }` |
 | `deep_research_failed` | `{ error }` |
@@ -280,9 +281,12 @@ then emits `deep_research_failed` with the explicit stopped-by-client error.
 Provider mode always persists and emits that final authoritative table
 (including empty) with `table_records_ready` before final
 `table_records_progress` on every exit, including zero-turn pre-aborted,
-first-turn-aborted, orchestrator-failure-before-completed-turn and
-target-met-at-start exits; every intermediate provider progress snapshot also
-obeys the shared record limit.
+first-turn-aborted, orchestrator-failure-before-completed-turn,
+target-met-at-start and fatal/streak-cap exits (the latter two still fail
+explicitly after finalizing); every intermediate provider progress snapshot also
+obeys the shared record limit. Bricks continuations persist/emit the
+authoritative `table_records_ready` snapshot on every early exit and thread
+wall-clock `capReached: true` through `deep_research_completed`.
 
 Caps and failure semantics:
 

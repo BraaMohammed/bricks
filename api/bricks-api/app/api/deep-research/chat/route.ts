@@ -200,8 +200,8 @@ export async function POST(request: NextRequest): Promise<Response> {
               const split = await createNewRunSplit(
                 {
                   createRun: (splitGoal) => createRun(splitGoal),
-                  proposeOrClarify: (handoffTurns, splitModel) =>
-                    proposeOrClarify(handoffTurns, splitModel),
+                  proposeOrClarify: (handoffTurns, splitModel, abortSignal) =>
+                    proposeOrClarify(handoffTurns, splitModel, abortSignal),
                   updateRun: (id, patch) => updateRun(id, patch),
                   replaceRunMessages: (id, splitTurns) =>
                     replaceRunMessages(id, splitTurns),
@@ -212,9 +212,20 @@ export async function POST(request: NextRequest): Promise<Response> {
                   latestUserMessage,
                   turns,
                   model,
+                  abortSignal: abortController.signal,
                 },
               );
-              if (abortController.signal.aborted) return;
+              if (abortController.signal.aborted) {
+                try {
+                  await deleteDraftRun(split.runId);
+                } catch (cleanupError) {
+                  console.warn(
+                    `[deep-research] failed to discard aborted split draft run ${split.runId}:`,
+                    cleanupError,
+                  );
+                }
+                return;
+              }
               send({
                 event: 'chat_done',
                 runId: split.runId,

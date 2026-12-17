@@ -508,6 +508,60 @@ async function testContinuationSnapshotAndStopUpdateBannerTotal(): Promise<void>
   });
 }
 
+async function testContinuationWallClockCapWiresCompletionAndBanner(): Promise<void> {
+  const records = [
+    { company: 'Acme', website: 'https://acme.test' },
+    { company: 'Globex', website: 'https://globex.test' },
+  ];
+  useDeepResearchStore.setState({
+    phase: 'researching',
+    runId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+    runStatus: 'active',
+    outputSchema: schema,
+    records,
+    totalRecords: records.length,
+    runMode: 'more_records',
+    targetCount: 2,
+    capReached: false,
+    orchestratorFailed: false,
+    transcript: [],
+    error: null,
+  });
+  useDeepResearchStore.getState().applyEvent({
+    event: 'deep_research_completed',
+    totalRecords: records.length,
+    capReached: true,
+  });
+  const completed = useDeepResearchStore.getState();
+  assert.equal(completed.phase, 'results_review');
+  assert.equal(completed.runStatus, 'completed');
+  assert.equal(
+    completed.capReached,
+    true,
+    'a continuation wall-clock completion wires capReached to the UI banner state',
+  );
+  assert.equal(
+    completed.orchestratorFailed,
+    false,
+    'wall-clock completion is not labeled as an Orchestrator failure',
+  );
+  assert.equal(completed.totalRecords, records.length);
+  useDeepResearchStore.setState({
+    phase: 'idle',
+    runId: null,
+    runStatus: 'active',
+    records: [],
+    outputSchema: null,
+    totalRecords: null,
+    transcript: [],
+    error: null,
+    runMode: 'new_run',
+    targetCount: null,
+    capReached: false,
+    orchestratorFailed: false,
+  });
+}
+
 async function testCompletedZeroRecordRunCannotApproveNewRun(): Promise<void> {
   const runId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
   useDeepResearchStore.setState({
@@ -878,6 +932,7 @@ async function main(): Promise<void> {
   await testNewRunCancellationLeavesConversationUntouched();
   await testServerSnapshotIsAuthoritative();
   await testContinuationSnapshotAndStopUpdateBannerTotal();
+  await testContinuationWallClockCapWiresCompletionAndBanner();
   await testCompletedZeroRecordRunCannotApproveNewRun();
   await testDiscardDraftRunCallsDelete();
   testAutoRunRequestMapping();

@@ -7,6 +7,7 @@
  */
 
 import type { ChatTurn } from './orchestrator';
+import { throwIfAborted } from './signals';
 import type { DeepResearchChatReply, OutputSchema } from './types';
 
 const MAX_HANDOFF_TURNS = 12;
@@ -57,6 +58,7 @@ export interface NewRunSplitDeps {
   proposeOrClarify: (
     turns: ChatTurn[],
     model?: string,
+    abortSignal?: AbortSignal,
   ) => Promise<{ reply: DeepResearchChatReply; proposed: boolean }>;
   updateRun: (
     id: string,
@@ -74,6 +76,7 @@ export interface NewRunSplitInput {
   latestUserMessage?: string;
   turns: ChatTurn[];
   model?: string;
+  abortSignal?: AbortSignal;
 }
 
 export interface NewRunSplitResult {
@@ -90,23 +93,33 @@ export async function createNewRunSplit(
   deps: NewRunSplitDeps,
   input: NewRunSplitInput,
 ): Promise<NewRunSplitResult> {
+  throwIfAborted(input.abortSignal);
   const newRun = await deps.createRun(
     buildNewRunGoal(input.priorGoal, input.latestUserMessage).slice(0, 2_000),
   );
   try {
+    throwIfAborted(input.abortSignal);
     const handoffTurns = newRunHandoffMessages(input.turns);
-    const proposal = await deps.proposeOrClarify(handoffTurns, input.model);
+    throwIfAborted(input.abortSignal);
+    const proposal = await deps.proposeOrClarify(
+      handoffTurns,
+      input.model,
+      input.abortSignal,
+    );
+    throwIfAborted(input.abortSignal);
     await deps.updateRun(newRun.id, {
       status: proposal.proposed ? 'schema_proposed' : 'clarifying',
       ...(proposal.reply.kind === 'output_schema_proposal'
         ? { outputSchema: proposal.reply.outputSchema }
         : {}),
     });
+    throwIfAborted(input.abortSignal);
     const messages: ChatTurn[] = [
       ...handoffTurns,
       { role: 'assistant', content: proposal.reply.text },
     ];
     await deps.replaceRunMessages(newRun.id, messages);
+    throwIfAborted(input.abortSignal);
     return { runId: newRun.id, reply: proposal.reply, messages };
   } catch (error) {
     try {

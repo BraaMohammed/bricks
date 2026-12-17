@@ -68,9 +68,13 @@ Records). The provider loop passes only the outer deadline/client signal to
 adapters; each adapter owns its `maxWaitMs` timer so its documented timeout
 stop reason is preserved instead of being masked by a wrapper timeout abort. Failed provider requests still do not consume the successful-call
 budget, and three consecutive retryable failures stop and fail the run with the
-provider error after saving any successful progress in that round; fatal
-classification relies only on structured error kind/status, never words in
-provider error text. Three consecutive locally refused provider turns (including
+provider error after finalizing and emitting the authoritative snapshots; fatal
+errors likewise finalize authoritative snapshots before failing. Active
+Firecrawl create/status outer aborts return documented partial
+`aborted`/`timeout` stops preserving `partial ?? data`, and outer aborts never
+become retryable provider failures or streak-cap errors. Fatal classification
+relies only on structured error kind/status, never words in provider error
+text. Three consecutive locally refused provider turns (including
 semantically invalid enrichment rowIndexes) stop the loop promptly without
 spinning paid Orchestrator calls. Provider target-met early exits report the
 met-target fallback reason, and outer client/wall-clock reasons take precedence
@@ -104,7 +108,11 @@ continuation guards (ADR-0007).
 
 **Re-review hardening.** New-run handoff normalizes turns (merge consecutive
 assistants, drop trailing assistant) before appending the single proposal reply;
-a failed split discards the empty draft. A failed zero-record `new_run` retry
+a failed or client-cancelled split aborts its proposal LLM, discards the empty
+draft, and checks abort before persisting status/schema/messages. Bricks
+continuations persist/emit the authoritative `table_records_ready` snapshot on
+every early exit and thread wall-clock `capReached: true` through
+`deep_research_completed`. A failed zero-record `new_run` retry
 locks the stored schema and requires the same mode like populated retries; a
 conflicting explicit `targetCount` on any failed `new_run` retry is ignored in
 favor of the persisted final target; a completed zero-record run rejects

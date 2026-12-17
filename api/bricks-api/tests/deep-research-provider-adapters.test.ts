@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { SearchProviderError } from '../lib/deep-research/search-providers/continuation';
 import { exaSearchProvider } from '../lib/deep-research/search-providers/exa';
 import { firecrawlSearchProvider } from '../lib/deep-research/search-providers/firecrawl';
+import { WallClockTimeoutError } from '../lib/deep-research/signals';
 
 const savedEnv = {
   EXA_API_KEY: process.env.EXA_API_KEY,
@@ -67,6 +68,159 @@ async function testFirecrawlPreAbortedDoesNotCallProvider(): Promise<void> {
     assert.equal(result.records, undefined);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+}
+
+async function testFirecrawlActiveCreateOuterAbortReturnsPartialStop(): Promise<void> {
+  for (const scenario of [
+    {
+      name: 'client abort',
+      abort: (controller: AbortController) =>
+        controller.abort(new Error('client stopped during create')),
+      expected: 'aborted',
+    },
+    {
+      name: 'wall-clock abort',
+      abort: (controller: AbortController) =>
+        controller.abort(new WallClockTimeoutError()),
+      expected: 'timeout',
+    },
+  ]) {
+    let fetchCalls = 0;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    globalThis.fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      fetchCalls += 1;
+      markStarted?.();
+      return await new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        const fail = () =>
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        if (signal?.aborted) {
+          fail();
+          return;
+        }
+        signal?.addEventListener('abort', fail, { once: true });
+      });
+    }) as typeof fetch;
+    const controller = new AbortController();
+    try {
+      const pending = firecrawlSearchProvider.runSearch({
+        prompt: 'Find coffee roasters',
+        schema: { type: 'object' },
+        level: 'medium',
+        maxWaitMs: 5_000,
+        signal: controller.signal,
+        onEvent: () => {},
+      });
+      await started;
+      scenario.abort(controller);
+      const result = await pending;
+      assert.equal(fetchCalls, 1, `active create fetch started (${scenario.name})`);
+      assert.equal(
+        result.stopReason,
+        scenario.expected,
+        `active Firecrawl create outer abort returns documented partial ${scenario.expected} stop (${scenario.name})`,
+      );
+      assert.equal(result.records, undefined);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+}
+
+async function testFirecrawlActiveStatusOuterAbortPreservesPartial(): Promise<void> {
+  const previousPoll = process.env.FIRECRAWL_POLL_INTERVAL_MS;
+  process.env.FIRECRAWL_POLL_INTERVAL_MS = '5';
+  const acme = [{ company: 'Acme', website: 'https://acme.test' }];
+  const globex = [{ company: 'Globex', website: 'https://globex.test' }];
+  let statusCalls = 0;
+  let markSecondStatus: (() => void) | undefined;
+  const secondStatusStarted = new Promise<void>((resolve) => {
+    markSecondStatus = resolve;
+  });
+  globalThis.fetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => {
+    const url = String(input);
+    if (url === 'https://api.firecrawl.dev/v2/agent') {
+      return new Response(
+        JSON.stringify({ success: true, id: 'job_status_abort' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.endsWith('/agent/job_status_abort/trace')) {
+      return new Response(
+        JSON.stringify({ success: true, id: 'job_status_abort', events: [] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.endsWith('/agent/job_status_abort') && init?.method === 'DELETE') {
+      return new Response('{}', { status: 200 });
+    }
+    if (url.endsWith('/agent/job_status_abort')) {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            status: 'processing',
+            partial: { records: acme },
+            data: { records: globex },
+            creditsUsed: 4,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      markSecondStatus?.();
+      return await new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        const fail = () =>
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        if (signal?.aborted) {
+          fail();
+          return;
+        }
+        signal?.addEventListener('abort', fail, { once: true });
+      });
+    }
+    throw new Error(`Unexpected Firecrawl status abort URL: ${url}`);
+  }) as typeof fetch;
+  const controller = new AbortController();
+  try {
+    const pending = firecrawlSearchProvider.runSearch({
+      prompt: 'Find coffee roasters',
+      schema: { type: 'object' },
+      level: 'medium',
+      maxWaitMs: 5_000,
+      signal: controller.signal,
+      onEvent: () => {},
+    });
+    await secondStatusStarted;
+    controller.abort(new Error('client stopped during status poll'));
+    const result = await pending;
+    assert.equal(statusCalls, 2);
+    assert.equal(
+      result.stopReason,
+      'aborted',
+      'active Firecrawl status outer abort returns partial aborted stop',
+    );
+    assert.deepEqual(
+      result.records,
+      acme,
+      'active status abort preserves latest partial ?? data records',
+    );
+    assert.equal(result.usage?.credits, 4);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousPoll === undefined) delete process.env.FIRECRAWL_POLL_INTERVAL_MS;
+    else process.env.FIRECRAWL_POLL_INTERVAL_MS = previousPoll;
   }
 }
 
@@ -670,6 +824,8 @@ async function main(): Promise<void> {
     await testExaPreAbortedDoesNotCallProvider();
     await testExaPreAbortedWithoutKey();
     await testFirecrawlPreAbortedDoesNotCallProvider();
+    await testFirecrawlActiveCreateOuterAbortReturnsPartialStop();
+    await testFirecrawlActiveStatusOuterAbortPreservesPartial();
     await testFirecrawlCreateTimeoutReturnsPartialStop();
     await testFirecrawlCreditLimitReachedStopsPartially();
     await testFirecrawlDocumentedPartialStopReasons();

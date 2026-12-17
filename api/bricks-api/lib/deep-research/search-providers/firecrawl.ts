@@ -22,6 +22,7 @@ import type {
   SearchProviderRunParams,
 } from './contract';
 import { readResponseErrorSnippet } from '../../http/abortable';
+import { isWallClockAbort } from '../signals';
 import {
   asSearchProviderError,
   buildFirecrawlPrompt,
@@ -500,10 +501,10 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
       );
     } catch (err) {
       if (!controller.signal.aborted) throw err;
-      // A caller abort while the create request's bounded error body is being
-      // read must surface the provider HTTP error rather than inventing a
-      // partial stop result; only the adapter's own timeout is a partial stop.
-      if (!timedOut) throw err;
+      // A provider HTTP error surfaced while reading a bounded error body (for
+      // example a non-OK create response during a caller abort) stays the
+      // authoritative failure. Active-fetch/body outer aborts are partial stops.
+      if (!timedOut && err instanceof SearchProviderError) throw err;
       if (jobId) cancelJob(jobId);
       const creditsUsed = latestStatus?.creditsUsed ?? 0;
       const partialReason = establishedPartialReason();
@@ -514,7 +515,8 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
       return {
         ...(records.length ? { records } : {}),
         usage: { credits: creditsUsed },
-        stopReason: timedOut ? 'timeout' : 'aborted',
+        stopReason:
+          timedOut || isWallClockAbort(signal) ? 'timeout' : 'aborted',
       };
     } finally {
       cleanup();

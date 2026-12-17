@@ -656,6 +656,66 @@ function testNewRunHandoffContext(): void {
   );
 }
 
+async function testNewRunSplitAbortBeforePersistenceDiscardsDraft(): Promise<void> {
+  const discarded: string[] = [];
+  let updateCalls = 0;
+  let replaceCalls = 0;
+  const controller = new AbortController();
+  await assert.rejects(
+    () =>
+      createNewRunSplit(
+        {
+          createRun: async () => ({ id: 'new-run-abort-id' }),
+          proposeOrClarify: async (_turns, _model, abortSignal) => {
+            assert.equal(
+              abortSignal,
+              controller.signal,
+              'new-run split forwards its abort signal to the proposal LLM',
+            );
+            controller.abort(new Error('client stopped split proposal'));
+            return {
+              reply: { kind: 'clarification', text: 'Should I start a new run?' },
+              proposed: false,
+            };
+          },
+          updateRun: async () => {
+            updateCalls += 1;
+          },
+          replaceRunMessages: async () => {
+            replaceCalls += 1;
+          },
+          discardDraftRun: async (id) => {
+            discarded.push(id);
+            return 'deleted';
+          },
+        },
+        {
+          priorGoal: 'Find US coffee roasters',
+          latestUserMessage: 'Do the same for Germany',
+          turns: [{ role: 'user', content: 'Do the same for Germany' }],
+          model: 'test-model',
+          abortSignal: controller.signal,
+        },
+      ),
+    /client stopped split proposal/,
+  );
+  assert.deepEqual(
+    discarded,
+    ['new-run-abort-id'],
+    'an aborted new-run split discards the empty draft run',
+  );
+  assert.equal(
+    updateCalls,
+    0,
+    'an aborted new-run split checks abort before persisting status/schema',
+  );
+  assert.equal(
+    replaceCalls,
+    0,
+    'an aborted new-run split never persists draft messages',
+  );
+}
+
 async function testNewRunSplitCleansUpOnFailure(): Promise<void> {
   const discarded: string[] = [];
   await assert.rejects(
@@ -925,6 +985,7 @@ async function testExecutionLockPersistsAcrossModuleReload(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  await testNewRunSplitAbortBeforePersistenceDiscardsDraft();
   testRunModes();
   testFailedEnrichmentRetryPreservesStoredAdditiveFields();
   testRunModeErrorBranches();

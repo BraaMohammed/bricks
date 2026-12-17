@@ -36,6 +36,8 @@ const tempDataDir = fs.mkdtempSync(
 );
 const savedEnv = {
   PARALLEL_API_KEY: process.env.PARALLEL_API_KEY,
+  FIRECRAWL_KEY: process.env.FIRECRAWL_KEY,
+  FIRECRAWL_POLL_INTERVAL_MS: process.env.FIRECRAWL_POLL_INTERVAL_MS,
   SELF_BASE_URL: process.env.SELF_BASE_URL,
   DEEP_RESEARCH_MODEL: process.env.DEEP_RESEARCH_MODEL,
   DEEP_RESEARCH_HOSTED_MAX_MS: process.env.DEEP_RESEARCH_HOSTED_MAX_MS,
@@ -44,9 +46,114 @@ const savedEnv = {
   PGLITE_SOCKET_PORT: process.env.PGLITE_SOCKET_PORT,
 };
 process.env.PARALLEL_API_KEY = 'test-key';
+process.env.FIRECRAWL_KEY = 'test-key';
 process.env.SELF_BASE_URL = 'http://127.0.0.1:3000';
 process.env.DEEP_RESEARCH_MODEL = 'deepseek-v4-pro';
 process.env.PGLITE_DATA_DIR = tempDataDir;
+
+function sseFrames(frames: unknown[]): Response {
+  return new Response(
+    frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('') +
+      'data: [DONE]\n\n',
+    { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+  );
+}
+
+function orchestratorToolCallsResponse(toolCallCount: number): Response {
+  const args = {
+    prompt: 'Find coffee roasters',
+    schema: {
+      type: 'object',
+      properties: {
+        records: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              company: { type: 'string' },
+              website: { type: 'string' },
+            },
+          },
+        },
+      },
+    },
+  };
+  const toolCalls = Array.from({ length: toolCallCount }, (_unused, index) => ({
+    index,
+    id: `call_firecrawl_abort_${index + 1}`,
+    type: 'function',
+    function: { name: 'agentic_search', arguments: JSON.stringify(args) },
+  }));
+  return sseFrames([
+    {
+      id: 'chatcmpl-orch-abort',
+      object: 'chat.completion.chunk',
+      created: 0,
+      model: 'deepseek-v4-pro',
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: 'assistant',
+            content: null,
+            tool_calls: toolCalls,
+          },
+          finish_reason: null,
+        },
+      ],
+    },
+    {
+      id: 'chatcmpl-orch-abort',
+      object: 'chat.completion.chunk',
+      created: 0,
+      model: 'deepseek-v4-pro',
+      choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+    },
+  ]);
+}
+
+function installHangingFirecrawlFetch(toolCallCount: number) {
+  const originalFetch = globalThis.fetch;
+  let createCalls = 0;
+  let aborted = 0;
+  let markAllStarted: (() => void) | undefined;
+  const allStarted = new Promise<void>((resolve) => {
+    markAllStarted = resolve;
+  });
+  globalThis.fetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => {
+    const url = String(input);
+    if (url.includes('/api/ai/v1/chat/completions/stream')) {
+      return orchestratorToolCallsResponse(toolCallCount);
+    }
+    if (url === 'https://api.firecrawl.dev/v2/agent') {
+      createCalls += 1;
+      if (createCalls === toolCallCount) markAllStarted?.();
+      return await new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        const fail = () => {
+          aborted += 1;
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        };
+        if (signal?.aborted) {
+          fail();
+          return;
+        }
+        signal?.addEventListener('abort', fail, { once: true });
+      });
+    }
+    throw new Error(`Unexpected URL in Firecrawl abort test: ${url}`);
+  }) as typeof fetch;
+  return {
+    calls: () => ({ createCalls, aborted }),
+    allStarted,
+    restore: () => {
+      globalThis.fetch = originalFetch;
+    },
+  };
+}
 
 async function testPartialProviderPipelineCompletes(): Promise<void> {
   const partial = installParallelFetch({
@@ -691,6 +798,7 @@ async function testRetryableFailureCap(): Promise<void> {
     alwaysToolCall: true,
   });
   const run = await createRun('Find coffee roasters');
+  const listener = await withEvents(run.id);
   try {
     await assert.rejects(
       () =>
@@ -712,8 +820,137 @@ async function testRetryableFailureCap(): Promise<void> {
       MAX_PROVIDER_CONSECUTIVE_RETRYABLE_FAILURES,
       'three consecutive retryable failures stop the loop instead of spinning to wall clock',
     );
+    assertAuthoritativeFinalSnapshots(listener.events, 0);
+    assert.deepEqual(await getRunRecords(run.id), []);
   } finally {
+    listener.stop();
     failing.restore();
+  }
+}
+
+async function testFirecrawlConcurrentOuterAbortNeverTripsRetryableCap(): Promise<void> {
+  const savedPoll = process.env.FIRECRAWL_POLL_INTERVAL_MS;
+  process.env.FIRECRAWL_POLL_INTERVAL_MS = '5';
+  process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS = '60000';
+  const existing: ResearchRecord[] = [
+    { company: 'Acme', website: 'https://acme.test' },
+    { company: 'Globex', website: 'https://globex.test' },
+  ];
+  const scenario = installHangingFirecrawlFetch(3);
+  const run = await createRun('Find coffee roasters');
+  const listener = await withEvents(run.id);
+  const controller = new AbortController();
+  try {
+    const pending = runProviderLoop({
+      runId: run.id,
+      goal: 'Find coffee roasters',
+      outputSchema: schema,
+      providerId: 'firecrawl',
+      providerLevel: 'medium',
+      maxSearches: 3,
+      targetCount: 5,
+      mode: 'more_records',
+      existingRecords: existing,
+      execution: { mode: 'more_records', targetCount: 5 },
+      signal: controller.signal,
+      model: 'deepseek-v4-pro',
+    });
+    await scenario.allStarted;
+    controller.abort(new Error('client stop during Firecrawl calls'));
+    const result = await pending;
+    assert.equal(result.abortedByClient, true);
+    assert.equal(result.totalRecords, 2);
+    assert.equal(scenario.calls().createCalls, 3);
+    assert.equal(
+      scenario.calls().aborted,
+      3,
+      'all concurrent Firecrawl calls observed the outer abort',
+    );
+    assert.equal(
+      listener.events.some((event) => event.event === 'search_sub_agent_failed'),
+      false,
+      'outer aborts are partial stops, never provider failures',
+    );
+    const coverage = listener.events.find(
+      (event) => event.event === 'coverage_review_completed',
+    );
+    assert.ok(coverage);
+    assert.match(String(coverage.reason), /Run was stopped/);
+    assertAuthoritativeFinalSnapshots(listener.events, 2);
+    assert.deepEqual(await getRunRecords(run.id), existing);
+  } finally {
+    listener.stop();
+    scenario.restore();
+    if (savedPoll === undefined) delete process.env.FIRECRAWL_POLL_INTERVAL_MS;
+    else process.env.FIRECRAWL_POLL_INTERVAL_MS = savedPoll;
+    if (savedEnv.DEEP_RESEARCH_MAX_WALL_CLOCK_MS === undefined) {
+      delete process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS;
+    } else {
+      process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS =
+        savedEnv.DEEP_RESEARCH_MAX_WALL_CLOCK_MS;
+    }
+  }
+}
+
+async function testFirecrawlConcurrentWallClockAbortCompletes(): Promise<void> {
+  const savedPoll = process.env.FIRECRAWL_POLL_INTERVAL_MS;
+  process.env.FIRECRAWL_POLL_INTERVAL_MS = '5';
+  process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS = '200';
+  const existing: ResearchRecord[] = [
+    { company: 'Acme', website: 'https://acme.test' },
+    { company: 'Globex', website: 'https://globex.test' },
+  ];
+  const scenario = installHangingFirecrawlFetch(3);
+  const run = await createRun('Find coffee roasters');
+  const listener = await withEvents(run.id);
+  try {
+    const result = await Promise.race([
+      runProviderLoop({
+        runId: run.id,
+        goal: 'Find coffee roasters',
+        outputSchema: schema,
+        providerId: 'firecrawl',
+        providerLevel: 'medium',
+        maxSearches: 3,
+        targetCount: 5,
+        mode: 'more_records',
+        existingRecords: existing,
+        execution: { mode: 'more_records', targetCount: 5 },
+        model: 'deepseek-v4-pro',
+      }),
+      new Promise<never>((_resolve, reject) => {
+        setTimeout(
+          () => reject(new Error('Firecrawl wall-clock abort did not finish promptly')),
+          3_000,
+        );
+      }),
+    ]);
+    assert.equal(
+      result.capReached,
+      true,
+      'wall-clock cap reached during concurrent Firecrawl calls completes, not fails',
+    );
+    assert.equal(result.totalRecords, 2);
+    assert.equal(scenario.calls().createCalls, 3);
+    assert.equal(scenario.calls().aborted, 3);
+    const coverage = listener.events.find(
+      (event) => event.event === 'coverage_review_completed',
+    );
+    assert.ok(coverage);
+    assert.match(String(coverage.reason), /wall-clock cap/);
+    assertAuthoritativeFinalSnapshots(listener.events, 2);
+    assert.deepEqual(await getRunRecords(run.id), existing);
+  } finally {
+    listener.stop();
+    scenario.restore();
+    if (savedPoll === undefined) delete process.env.FIRECRAWL_POLL_INTERVAL_MS;
+    else process.env.FIRECRAWL_POLL_INTERVAL_MS = savedPoll;
+    if (savedEnv.DEEP_RESEARCH_MAX_WALL_CLOCK_MS === undefined) {
+      delete process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS;
+    } else {
+      process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS =
+        savedEnv.DEEP_RESEARCH_MAX_WALL_CLOCK_MS;
+    }
   }
 }
 
@@ -890,6 +1127,7 @@ async function testFatalProviderErrorsFailImmediately(): Promise<void> {
       alwaysToolCall: true,
     });
     const run = await createRun('Find coffee roasters');
+    const listener = await withEvents(run.id);
     try {
       await assert.rejects(
         () =>
@@ -912,9 +1150,49 @@ async function testFatalProviderErrorsFailImmediately(): Promise<void> {
         1,
         `fatal HTTP ${status} is not retried or used to spin the loop`,
       );
+      assertAuthoritativeFinalSnapshots(listener.events, 0);
+      assert.deepEqual(await getRunRecords(run.id), []);
     } finally {
+      listener.stop();
       scenario.restore();
     }
+  }
+}
+
+async function testFatalProviderErrorFinalizesAcceptedRecords(): Promise<void> {
+  const scenario = installParallelFetch({
+    records: [{ company: 'Acme', website: 'https://acme.test' }],
+    status: 'completed',
+    isActive: false,
+    toolCallCount: 2,
+    createSequence: [200, 401],
+  });
+  const run = await createRun('Find coffee roasters');
+  const listener = await withEvents(run.id);
+  try {
+    await assert.rejects(
+      () =>
+        runProviderLoop({
+          runId: run.id,
+          goal: 'Find coffee roasters',
+          outputSchema: schema,
+          providerId: 'parallel',
+          providerLevel: 'base',
+          maxSearches: 2,
+          targetCount: 5,
+          mode: 'new_run',
+          model: 'deepseek-v4-pro',
+        }),
+      /HTTP 401/,
+    );
+    assert.equal(scenario.calls().createCalls, 2);
+    assertAuthoritativeFinalSnapshots(listener.events, 1);
+    assert.deepEqual(await getRunRecords(run.id), [
+      { company: 'Acme', website: 'https://acme.test' },
+    ]);
+  } finally {
+    listener.stop();
+    scenario.restore();
   }
 }
 
@@ -1114,11 +1392,14 @@ async function main(): Promise<void> {
     await testRepeatedInvalidEnrichmentRowIndexesStopsPromptly();
     await testRetriedProviderNewRunStopsAndContinuesContext();
     await testRetryableFailureCap();
+    await testFirecrawlConcurrentOuterAbortNeverTripsRetryableCap();
+    await testFirecrawlConcurrentWallClockAbortCompletes();
     await testSameRoundRetryableStreakOrder();
     await testAcrossRoundRetryableStreakOrdering();
     await testLocalInvalidRefusalPreservesRetryableStreak();
     testRetryStreakIgnoresLocalRefusals();
     await testFatalProviderErrorsFailImmediately();
+    await testFatalProviderErrorFinalizesAcceptedRecords();
     await testWithinTurnFailureReleasesBudgetSlot();
     await testLegacyZeroIdentityProviderExclusions();
     console.log('deep-research provider loop tests passed');

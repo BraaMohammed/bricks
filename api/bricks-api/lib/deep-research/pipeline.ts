@@ -121,7 +121,9 @@ export async function executeDeepResearchRun(
         await failRun(input, CLIENT_ABORT_MESSAGE);
         return;
       }
-      await completeRun(input, result.totalRecords);
+      await completeRun(input, result.totalRecords, {
+        capReached: result.capReached,
+      });
       return;
     }
 
