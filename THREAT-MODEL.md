@@ -364,9 +364,10 @@ Invariant:
   proposal with `chat_done.messages` (recent handoff
   turns with consecutive assistants merged, trailing assistant dropped, plus one
   assistant reply) without modifying the original run. If proposal/persistence
-  fails or the client cancels during the split proposal, the proposal LLM is
-  aborted, the empty draft is discarded before `chat_failed`, and late
-  status/message persistence is skipped. The discard endpoint
+  fails, the empty draft is discarded before `chat_failed`. If the client
+  cancels during the split proposal, the proposal LLM is aborted, the empty
+  draft is discarded, late status/message persistence is skipped, and no
+  `chat_failed` event is emitted to the cancelled stream. The discard endpoint
   validates the UUID, acquires the process-local execution lock, and uses one
   conditional DELETE guarded by status `clarifying|schema_proposed` and zero
   Records; other states return `409` and stay intact.
@@ -426,9 +427,11 @@ Invariant:
   and create timeouts, and `partial ?? data` fallbacks) keep partial Records,
   emit `coverage_review_completed`, and complete; failed requests do not consume
   the successful-call budget and release queued slots. Active Firecrawl
-  create/status outer aborts return documented partial `aborted`/`timeout` stops
-  and outer aborts never become retryable provider failures or streak-cap
-  errors. Fatal errors and three consecutive retryable provider failures fail
+  create/status and status-poll outer aborts return documented partial
+  `aborted`/`timeout` stops preserving `partial ?? data`; at the provider-loop
+  boundary any throw raced with an outer abort normalizes to a partial stop so
+  outer aborts never become retryable provider failures or streak-cap errors.
+  Fatal errors and three consecutive retryable provider failures fail
   explicitly (classification only from structured kind/status, never provider
   error text words) after persisting and emitting final authoritative snapshots;
   three consecutive local refusal turns (including invalid enrichment

@@ -71,8 +71,10 @@ budget, and three consecutive retryable failures stop and fail the run with the
 provider error after finalizing and emitting the authoritative snapshots; fatal
 errors likewise finalize authoritative snapshots before failing. Active
 Firecrawl create/status outer aborts return documented partial
-`aborted`/`timeout` stops preserving `partial ?? data`, and outer aborts never
-become retryable provider failures or streak-cap errors. Fatal classification
+`aborted`/`timeout` stops preserving `partial ?? data` (including status polling
+outside the fetch catch), and the provider call pool normalizes any
+outer-aborted throw to a partial stop so outer aborts never become retryable
+provider failures or streak-cap errors. Fatal classification
 relies only on structured error kind/status, never words in provider error
 text. Three consecutive locally refused provider turns (including
 semantically invalid enrichment rowIndexes) stop the loop promptly without

@@ -155,6 +155,44 @@ function installHangingFirecrawlFetch(toolCallCount: number) {
   };
 }
 
+function installHangingFirecrawlErrorBodyFetch(toolCallCount: number) {
+  const originalFetch = globalThis.fetch;
+  let createCalls = 0;
+  let markAllStarted: (() => void) | undefined;
+  const allStarted = new Promise<void>((resolve) => {
+    markAllStarted = resolve;
+  });
+  globalThis.fetch = (async (
+    input: RequestInfo | URL,
+    _init?: RequestInit,
+  ) => {
+    const url = String(input);
+    if (url.includes('/api/ai/v1/chat/completions/stream')) {
+      return orchestratorToolCallsResponse(toolCallCount);
+    }
+    if (url === 'https://api.firecrawl.dev/v2/agent') {
+      createCalls += 1;
+      if (createCalls === toolCallCount) markAllStarted?.();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start() {
+            // Stay open until readResponseErrorSnippet cancels on outer abort.
+          },
+        }),
+        { status: 503, headers: { 'Content-Type': 'text/plain' } },
+      );
+    }
+    throw new Error(`Unexpected URL in Firecrawl error-body abort test: ${url}`);
+  }) as typeof fetch;
+  return {
+    calls: () => ({ createCalls }),
+    allStarted,
+    restore: () => {
+      globalThis.fetch = originalFetch;
+    },
+  };
+}
+
 async function testPartialProviderPipelineCompletes(): Promise<void> {
   const partial = installParallelFetch({
     records: [{ company: 'Acme', website: 'https://acme.test' }],
@@ -903,6 +941,7 @@ async function testFirecrawlConcurrentWallClockAbortCompletes(): Promise<void> {
   const scenario = installHangingFirecrawlFetch(3);
   const run = await createRun('Find coffee roasters');
   const listener = await withEvents(run.id);
+  let wallClockGuard: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await Promise.race([
       runProviderLoop({
@@ -919,7 +958,7 @@ async function testFirecrawlConcurrentWallClockAbortCompletes(): Promise<void> {
         model: 'deepseek-v4-pro',
       }),
       new Promise<never>((_resolve, reject) => {
-        setTimeout(
+        wallClockGuard = setTimeout(
           () => reject(new Error('Firecrawl wall-clock abort did not finish promptly')),
           3_000,
         );
@@ -941,10 +980,61 @@ async function testFirecrawlConcurrentWallClockAbortCompletes(): Promise<void> {
     assertAuthoritativeFinalSnapshots(listener.events, 2);
     assert.deepEqual(await getRunRecords(run.id), existing);
   } finally {
+    if (wallClockGuard) clearTimeout(wallClockGuard);
     listener.stop();
     scenario.restore();
     if (savedPoll === undefined) delete process.env.FIRECRAWL_POLL_INTERVAL_MS;
     else process.env.FIRECRAWL_POLL_INTERVAL_MS = savedPoll;
+    if (savedEnv.DEEP_RESEARCH_MAX_WALL_CLOCK_MS === undefined) {
+      delete process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS;
+    } else {
+      process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS =
+        savedEnv.DEEP_RESEARCH_MAX_WALL_CLOCK_MS;
+    }
+  }
+}
+
+async function testFirecrawlOuterAbortDuringErrorBodyNormalizesToPartialStop(): Promise<void> {
+  process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS = '60000';
+  const existing: ResearchRecord[] = [
+    { company: 'Acme', website: 'https://acme.test' },
+    { company: 'Globex', website: 'https://globex.test' },
+  ];
+  const scenario = installHangingFirecrawlErrorBodyFetch(3);
+  const run = await createRun('Find coffee roasters');
+  const listener = await withEvents(run.id);
+  const controller = new AbortController();
+  try {
+    const pending = runProviderLoop({
+      runId: run.id,
+      goal: 'Find coffee roasters',
+      outputSchema: schema,
+      providerId: 'firecrawl',
+      providerLevel: 'medium',
+      maxSearches: 3,
+      targetCount: 5,
+      mode: 'more_records',
+      existingRecords: existing,
+      execution: { mode: 'more_records', targetCount: 5 },
+      signal: controller.signal,
+      model: 'deepseek-v4-pro',
+    });
+    await scenario.allStarted;
+    controller.abort(new Error('client stop during error body read'));
+    const result = await pending;
+    assert.equal(result.abortedByClient, true);
+    assert.equal(result.totalRecords, 2);
+    assert.equal(scenario.calls().createCalls, 3);
+    assert.equal(
+      listener.events.some((event) => event.event === 'search_sub_agent_failed'),
+      false,
+      'outer abort raced with adapter HTTP error normalizes to a partial stop at the provider-loop boundary',
+    );
+    assertAuthoritativeFinalSnapshots(listener.events, 2);
+    assert.deepEqual(await getRunRecords(run.id), existing);
+  } finally {
+    listener.stop();
+    scenario.restore();
     if (savedEnv.DEEP_RESEARCH_MAX_WALL_CLOCK_MS === undefined) {
       delete process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS;
     } else {
@@ -1394,6 +1484,7 @@ async function main(): Promise<void> {
     await testRetryableFailureCap();
     await testFirecrawlConcurrentOuterAbortNeverTripsRetryableCap();
     await testFirecrawlConcurrentWallClockAbortCompletes();
+    await testFirecrawlOuterAbortDuringErrorBodyNormalizesToPartialStop();
     await testSameRoundRetryableStreakOrder();
     await testAcrossRoundRetryableStreakOrdering();
     await testLocalInvalidRefusalPreservesRetryableStreak();

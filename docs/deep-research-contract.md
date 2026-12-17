@@ -308,10 +308,16 @@ Caps and failure semantics:
   reason — including on a `completed` status and `credit_limit_reached` — as a
   partial stop, honoring status `stopReason` over conflicting trace
   `run.finished` outcomes, preserving `partial ?? data` when present and
-  otherwise returning empty Records instead of throwing. Firecrawl timeout/abort
-  paths also use `partial ?? data`, and a polling deadline during post-terminal
-  quiet polls preserves an already established partial stop reason instead of
-  replacing it with `timeout`. Failed provider requests
+  otherwise returning empty Records instead of throwing. Firecrawl timeout and
+  outer-abort paths use `partial ?? data` and report `timeout` for adapter timer
+  or wall-clock outer aborts and `aborted` for client outer aborts, including
+  active create/status fetches and status polling outside the fetch catch; a
+  provider HTTP error surfaced while reading a bounded error body is rethrown at
+  the direct adapter boundary, while the provider call pool normalizes any throw
+  raced with an outer abort into a successful partial stop so outer aborts never
+  count toward retryable failures or the streak cap. A polling deadline during
+  post-terminal quiet polls preserves an already established partial stop reason
+  instead of replacing it with `timeout`. Failed provider requests
   (HTTP errors/network) do not consume the successful-call budget; within a turn
   a failed concurrent call releases its reservation slot to a queued call.
 - Fatal provider errors fail the run explicitly; fatal classification comes

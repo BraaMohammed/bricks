@@ -460,7 +460,8 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
         return {
           ...(records.length ? { records } : {}),
           usage: { credits: creditsUsed },
-          stopReason: timedOut ? 'timeout' : 'aborted',
+          stopReason:
+            timedOut || isWallClockAbort(signal) ? 'timeout' : 'aborted',
         };
       }
 
@@ -502,8 +503,11 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
     } catch (err) {
       if (!controller.signal.aborted) throw err;
       // A provider HTTP error surfaced while reading a bounded error body (for
-      // example a non-OK create response during a caller abort) stays the
-      // authoritative failure. Active-fetch/body outer aborts are partial stops.
+      // example a non-OK create response) stays authoritative at the direct
+      // adapter boundary. Active-fetch/body outer aborts without a provider HTTP
+      // error return partial stops; the provider call pool also normalizes any
+      // throw raced with an outer abort into a successful partial stop so outer
+      // aborts never count toward retryable failures or the streak cap.
       if (!timedOut && err instanceof SearchProviderError) throw err;
       if (jobId) cancelJob(jobId);
       const creditsUsed = latestStatus?.creditsUsed ?? 0;
