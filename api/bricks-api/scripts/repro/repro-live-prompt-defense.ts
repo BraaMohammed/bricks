@@ -9,6 +9,7 @@ async function main() {
   );
   const {
     STREAM_ORCHESTRATOR_SYSTEM,
+    CONTINUATION_SYSTEM,
     REPAIR_SYSTEM,
     buildPlanSourcesSystemPrompt,
     OPENING_BRIEF_SYSTEM,
@@ -50,6 +51,7 @@ async function main() {
     ['Search Sub-Agent', searchPrompt],
     ['Coverage Reviewer', REVIEW_SYSTEM],
     ['Orchestrator stream', STREAM_ORCHESTRATOR_SYSTEM],
+    ['Orchestrator continuation', CONTINUATION_SYSTEM],
     ['Orchestrator JSON repair', REPAIR_SYSTEM],
     [
       'Orchestrator plan sources',

@@ -6,7 +6,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { closeDbClient } from '../lib/db/client';
+import { NextRequest } from 'next/server';
+import { POST as postChat } from '../app/api/deep-research/chat/route';
+import { closeDbClient, getDbClient } from '../lib/db/client';
+import { deepResearchRuns } from '../lib/db/schema';
 import { stopLocalPgliteSocket } from '../lib/deep-research/storage';
 import {
   acquireRunExecution,
@@ -572,6 +575,149 @@ async function testCompletedZeroRecordNewRunRejected(): Promise<void> {
   }
 }
 
+async function testNewRunSplitClientCancelAbortsProposalAndDiscardsDraft(): Promise<void> {
+  const oldRunId = await seedCompletedRun();
+  const oldMessages = await getRunMessages(oldRunId);
+  const oldRunBefore = await getRun(oldRunId);
+  const { db } = await getDbClient();
+  const beforeIds = new Set(
+    (await db.select().from(deepResearchRuns)).map((row) => row.id),
+  );
+  const originalFetch = globalThis.fetch;
+  let markProposalStarted: (() => void) | undefined;
+  const proposalStarted = new Promise<void>((resolve) => {
+    markProposalStarted = resolve;
+  });
+  let markProposalAborted: (() => void) | undefined;
+  const proposalAborted = new Promise<void>((resolve) => {
+    markProposalAborted = resolve;
+  });
+  let aborted = false;
+  const continuationReply = [
+    "I'll start a separate run.",
+    '```continuation',
+    JSON.stringify({ kind: 'new_run', text: "I'll start a separate run." }),
+    '```',
+  ].join('\n');
+  globalThis.fetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    if (url.includes('/api/ai/v1/chat/completions/stream')) {
+      const frames = [
+        {
+          id: 'chatcmpl-split-cancel',
+          object: 'chat.completion.chunk',
+          created: 0,
+          model: 'deepseek-v4-pro',
+          choices: [
+            {
+              index: 0,
+              delta: { role: 'assistant', content: continuationReply },
+              finish_reason: null,
+            },
+          ],
+        },
+        {
+          id: 'chatcmpl-split-cancel',
+          object: 'chat.completion.chunk',
+          created: 0,
+          model: 'deepseek-v4-pro',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        },
+      ]
+        .map((frame) => `data: ${JSON.stringify(frame)}\n\n`)
+        .join('');
+      return new Response(`${frames}data: [DONE]\n\n`, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }
+    if (url.endsWith('/chat/completions')) {
+      markProposalStarted?.();
+      return await new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        const fail = () => {
+          aborted = true;
+          markProposalAborted?.();
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        };
+        if (signal?.aborted) {
+          fail();
+          return;
+        }
+        signal?.addEventListener('abort', fail, { once: true });
+      });
+    }
+    throw new Error(`Unexpected split cancellation fetch URL: ${url}`);
+  }) as typeof fetch;
+  const controller = new AbortController();
+  try {
+    const request = new NextRequest(
+      'http://localhost:3000/api/deep-research/chat',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          runId: oldRunId,
+          messages: [
+            ...oldMessages,
+            {
+              role: 'user',
+              content: 'Do the same for Germany, start a new run',
+            },
+          ],
+          model: 'deepseek-v4-pro',
+        }),
+        signal: controller.signal,
+      },
+    );
+    const response = await postChat(request);
+    assert.equal(response.status, 200);
+    assert.ok(response.body);
+    const reader = response.body.getReader();
+    await proposalStarted;
+    await reader.cancel();
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('split proposal LLM was not aborted')),
+        2_000,
+      );
+      void proposalAborted.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    let lockFree = false;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (acquireRunExecution(oldRunId)) {
+        releaseRunExecution(oldRunId);
+        lockFree = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(lockFree, true, 'split cancel releases the chat execution lock');
+    assert.equal(aborted, true, 'client cancel aborts the split proposal LLM');
+    const afterRows = await db.select().from(deepResearchRuns);
+    const leaked = afterRows.filter((row) => !beforeIds.has(row.id));
+    assert.deepEqual(leaked, [], 'aborted split leaves no orphan draft run');
+    const oldRunAfter = await getRun(oldRunId);
+    assert.equal(oldRunAfter?.status, oldRunBefore?.status);
+    assert.deepEqual(oldRunAfter?.outputSchema, oldRunBefore?.outputSchema);
+    assert.deepEqual(await getRunMessages(oldRunId), oldMessages);
+    assert.deepEqual(await getRunRecords(oldRunId), initialRecords);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
 async function testLockedDeleteAndChatMutationGuards(): Promise<void> {
   const draft = await createRun('Find coffee roasters');
   assert.equal(acquireRunExecution(draft.id), true);
@@ -652,6 +798,7 @@ async function main(): Promise<void> {
     await testNewRunHandoffSanitizesAssistantTurns();
     await testFailedZeroRecordNewRunRetryLocksSchemaAndMode();
     await testCompletedZeroRecordNewRunRejected();
+    await testNewRunSplitClientCancelAbortsProposalAndDiscardsDraft();
     await testLockedDeleteAndChatMutationGuards();
     console.log('deep-research route tests passed');
   } finally {

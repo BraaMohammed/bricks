@@ -22,6 +22,7 @@ import type {
   SearchProviderRunParams,
 } from './contract';
 import { readResponseErrorSnippet } from '../../http/abortable';
+import { isWallClockAbort } from '../signals';
 import {
   asSearchProviderError,
   buildFirecrawlPrompt,
@@ -337,6 +338,9 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
       return { stopReason: 'aborted' };
     }
 
+    const outerAbortStopReason = (): 'timeout' | 'aborted' =>
+      timedOut || isWallClockAbort(signal) ? 'timeout' : 'aborted';
+
     const controller = new AbortController();
     let timedOut = false;
     const deadline = Date.now() + maxWaitMs;
@@ -459,7 +463,7 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
         return {
           ...(records.length ? { records } : {}),
           usage: { credits: creditsUsed },
-          stopReason: timedOut ? 'timeout' : 'aborted',
+          stopReason: outerAbortStopReason(),
         };
       }
 
@@ -500,10 +504,13 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
       );
     } catch (err) {
       if (!controller.signal.aborted) throw err;
-      // A caller abort while the create request's bounded error body is being
-      // read must surface the provider HTTP error rather than inventing a
-      // partial stop result; only the adapter's own timeout is a partial stop.
-      if (!timedOut) throw err;
+      // A provider HTTP error surfaced while reading a bounded error body (for
+      // example a non-OK create response) stays authoritative at the direct
+      // adapter boundary. Active-fetch/body outer aborts without a provider HTTP
+      // error return partial stops; the provider call pool also normalizes any
+      // throw raced with an outer abort into a successful partial stop so outer
+      // aborts never count toward retryable failures or the streak cap.
+      if (!timedOut && err instanceof SearchProviderError) throw err;
       if (jobId) cancelJob(jobId);
       const creditsUsed = latestStatus?.creditsUsed ?? 0;
       const partialReason = establishedPartialReason();
@@ -514,7 +521,7 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
       return {
         ...(records.length ? { records } : {}),
         usage: { credits: creditsUsed },
-        stopReason: timedOut ? 'timeout' : 'aborted',
+        stopReason: outerAbortStopReason(),
       };
     } finally {
       cleanup();

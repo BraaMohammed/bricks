@@ -159,7 +159,8 @@ about the schema is hardcoded (ADR-0004).
 Client cancellation (response-stream cancel or `request.signal` abort) aborts
 the Orchestrator LLM signal and re-checks abort before each late
 status/assistant-message persistence step, skipping any remaining late writes
-after abort.
+after abort. A cancelled `new_run` split also aborts its proposal LLM and
+discards the empty draft run.
 
 ## `POST /api/deep-research/run` (SSE)
 
@@ -257,7 +258,7 @@ Responses:
 | `search_sub_agent_finished` | `{ agentId, recordsFound, summary }` |
 | `search_sub_agent_failed` | `{ agentId, error }` |
 | `coverage_review_completed` | `{ decision: "sufficient" \| "research_more", reason, reSpinNumber }` |
-| `table_records_ready` | `{ records: Record<string,string>[] }` (final table) |
+| `table_records_ready` | `{ records: Record<string,string>[] }` (authoritative full-table snapshot for every mode and round) |
 | `table_records_progress` | `{ count, records: Record<string,string>[] }` (cumulative authoritative snapshot; final snapshot follows ready) |
 | `deep_research_completed` | `{ totalRecords, orchestratorFailed?: true, capReached?: true }` |
 | `deep_research_failed` | `{ error }` |
@@ -280,9 +281,12 @@ then emits `deep_research_failed` with the explicit stopped-by-client error.
 Provider mode always persists and emits that final authoritative table
 (including empty) with `table_records_ready` before final
 `table_records_progress` on every exit, including zero-turn pre-aborted,
-first-turn-aborted, orchestrator-failure-before-completed-turn and
-target-met-at-start exits; every intermediate provider progress snapshot also
-obeys the shared record limit.
+first-turn-aborted, orchestrator-failure-before-completed-turn,
+target-met-at-start and fatal/streak-cap exits (the latter two still fail
+explicitly after finalizing); every intermediate provider progress snapshot also
+obeys the shared record limit. Bricks continuations persist/emit the
+authoritative `table_records_ready` snapshot on every early exit and thread
+wall-clock `capReached: true` through `deep_research_completed`.
 
 Caps and failure semantics:
 
@@ -304,10 +308,16 @@ Caps and failure semantics:
   reason — including on a `completed` status and `credit_limit_reached` — as a
   partial stop, honoring status `stopReason` over conflicting trace
   `run.finished` outcomes, preserving `partial ?? data` when present and
-  otherwise returning empty Records instead of throwing. Firecrawl timeout/abort
-  paths also use `partial ?? data`, and a polling deadline during post-terminal
-  quiet polls preserves an already established partial stop reason instead of
-  replacing it with `timeout`. Failed provider requests
+  otherwise returning empty Records instead of throwing. Firecrawl timeout and
+  outer-abort paths use `partial ?? data` and report `timeout` for adapter timer
+  or wall-clock outer aborts and `aborted` for client outer aborts, including
+  active create/status fetches and status polling outside the fetch catch; a
+  provider HTTP error surfaced while reading a bounded error body is rethrown at
+  the direct adapter boundary, while the provider call pool normalizes any throw
+  raced with an outer abort into a successful partial stop so outer aborts never
+  count toward retryable failures or the streak cap. A polling deadline during
+  post-terminal quiet polls preserves an already established partial stop reason
+  instead of replacing it with `timeout`. Failed provider requests
   (HTTP errors/network) do not consume the successful-call budget; within a turn
   a failed concurrent call releases its reservation slot to a queued call.
 - Fatal provider errors fail the run explicitly; fatal classification comes
@@ -333,8 +343,10 @@ Caps and failure semantics:
   reports that the
   requested target was already met; and outer abort/wall-clock reasons take
   precedence over a provider call's partial-stop reason. Provider mode emits one
-  `coverage_review_completed` summary on completion/cap/partial exit (it has no
-  separate Coverage Reviewer LLM call).
+  `coverage_review_completed` summary on completion/cap/partial exits (it has no
+  separate Coverage Reviewer LLM call); fatal/streak-cap failure exits skip that
+  success-path summary but still finalize authoritative snapshots before
+  failing.
 
 `GET /api/deep-research/runs/[id]`:
 

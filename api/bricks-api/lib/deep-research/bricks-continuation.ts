@@ -4,6 +4,7 @@ import { getDeepResearchCaps } from './env';
 import {
   combinedSignal,
   coverageInterruptionReason,
+  isWallClockAbort,
   WALL_CLOCK_BEFORE_COVERAGE_REASON,
 } from './signals';
 import { emitRunEvent } from './event-bus';
@@ -38,9 +39,14 @@ export interface BricksContinuationInput {
   signal?: AbortSignal;
 }
 
+export interface BricksContinuationResult {
+  totalRecords: number;
+  capReached?: true;
+}
+
 export async function runBricksContinuation(
   input: BricksContinuationInput,
-): Promise<{ totalRecords: number }> {
+): Promise<BricksContinuationResult> {
   const caps = getDeepResearchCaps();
   const deadline = Date.now() + caps.maxWallClockMs;
   const { signal, cleanup } = combinedSignal(deadline, input.signal);
@@ -65,6 +71,15 @@ export async function runBricksContinuation(
         : {}),
       execution,
     };
+    let capReached = false;
+    let snapshotEmitted = false;
+    const refreshCapReached = (): void => {
+      if (Date.now() >= deadline || isWallClockAbort(signal)) capReached = true;
+    };
+    const interruptionReason = (): string =>
+      signal.aborted
+        ? coverageInterruptionReason(signal)
+        : WALL_CLOCK_BEFORE_COVERAGE_REASON;
     const emitCoverageFallback = (reason: string, round: number): void => {
       emitRunEvent(input.runId, {
         event: 'coverage_review_completed',
@@ -75,14 +90,37 @@ export async function runBricksContinuation(
     };
     const persistAndEmitSnapshot = async (
       records: ResearchRecord[],
-      persist = true,
     ): Promise<void> => {
-      if (persist) {
-        await saveRunProgress(input.runId, records, providerState);
-      }
+      await saveRunProgress(input.runId, records, providerState);
+      snapshotEmitted = true;
       emitRunEvent(input.runId, {
         event: 'table_records_ready',
         records,
+      });
+    };
+    const continuationResult = (): BricksContinuationResult => ({
+      totalRecords: accepted.length,
+      ...(capReached ? { capReached: true as const } : {}),
+    });
+    const finishEarly = async (
+      reason: string,
+      round: number,
+    ): Promise<BricksContinuationResult> => {
+      refreshCapReached();
+      emitCoverageFallback(reason, round);
+      if (!snapshotEmitted) await persistAndEmitSnapshot(accepted);
+      return continuationResult();
+    };
+    const emitStarted = (
+      sources: Awaited<ReturnType<typeof planResearchSources>>,
+    ): void => {
+      emitRunEvent(input.runId, {
+        event: 'deep_research_started',
+        runId: input.runId,
+        sources: sources.map((source) => ({
+          agentId: source.agentId,
+          sourceName: source.sourceName,
+        })),
       });
     };
 
@@ -95,37 +133,16 @@ export async function runBricksContinuation(
         abortSignal: signal,
       });
     } catch (err) {
-      if (signal.aborted) {
-        emitCoverageFallback(coverageInterruptionReason(signal), 0);
-        await persistAndEmitSnapshot(accepted);
-        return { totalRecords: accepted.length };
+      if (signal.aborted || Date.now() >= deadline) {
+        return await finishEarly(interruptionReason(), 0);
       }
       throw err;
     }
     if (signal.aborted || Date.now() >= deadline) {
-      const reason = signal.aborted
-        ? coverageInterruptionReason(signal)
-        : WALL_CLOCK_BEFORE_COVERAGE_REASON;
-      emitRunEvent(input.runId, {
-        event: 'deep_research_started',
-        runId: input.runId,
-        sources: sources.map((source) => ({
-          agentId: source.agentId,
-          sourceName: source.sourceName,
-        })),
-      });
-      emitCoverageFallback(reason, 0);
-      await persistAndEmitSnapshot(accepted);
-      return { totalRecords: accepted.length };
+      emitStarted(sources);
+      return await finishEarly(interruptionReason(), 0);
     }
-    emitRunEvent(input.runId, {
-      event: 'deep_research_started',
-      runId: input.runId,
-      sources: sources.map((source) => ({
-        agentId: source.agentId,
-        sourceName: source.sourceName,
-      })),
-    });
+    emitStarted(sources);
     try {
       await streamOpeningBrief({
         goal: input.goal,
@@ -138,12 +155,7 @@ export async function runBricksContinuation(
       });
     } catch (err) {
       if (signal.aborted || Date.now() >= deadline) {
-        const reason = signal.aborted
-          ? coverageInterruptionReason(signal)
-          : WALL_CLOCK_BEFORE_COVERAGE_REASON;
-        emitCoverageFallback(reason, 0);
-        await persistAndEmitSnapshot(accepted);
-        return { totalRecords: accepted.length };
+        return await finishEarly(interruptionReason(), 0);
       }
       console.warn(
         `[deep-research] continuation opening brief failed: ${
@@ -155,13 +167,7 @@ export async function runBricksContinuation(
     let feedback = '';
     for (let round = 0; round <= caps.maxRespins; round++) {
       if (Date.now() >= deadline || signal.aborted) {
-        emitCoverageFallback(
-          signal.aborted
-            ? coverageInterruptionReason(signal)
-            : WALL_CLOCK_BEFORE_COVERAGE_REASON,
-          round,
-        );
-        break;
+        return await finishEarly(interruptionReason(), round);
       }
 
       const sourceRows =
@@ -173,20 +179,16 @@ export async function runBricksContinuation(
             )
           : accepted;
       if (input.mode === 'enrich_records' && sourceRows.length === 0) {
-        if (round === 0) await persistAndEmitSnapshot(accepted);
-        emitCoverageFallback(
+        return await finishEarly(
           'All existing rows already have the requested enrichment fields.',
           round,
         );
-        break;
       }
       if (input.mode === 'more_records' && accepted.length >= input.targetCount) {
-        if (round === 0) await persistAndEmitSnapshot(accepted);
-        emitCoverageFallback(
+        return await finishEarly(
           'The requested additional record target was already met.',
           round,
         );
-        break;
       }
 
       const agentCount = Math.max(1, sources.length);
@@ -233,13 +235,7 @@ export async function runBricksContinuation(
       await persistAndEmitSnapshot(accepted);
 
       if (Date.now() >= deadline || signal.aborted) {
-        emitCoverageFallback(
-          signal.aborted
-            ? coverageInterruptionReason(signal)
-            : WALL_CLOCK_BEFORE_COVERAGE_REASON,
-          round,
-        );
-        break;
+        return await finishEarly(interruptionReason(), round);
       }
 
       const coverage = await reviewCoverage({
@@ -268,7 +264,8 @@ export async function runBricksContinuation(
       feedback = coverage.reason;
     }
 
-    return { totalRecords: accepted.length };
+    refreshCapReached();
+    return continuationResult();
   } finally {
     cleanup();
   }

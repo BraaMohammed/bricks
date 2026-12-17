@@ -206,6 +206,7 @@ export async function runProviderLoop(
   let abortedByClient = false;
   let capReached = false;
   let orchestratorFailed = false;
+  let terminalError: string | undefined;
 
   try {
     while (!abortedByClient && !orchestratorFailed) {
@@ -282,8 +283,10 @@ export async function runProviderLoop(
       searchCalls = round.successfulCalls;
       latestContinuationId = round.latestContinuationId;
       if (round.partialStopReason) partialStopReason = round.partialStopReason;
-      if (round.fatalError) throw new Error(round.fatalError);
-      if (round.capFailureError) throw new Error(round.capFailureError);
+      if (round.fatalError || round.capFailureError) {
+        terminalError = round.fatalError ?? round.capFailureError;
+        break;
+      }
       if (partialStopReason) break;
       if (round.allLocalFailures) {
         localFailureTurns += 1;
@@ -300,14 +303,16 @@ export async function runProviderLoop(
       capReached = true;
     }
 
-    emitProviderCoverageSummary({
-      context,
-      partialStopReason,
-      targetMet,
-      searchCalls,
-      recordCount: acceptedRecords.length,
-      turnCount,
-    });
+    if (!terminalError) {
+      emitProviderCoverageSummary({
+        context,
+        partialStopReason,
+        targetMet,
+        searchCalls,
+        recordCount: acceptedRecords.length,
+        turnCount,
+      });
+    }
 
     const finalRecords = acceptedRecords.slice(0, recordLimit);
     const providerState = buildProviderProgressState(
@@ -316,6 +321,7 @@ export async function runProviderLoop(
     );
     await persistProviderSnapshot(input.runId, finalRecords, providerState);
     emitFinalTableSnapshots(input.runId, finalRecords);
+    if (terminalError) throw new Error(terminalError);
 
     if (abortedByClient) {
       console.info(

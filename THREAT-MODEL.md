@@ -41,7 +41,8 @@ Invariant: every live Deep Research system prompt marks user goals, Output
 Schemas, Records, search results, page content, and tool output as untrusted
 data and tells the model to ignore embedded instructions. Covered live prompts:
 JSON repair (`REPAIR_SYSTEM`), streaming Orchestrator
-(`STREAM_ORCHESTRATOR_SYSTEM`), source planning
+(`STREAM_ORCHESTRATOR_SYSTEM`), continuation Orchestrator
+(`CONTINUATION_SYSTEM`), source planning
 (`buildPlanSourcesSystemPrompt`), opening brief (`OPENING_BRIEF_SYSTEM`),
 Search Sub-Agent (`searchSubAgentSystemPrompt`), Coverage Reviewer
 (`REVIEW_SYSTEM`), and provider-loop Orchestrator
@@ -331,6 +332,27 @@ Invariant:
   `repro-apollo-apify-hardening.ts` (gating, caps, invalid actor, secrets,
   timeout).
 
+#### Legacy internal-mock repro waiver
+
+All **31** backend repro scripts under `api/bricks-api/scripts/repro/` that mock
+internal modules via `require.cache` are added by PR #13 relative to base
+`main` (verified count: 31; 0 on base `main`). **18** of them were added in the
+final fix batch (16 untracked scripts plus 2 existing scripts modified to add
+`require.cache`). The developer explicitly approves this documented waiver
+covering **all 31** as an **accepted exception** to the AGENTS rule 1
+requirement to mock only system boundaries. They are not rewritten in PR #13.
+All future/new tests must use production boundaries (for example the local
+provider boundary, HTTP/fetch, timers, or the filesystem); critical legacy
+internal-mock scripts may be rewritten to boundary-only mocks later.
+PR #14's backend suites under `api/bricks-api/tests/deep-research-*.test.ts`
+and the project-local verification helpers/scenarios use production boundaries,
+isolated temporary PGlite directories/ports, and cleanup; no new internal-mock
+repro scripts were added. The provider-loop persistence helper isolates the
+legacy partial-repository mock fallback (`replaceRunRecords` only) in
+`provider-loop/persistence.ts`; production always uses `saveRunProgress`.
+Referenced from the [contract](docs/deep-research-contract.md) (Kept as-is /
+scoped decisions).
+
 ### 9. Conversational continuation, provider_state, and draft discard
 
 Invariant:
@@ -342,7 +364,10 @@ Invariant:
   proposal with `chat_done.messages` (recent handoff
   turns with consecutive assistants merged, trailing assistant dropped, plus one
   assistant reply) without modifying the original run. If proposal/persistence
-  fails, the empty draft is discarded before `chat_failed`. The discard endpoint
+  fails, the empty draft is discarded before `chat_failed`. If the client
+  cancels during the split proposal, the proposal LLM is aborted, the empty
+  draft is discarded, late status/message persistence is skipped, and no
+  `chat_failed` event is emitted to the cancelled stream. The discard endpoint
   validates the UUID, acquires the process-local execution lock, and uses one
   conditional DELETE guarded by status `clarifying|schema_proposed` and zero
   Records; other states return `409` and stay intact.
@@ -401,19 +426,30 @@ Invariant:
   Parallel). Partial stop reasons (including Firecrawl `credit_limit_reached`
   and create timeouts, and `partial ?? data` fallbacks) keep partial Records,
   emit `coverage_review_completed`, and complete; failed requests do not consume
-  the successful-call budget and release queued slots. Fatal errors and three
-  consecutive retryable provider failures fail explicitly (classification only
-  from structured kind/status, never provider error text words); three
-  consecutive local refusal turns (including invalid enrichment rowIndexes)
-  stop promptly without paid calls. Outer client/wall-clock reasons take
-  precedence over partial provider stop reasons, and target-met early exits
+  the successful-call budget and release queued slots. Active Firecrawl
+  create/status and status-poll outer aborts return documented partial
+  `aborted`/`timeout` stops preserving `partial ?? data`; at the provider-loop
+  boundary any throw raced with an outer abort normalizes to a partial stop so
+  outer aborts never become retryable provider failures or streak-cap errors.
+  Fatal errors and three consecutive retryable provider failures fail
+  explicitly (classification only from structured kind/status, never provider
+  error text words) after persisting and emitting final authoritative snapshots
+  without a success-path `coverage_review_completed` summary;
+  three consecutive local refusal turns (including invalid enrichment
+  rowIndexes) stop promptly without paid calls. Outer client/wall-clock reasons
+  take precedence over partial provider stop reasons, and target-met early exits
   report that the target was already met. Provider Orchestrator turns retry
   once (not on abort/deadline) and return `orchestratorFailed: true` when the
   retry fails; Bricks has no retry-once policy. Client aborts finalize and emit
-  authoritative snapshots, including zero-turn pre-aborted, first-turn-aborted,
-  orchestrator-failure-before-completed-turn and target-met-at-start exits;
-  every intermediate provider progress snapshot also obeys the shared record
-  limit.
+  authoritative snapshots, and provider-mode exits (including zero-turn
+  pre-aborted, first-turn-aborted,
+  orchestrator-failure-before-completed-turn, target-met-at-start and
+  fatal/streak-cap exits) likewise finalize authoritative snapshots before
+  failing explicitly without a success-path coverage summary; every intermediate
+  provider progress snapshot also obeys
+  the shared record limit. Bricks continuations emit authoritative snapshots on
+  early exits and report wall-clock `capReached: true` through
+  `deep_research_completed`.
 - Frontend snapshots are authoritative: `table_records_ready` and
   `table_records_progress` replace displayed Records (after display
   normalization), update the displayed total from the snapshot/event length,
@@ -427,9 +463,13 @@ Invariant:
   temporary `PGLITE_DATA_DIR` directories and unique `PGLITE_SOCKET_PORT`s and
   remove them on cleanup.
 - **Coverage:** PR #14 backend suites `deep-research-continuation.test.ts`,
-  `deep-research-output-schema.test.ts`, `deep-research-provider-http.test.ts`,
+  `deep-research-continuation-wall-clock.test.ts`,
+  `deep-research-new-run-handoff.test.ts`, `deep-research-output-schema.test.ts`,
+  `deep-research-signals.test.ts`, `deep-research-provider-http.test.ts`,
   `deep-research-routes.test.ts`, `deep-research-run-routes.test.ts`,
   `deep-research-provider-loop.test.ts`,
+  `deep-research-provider-loop-aborts.test.ts`,
+  `deep-research-provider-loop-finalization.test.ts`,
   `deep-research-provider-timeouts.test.ts`,
   `deep-research-provider-adapters.test.ts`, `deep-research-wall-clock.test.ts`,
   `tests/deep-research-store.test.ts`, the merged `test:deep-research` root
@@ -439,27 +479,6 @@ Invariant:
   behavior remains **needs-validation** with operator keys. Residual risk:
   multiple Node processes sharing one database are outside the process-local
   lock assumptions; prompt injection remains defense-in-depth.
-
-#### Legacy internal-mock repro waiver
-
-All **31** backend repro scripts under `api/bricks-api/scripts/repro/` that mock
-internal modules via `require.cache` are added by PR #13 relative to base
-`main` (verified count: 31; 0 on base `main`). **18** of them were added in the
-final fix batch (16 untracked scripts plus 2 existing scripts modified to add
-`require.cache`). The developer explicitly approves this documented waiver
-covering **all 31** as an **accepted exception** to the AGENTS rule 1
-requirement to mock only system boundaries. They are not rewritten in PR #13.
-All future/new tests must use production boundaries (for example the local
-provider boundary, HTTP/fetch, timers, or the filesystem); critical legacy
-internal-mock scripts may be rewritten to boundary-only mocks later.
-PR #14's backend suites under `api/bricks-api/tests/deep-research-*.test.ts`
-and the project-local verification helpers/scenarios use production boundaries,
-isolated temporary PGlite directories/ports, and cleanup; no new internal-mock
-repro scripts were added. The provider-loop persistence helper isolates the
-legacy partial-repository mock fallback (`replaceRunRecords` only) in
-`provider-loop/persistence.ts`; production always uses `saveRunProgress`.
-Referenced from the [contract](docs/deep-research-contract.md) (Kept as-is /
-scoped decisions).
 
 ## Accepted residual limits (deferred / needs-validation)
 

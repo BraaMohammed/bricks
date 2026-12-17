@@ -219,8 +219,7 @@ export const exaSearchProvider: SearchProviderAdapter = {
       stopped = true;
       controller.abort(params.signal.reason ?? new Error('stopped'));
     };
-    if (stopped) controller.abort(params.signal.reason ?? new Error('stopped'));
-    else params.signal.addEventListener('abort', onCallerAbort, { once: true });
+    params.signal.addEventListener('abort', onCallerAbort, { once: true });
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();

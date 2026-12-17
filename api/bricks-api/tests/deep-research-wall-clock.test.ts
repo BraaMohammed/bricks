@@ -16,6 +16,7 @@ import { stopLocalPgliteSocket } from '../lib/deep-research/storage';
 import {
   createRun,
   getRun,
+  getRunRecords,
   replaceRunMessages,
   replaceRunRecords,
   updateRun,
@@ -153,6 +154,11 @@ async function testWallClockAbortsPlanAndBrief(): Promise<void> {
       'plan/brief wall-clock abort',
     );
     assert.equal(result.totalRecords, 2);
+    assert.equal(
+      result.capReached,
+      true,
+      'Bricks continuation wall-clock cap reports capReached',
+    );
     assert.ok(fetchCalls > 0);
     assert.ok(aborts > 0, 'fetch was aborted by the deadline signal');
     const coverage = events.find(
@@ -160,6 +166,15 @@ async function testWallClockAbortsPlanAndBrief(): Promise<void> {
     );
     assert.ok(coverage, 'early wall-clock break emits coverage_review_completed');
     assert.match(String(coverage.reason), /wall-clock cap/);
+    assert.ok(
+      events.some(
+        (event) =>
+          event.event === 'table_records_ready' &&
+          event.records.length === existingRecords.length,
+      ),
+      'Bricks continuation wall-clock exit emits authoritative table_records_ready',
+    );
+    assert.deepEqual(await getRunRecords(run.id), existingRecords);
   } finally {
     unregisterRunListener(run.id);
     globalThis.fetch = originalFetch;

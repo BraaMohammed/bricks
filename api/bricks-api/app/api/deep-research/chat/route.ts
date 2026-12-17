@@ -8,7 +8,7 @@ import {
   streamProposeOrClarify,
   type ChatTurn,
 } from '../../../../lib/deep-research/orchestrator';
-import { createNewRunSplit } from '../../../../lib/deep-research/handoff';
+import { createNewRunSplit, discardDraftRunSafely } from '../../../../lib/deep-research/handoff';
 import {
   firstUserMessageContent,
   latestUserMessageContent,
@@ -200,8 +200,8 @@ export async function POST(request: NextRequest): Promise<Response> {
               const split = await createNewRunSplit(
                 {
                   createRun: (splitGoal) => createRun(splitGoal),
-                  proposeOrClarify: (handoffTurns, splitModel) =>
-                    proposeOrClarify(handoffTurns, splitModel),
+                  proposeOrClarify: (handoffTurns, splitModel, abortSignal) =>
+                    proposeOrClarify(handoffTurns, splitModel, abortSignal),
                   updateRun: (id, patch) => updateRun(id, patch),
                   replaceRunMessages: (id, splitTurns) =>
                     replaceRunMessages(id, splitTurns),
@@ -212,9 +212,13 @@ export async function POST(request: NextRequest): Promise<Response> {
                   latestUserMessage,
                   turns,
                   model,
+                  abortSignal: abortController.signal,
                 },
               );
-              if (abortController.signal.aborted) return;
+              if (abortController.signal.aborted) {
+                await discardDraftRunSafely(split.runId, deleteDraftRun);
+                return;
+              }
               send({
                 event: 'chat_done',
                 runId: split.runId,

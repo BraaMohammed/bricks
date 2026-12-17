@@ -8,6 +8,7 @@ import {
   asSearchProviderError,
   isPartialStopReason,
 } from '../search-providers/continuation';
+import { isWallClockAbort } from '../signals';
 import type { ProviderContinuation } from '../search-providers/contract';
 import type { OutputSchema, ResearchRecord } from '../types';
 import type {
@@ -44,6 +45,57 @@ function formatStatusText(
     return `\n· reading sources (${Math.round(event.percent)}%)`;
   }
   return null;
+}
+
+function buildProviderCallOutcome(options: {
+  runId: string;
+  agentId: string;
+  candidates: ResearchRecord[];
+  partialStopReason?: string;
+  stopReason?: string;
+  text?: string;
+  statusNote?: string;
+  continuationId?: string;
+  usage?: ProviderSearchOutcome['payload']['usage'];
+}): ProviderSearchOutcome {
+  const { candidates, partialStopReason } = options;
+  const summary = candidates.length
+    ? `${candidates.length} record(s) returned${partialStopReason ? ` before ${partialStopReason}` : ''}.`
+    : options.text?.slice(0, 200) ||
+      (partialStopReason
+        ? `Ended early (${partialStopReason}) with no records.`
+        : 'Completed with no records.');
+  emitRunEvent(options.runId, {
+    event: 'search_sub_agent_finished',
+    agentId: options.agentId,
+    recordsFound: candidates.length,
+    summary,
+  });
+
+  const note = [
+    partialStopReason && candidates.length
+      ? `Partial results kept (${partialStopReason}).`
+      : '',
+    options.statusNote ?? '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const stopReason = partialStopReason ?? options.stopReason;
+  return {
+    successful: true,
+    candidates,
+    ...(options.continuationId !== undefined
+      ? { continuationId: options.continuationId }
+      : {}),
+    ...(partialStopReason ? { partialStopReason } : {}),
+    payload: {
+      recordsFound: candidates.length,
+      records: candidates.slice(0, MAX_RESULT_ROWS_FOR_PROMPT),
+      ...(stopReason ? { stopReason } : {}),
+      ...(options.usage ? { usage: options.usage } : {}),
+      ...(note ? { note } : {}),
+    },
+  };
 }
 
 async function runOneProviderSearch(
@@ -109,43 +161,30 @@ async function runOneProviderSearch(
       if (coerced) candidates.push(coerced);
     }
     const partialStop = isPartialStopReason(result.stopReason);
-    const summary = candidates.length
-      ? `${candidates.length} record(s) returned${partialStop ? ` before ${result.stopReason}` : ''}.`
-      : result.text?.slice(0, 200) ||
-        (partialStop
-          ? `Ended early (${result.stopReason}) with no records.`
-          : 'Completed with no records.');
-    emitRunEvent(input.runId, {
-      event: 'search_sub_agent_finished',
+    return buildProviderCallOutcome({
+      runId: input.runId,
       agentId: input.agentId,
-      recordsFound: candidates.length,
-      summary,
-    });
-
-    const note = [
-      partialStop && candidates.length
-        ? `Partial results kept (${result.stopReason}).`
-        : '',
-      statusNote.join(' '),
-    ]
-      .filter(Boolean)
-      .join(' ');
-    return {
-      successful: true,
       candidates,
+      partialStopReason: partialStop ? result.stopReason : undefined,
+      stopReason: result.stopReason,
+      text: result.text,
+      statusNote: statusNote.join(' '),
       continuationId: result.continuationId,
-      ...(partialStop && result.stopReason
-        ? { partialStopReason: result.stopReason }
-        : {}),
-      payload: {
-        recordsFound: candidates.length,
-        records: candidates.slice(0, MAX_RESULT_ROWS_FOR_PROMPT),
-        ...(result.stopReason ? { stopReason: result.stopReason } : {}),
-        ...(result.usage ? { usage: result.usage } : {}),
-        ...(note ? { note } : {}),
-      },
-    };
+      usage: result.usage,
+    });
   } catch (err) {
+    if (input.signal?.aborted) {
+      // Outer client/wall-clock aborts are partial stops; a thrown transport
+      // abort must never enter retryable-provider-failure/streak accounting.
+      return buildProviderCallOutcome({
+        runId: input.runId,
+        agentId: input.agentId,
+        candidates: [],
+        partialStopReason: isWallClockAbort(input.signal)
+          ? 'timeout'
+          : 'aborted',
+      });
+    }
     const providerError = asSearchProviderError(err, input.adapter.label);
     emitRunEvent(input.runId, {
       event: 'search_sub_agent_failed',
