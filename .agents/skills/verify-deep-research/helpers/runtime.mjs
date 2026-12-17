@@ -452,6 +452,25 @@ function safeRemoveDataDir(instance) {
   fs.rmSync(target, { recursive: true, force: true });
 }
 
+export function captureServiceLogTails(
+  runDir,
+  logNames = ['api.log', 'ui.log', 'mock.log'],
+  maxLines = 25,
+) {
+  const sections = [];
+  for (const logName of logNames) {
+    const logPath = path.join(runDir, logName);
+    if (!fs.existsSync(logPath)) continue;
+    const tail = fs
+      .readFileSync(logPath, 'utf8')
+      .split(/\r?\n/)
+      .slice(-maxLines)
+      .join('\n');
+    if (tail.trim()) sections.push(`--- ${logName} tail ---\n${tail}`);
+  }
+  return sections.join('\n');
+}
+
 export async function cleanupInstance(runDir, instance, options = {}) {
   const validated = validateInstance(runDir, instance);
   validatePidOwnership(instance);

@@ -187,6 +187,17 @@ export async function runWaterfall(
   const canonicalModel = request.model;
   const providersTried: string[] = [];
   let attemptCount = 0;
+  const abortSignal = options?.signal;
+
+  if (abortSignal?.aborted) {
+    return {
+      error: {
+        message: 'Request aborted before an AI provider was tried.',
+        type: 'all_providers_failed',
+        providers_tried: [],
+      },
+    };
+  }
 
   // Determine which providers support this model
   const modelProviderMap = MODEL_MAP[canonicalModel] ?? {};

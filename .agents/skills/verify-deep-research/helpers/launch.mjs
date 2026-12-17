@@ -7,6 +7,7 @@ import {
   MOCK_PROVIDER_SCRIPT,
   REPO_ROOT,
   assertPortFree,
+  captureServiceLogTails,
   cleanupInstance,
   fetchText,
   isPidAlive,
@@ -163,13 +164,8 @@ export async function cmdLaunch(flags) {
     });
     console.log('All launched processes stopped; supervisor exiting.');
   } catch (error) {
-    for (const logName of ['api.log', 'ui.log', 'mock.log']) {
-      const logPath = path.join(runDir, logName);
-      if (fs.existsSync(logPath)) {
-        const tail = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).slice(-25).join('\n');
-        if (tail.trim()) console.error(`--- ${logName} tail ---\n${tail}`);
-      }
-    }
+    const tails = captureServiceLogTails(runDir);
+    if (tails) console.error(tails);
     await cleanupInstance(runDir, instance, { keepRunDir: false });
     throw error;
   }

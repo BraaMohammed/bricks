@@ -17,7 +17,7 @@ The CLI entry remains `helpers/verify-deep-research.mjs`; its implementation is 
 
 - Start every recipe from the app's baseline state (`/deep-research` opened in a fresh browser profile created by the helper).
 - Prefer stable handles already used by the helper: route `/deep-research`, textarea composer, button labels `Send`, `Approve & start research`, `Sample rows`, `Push to enrichment`, selectors `#search-provider` and `#research-model`, accessible field labels `Name of field <name>`.
-- Run browser scenarios through `node .agents/skills/verify-deep-research/helpers/verify-deep-research.mjs drive ...`; the helper seeds `backend_api_url` and `deep_research_model` through localStorage and captures network side effects. Feature scenarios are `clarify-schema`, `run-records`, `push-to-enrichment`, `provider-model`, plus optional `stop-run` for the explicit Stop/failed state; reconnect and stale-model fallback are covered by focused frontend repros.
+- Run browser scenarios through `node .agents/skills/verify-deep-research/helpers/verify-deep-research.mjs drive ...`; the helper seeds `backend_api_url` and `deep_research_model` through localStorage and captures network side effects. Feature scenarios are `clarify-schema`, `run-records`, `continue-chat`, `push-to-enrichment`, `provider-model`, plus optional `stop-run` for the explicit Stop/failed state; reconnect and stale-model fallback are covered by focused frontend repros.
 - Treat every command as literal. Keep quoted names and flags unchanged.
 
 ## Proof and skip reporting
@@ -43,5 +43,6 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 - [Clarify and approve the Output Schema](./clarify-and-approve-schema.md) covers goal chat, schema proposal, field/unique-key editing, and sample rows.
 - [Run and review Records](./run-and-review-records.md) covers approving the schema, live research progress, final Records table, and persisted run detail.
+- [Continue the conversation](./continue-chat.md) covers more records, additive enrichment fields, clarification staying in chat, and new-run cancel/accept confirmation flows.
 - [Push Records to enrichment](./push-records-to-enrichment.md) covers moving completed Records into the `/app` grid with matching schema fields and row count.
 - [Configure model and Search Provider](./configure-model-and-search-provider.md) covers the Research model and Search Provider selectors, including unconfigured provider hints.

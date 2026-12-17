@@ -1,11 +1,15 @@
 # THREAT-MODEL.md
 
 Scope: the surfaces, principals, and invariants changed by PR #13
-(`fix(deep-research): post-merge review fixes for AI Deep Researcher`) and the
-Deep Research feature it hardens. This is a local-first tool; assumptions are
-stated explicitly so future changes do not silently cross them. Run lifecycle
-decisions (atomic claims, abort/cap semantics, boot sweep, provider-only retry)
-are recorded in [ADR-0006](docs/adr/0006-deep-research-run-lifecycle.md).
+(`fix(deep-research): post-merge review fixes for AI Deep Researcher`) and
+PR #14 (`feat(deep-research): support conversational run continuation`),
+merged together, and the Deep Research feature they harden. This is a
+local-first tool; assumptions are stated explicitly so future changes do not
+silently cross them. Run lifecycle decisions (atomic claims, abort/cap
+semantics, boot sweep, provider-only retry) are recorded in
+[ADR-0006](docs/adr/0006-deep-research-run-lifecycle.md); continuation,
+enrichment retry, provider partial-stop and schema/provider-state decisions are
+recorded in [ADR-0007](docs/adr/0007-conversational-run-continuation.md).
 
 ## Assets and principals
 
@@ -122,8 +126,10 @@ Invariant:
   stops both module-local and global singleton socket references (HMR-safe).
 - Migrations are applied idempotently in filename order on first use; `0003`
   adds run_id indexes, `0004` adds/backfills `message_order`, `0005` adds/
-  backfills `record_order` (both ordered by `created_at, id`). Drizzle
-  `meta/_journal.json` and snapshots `0000`–`0005` match the SQL files.
+  backfills `record_order` (both ordered by `created_at, id`), and `0006` adds
+  `deep_research_runs.provider_state` JSONB (no duplicate position columns).
+  Drizzle `meta/_journal.json` and snapshots `0000`–`0006` match the SQL files.
+  `PGLITE_DATA_DIR` can override the local data directory.
 - Record/message ordering uses explicit order columns, not random UUID ties.
 - Boot sweep `failStaleRuns` uses the booting client directly (no re-entrant
   ready deadlock) and only flips `researching` runs to `failed`; never touches
@@ -151,9 +157,12 @@ same data directory (one process per checkout is assumed; verification skill
 refuses double-driving a data dir). Run `409` duplicate-run handling is atomic
 through `claimRunForResearch` conditional UPDATE + row lock, not check-then-act;
 the same transaction clears stale messages/Records when an existing run is
-re-claimed for a rerun. Retry policy is provider-loop-only: only a failed
-non-abort/non-cap provider Orchestrator turn is retried once, while Bricks has
-no retry-once and never emits `orchestratorFailed` (ADR-0006).
+re-claimed for a legacy rerun (a request that omits `mode`). Explicit-mode
+continuation starts atomically claim through `claimRunForExecution` conditional
+UPDATE without clearing Records/messages, then apply the continuation guards.
+Retry policy is provider-loop-only: only a failed non-abort/non-cap provider
+Orchestrator turn is retried once, while Bricks has no retry-once and never
+emits `orchestratorFailed` (ADR-0006).
 
 - **Coverage:** `repro-fail-stale-runs.ts`, `repro-db-client-boot-sweep.ts`,
   `repro-run-conflict-409.ts`, `repro-run-claim-concurrency.ts`,
@@ -298,6 +307,107 @@ Invariant:
   a mid-stream disconnect carries authoritative status/records but cannot
   restore those two hints.
 
+### 9. Conversational continuation, provider_state, and draft discard
+
+Invariant:
+
+- Continuation chat replies are exactly `clarification`, `output_schema_proposal`,
+  `more_records` or `enrich_records`; internal `new_run` creates a separate
+  draft run and returns its proposal with `chat_done.messages` (recent handoff
+  turns with consecutive assistants merged, trailing assistant dropped, plus one
+  assistant reply) without modifying the original run. If proposal/persistence
+  fails, the empty draft is discarded before `chat_failed`. The discard endpoint
+  validates the UUID, acquires the process-local execution lock, and uses one
+  conditional DELETE guarded by status `clarifying|schema_proposed` and zero
+  Records; other states return `409` and stay intact.
+- Fresh proposals require at least one Identity Column; legacy zero-identity
+  runs and blank-identity Records remain compatible via whole-record matching.
+  `more_records` locks the stored schema; `enrich_records` requires existing
+  Records and an additive schema (existing field names/descriptions and
+  Identity Columns immutable, new fields allowed in any order); existing rows
+  keep order and only blank non-identity cells are filled; unknown/ambiguous
+  identities are ignored and patches are never appended. Failed enrichment
+  retries validate against both the persisted original base schema and the
+  stored additive schema, carrying forward stored additive fields and rejecting
+  repurposed stored fields. Completed schemas are never overwritten by chat
+  proposals or explicit `new_run` (409 on completed/populated runs except
+  resuming a failed `new_run` with its stored schema and persisted target).
+  A completed run, or any run with Records, whose stored schema is missing or
+  invalid returns `409` from chat without invoking the proposal LLM, emitting
+  SSE events, or mutating state. Explicit `new_run` on a completed zero-record
+  run is rejected, and the UI replaces the approve editor with separate-run
+  guidance and refuses a default start client-side.
+- `provider_state` holds `provider`, optional `level`, provider
+  `continuationId`, enrichment `baseOutputSchema`, and `execution` target. It is
+  internal, never returned by `GET /runs/[id]`, and never holds credentials.
+  Continuation IDs are sent only to the matching provider when Records remain;
+  legacy omitted-mode `/run` requests atomically claim and clear stale
+  messages/Records for backward compatibility, while explicit-mode requests
+  preserve Records and apply continuation guards. Progress saves preserve the
+  full state including provider level and continuation metadata.
+- The execution lock is a globalThis-backed in-process `Set<runId>` acquired
+  before reading mutable run state by `/run`, existing-run chat and draft
+  `DELETE`, and released when the handler/stream/pipeline finishes; concurrent
+  requests in one Node process receive `409`. Explicit-mode `/run` claims also
+  use a conditional database UPDATE so two processes cannot both win the claim,
+  but the process-local lock does not protect the full read/validate window
+  across multiple Node workers, restarts, or a shared remote PostgreSQL across
+  processes; a Postgres advisory lock is required if the API is ever scaled
+  beyond one local process. A failed new-run split best-effort discards its
+  empty draft. Chat on an existing run rejects status `researching` with `409`.
+- Prompt-injection defenses label user goals, conversations, Output Schemas,
+  Records, provider output, search results and page content as untrusted data
+  in every live prompt (initial/streaming/continuation Orchestrator, source
+  planning, opening brief, Search Sub-Agent, Coverage Reviewer, provider-loop
+  Orchestrator, JSON repair). Deterministic backend code owns schema validation,
+  additive-enrichment checks, identity/record merges, target/cap limits,
+  continuation reply parsing and tool allowlists, so a compromised model cannot
+  bypass schema/identity rules, call arbitrary tools or read provider keys.
+  New-run table replacement requires explicit client confirmation.
+- Paid provider modes (Exa, Parallel, Firecrawl) intentionally send
+  Orchestrator-authored prompts, JSON Schemas and continuation context
+  (existing identities/exclusions for `more_records`, selected row data for
+  `enrich_records`, previous continuation/interaction/thread id) to the chosen
+  provider; users should enable only keys whose data egress they accept.
+  Adapters own per-call `maxWaitMs` timers while the provider loop passes only
+  the outer client/deadline signal, preserving documented timeout stop reasons
+  (`timeout` for Firecrawl, `time_limit_reached` for Exa, `max_wait_timeout` for
+  Parallel). Partial stop reasons (including Firecrawl `credit_limit_reached`
+  and create timeouts, and `partial ?? data` fallbacks) keep partial Records,
+  emit `coverage_review_completed`, and complete; failed requests do not consume
+  the successful-call budget and release queued slots. Fatal errors and three
+  consecutive retryable provider failures fail explicitly (classification only
+  from structured kind/status, never provider error text words); three
+  consecutive local refusal turns (including invalid enrichment rowIndexes)
+  stop promptly without paid calls. Outer client/wall-clock reasons take
+  precedence over partial provider stop reasons, and target-met early exits
+  report that the target was already met. Provider Orchestrator turns retry
+  once (not on abort/deadline) and return `orchestratorFailed: true` when the
+  retry fails; Bricks has no retry-once policy. Client aborts finalize and emit
+  authoritative snapshots before failing explicitly.
+- Frontend snapshots are authoritative: `table_records_ready` and
+  `table_records_progress` replace displayed Records (after display
+  normalization), update the displayed total from the snapshot/event length,
+  and never re-derive identity normalization, dedupe or enrichment joins.
+  Terminal states ignore late/duplicate stream events until a new run starts or
+  the conversation is reset; stop/reconnect notices are honest about kept
+  Records and backend status. PGlite-touching test suites allocate isolated
+  temporary `PGLITE_DATA_DIR` directories and unique `PGLITE_SOCKET_PORT`s and
+  remove them on cleanup.
+- **Coverage:** PR #14 backend suites `deep-research-continuation.test.ts`,
+  `deep-research-output-schema.test.ts`, `deep-research-provider-http.test.ts`,
+  `deep-research-routes.test.ts`, `deep-research-run-routes.test.ts`,
+  `deep-research-provider-loop.test.ts`,
+  `deep-research-provider-timeouts.test.ts`,
+  `deep-research-provider-adapters.test.ts`, `deep-research-wall-clock.test.ts`,
+  `tests/deep-research-store.test.ts`, the merged `test:deep-research` root
+  script, and the project-local `.agents/skills/verify-deep-research/` browser
+  verification (all require only production boundaries and isolated temp
+  PGlite dirs/ports). No live paid provider calls were executed; live provider
+  behavior remains **needs-validation** with operator keys. Residual risk:
+  multiple Node processes sharing one database are outside the process-local
+  lock assumptions; prompt injection remains defense-in-depth.
+
 #### Section 8 and additional repro coverage inventory
 
 - `repro-record-limit.ts` (shared `resolveRecordLimit` edges),
@@ -334,6 +444,10 @@ requirement to mock only system boundaries. They are not rewritten in PR #13.
 All future/new tests must use production boundaries (for example the local
 provider boundary, HTTP/fetch, timers, or the filesystem); critical legacy
 internal-mock scripts may be rewritten to boundary-only mocks later.
+PR #14's backend suites under `api/bricks-api/tests/deep-research-*.test.ts`
+and the project-local verification helpers/scenarios use production boundaries,
+isolated temporary PGlite directories/ports, and cleanup; no new internal-mock
+repro scripts were added.
 Referenced from the [contract](docs/deep-research-contract.md) (Kept as-is /
 scoped decisions).
 

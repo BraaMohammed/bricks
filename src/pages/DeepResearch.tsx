@@ -18,6 +18,8 @@ import { useDeepResearchSSE } from '@/hooks/useDeepResearchSSE';
 import { useDeepResearchStore } from '@/stores/useDeepResearchStore';
 import { useDataStore } from '@/stores/useDataStore';
 import { toast } from '@/hooks/use-toast';
+import { processChatCompletion } from '@/lib/deepResearch/chatReply';
+import type { ChatResponseBody } from '@/lib/deepResearch/types';
 
 const DeepResearch = () => {
   const navigate = useNavigate();
@@ -33,6 +35,8 @@ const DeepResearch = () => {
   const messages = useDeepResearchStore((s) => s.messages);
   const isSendingChat = useDeepResearchStore((s) => s.isSendingChat);
   const approveOutputSchema = useDeepResearchStore((s) => s.approveOutputSchema);
+  const discardDraftRun = useDeepResearchStore((s) => s.discardDraftRun);
+  const activateNewRun = useDeepResearchStore((s) => s.activateNewRun);
   const pushToEnrichment = useDeepResearchStore((s) => s.pushToEnrichment);
   const resetRun = useDeepResearchStore((s) => s.resetRun);
   const continueChatting = useDeepResearchStore((s) => s.continueChatting);
@@ -48,7 +52,23 @@ const DeepResearch = () => {
   };
 
   const handleRetry = () => {
-    void startRun();
+    const {
+      runMode,
+      targetCount: previousTargetCount,
+    } = useDeepResearchStore.getState();
+    void startRun(runMode, previousTargetCount ?? undefined);
+  };
+
+  const handleChatComplete = (completion: ChatResponseBody) => {
+    const current = useDeepResearchStore.getState();
+    void processChatCompletion(completion, {
+      current: { runId: current.runId, records: current.records },
+      confirm: (message) => window.confirm(message),
+      discardDraftRun,
+      notifyDiscardFailure: toast,
+      activateNewRun,
+      startRun,
+    });
   };
 
   const handlePushToEnrichment = () => {
@@ -113,7 +133,10 @@ const DeepResearch = () => {
                   </p>
                 )}
 
-                <ClarifyChat onApproveAndStart={handleApproveAndStart} />
+                <ClarifyChat
+                  onApproveAndStart={handleApproveAndStart}
+                  onChatComplete={handleChatComplete}
+                />
               </div>
             ) : (
               <div className="px-6 pb-20 pt-6">
@@ -233,6 +256,15 @@ const DeepResearch = () => {
                       >
                         <Refresh className="text-[14px]" />
                         Retry run
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={continueChatting}
+                        className="h-9 gap-2 rounded-md border-border font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground hover:border-primary/60 hover:text-foreground"
+                      >
+                        <ChatLines className="text-[14px]" />
+                        Continue chatting
                       </Button>
                       <Button
                         variant="ghost"

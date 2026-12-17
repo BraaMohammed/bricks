@@ -14,7 +14,8 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "node scripts/run-repros.mjs",
-    "test:repros": "node scripts/run-repros.mjs"
+    "test:repros": "node scripts/run-repros.mjs",
+    "test:deep-research": "node .agents/skills/verify-deep-research/helpers/helpers.test.mjs && node api/bricks-api/node_modules/tsx/dist/cli.mjs tests/deep-research-store.test.ts && npm --prefix api/bricks-api run test:deep-research"
   },
   "dependencies": {
     "@ai-sdk/google": "^3.0.34",

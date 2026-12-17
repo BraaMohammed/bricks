@@ -37,6 +37,7 @@ export const deepResearchRuns = pgTable('deep_research_runs', {
   goal: text('goal').notNull(),
   status: text('status').notNull().default('clarifying'),
   outputSchema: jsonb('output_schema'),
+  providerState: jsonb('provider_state'),
   createdAt: timestamp('created_at', { withTimezone: true })
     .defaultNow()
     .notNull(),

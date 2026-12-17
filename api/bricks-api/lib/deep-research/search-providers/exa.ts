@@ -25,6 +25,12 @@ import type {
 } from './contract';
 import { readResponseErrorSnippet } from '../../http/abortable';
 import { extractSseData } from '../../../app/api/ai/sse';
+import {
+  asSearchProviderError,
+  buildExaInput,
+  providerHttpError,
+  SearchProviderError,
+} from './continuation';
 
 const AGENT_RUNS_URL = 'https://api.exa.ai/agent/runs';
 
@@ -53,7 +59,10 @@ function maxCostDollars(): number {
 function apiKey(): string {
   const key = process.env.EXA_API_KEY;
   if (!key) {
-    throw new Error('Exa adapter is not configured: EXA_API_KEY is missing');
+    throw new SearchProviderError(
+      'Exa adapter is not configured: EXA_API_KEY is missing',
+      'fatal',
+    );
   }
   return key;
 }
@@ -194,6 +203,9 @@ export const exaSearchProvider: SearchProviderAdapter = {
   }),
 
   async runSearch(params: SearchProviderRunParams): Promise<SearchProviderResult> {
+    if (params.signal.aborted) {
+      return { stopReason: 'stopped' };
+    }
     const key = apiKey();
     const effort = LEVELS.some((level) => level.id === params.level)
       ? params.level
@@ -202,7 +214,7 @@ export const exaSearchProvider: SearchProviderAdapter = {
     // budget.maxDurationSeconds is ultra-only — maxWaitMs is enforced here.
     const controller = new AbortController();
     let timedOut = false;
-    let stopped = params.signal.aborted;
+    let stopped = false;
     const onCallerAbort = (): void => {
       stopped = true;
       controller.abort(params.signal.reason ?? new Error('stopped'));
@@ -236,6 +248,9 @@ export const exaSearchProvider: SearchProviderAdapter = {
           text: partialText,
           usage: cost !== undefined ? { costUsd: cost } : undefined,
           stopReason: typeof run.stopReason === 'string' ? run.stopReason : undefined,
+          ...(typeof run.id === 'string' || runId
+            ? { continuationId: typeof run.id === 'string' ? run.id : runId }
+            : {}),
         };
         return 'done';
       }
@@ -245,7 +260,10 @@ export const exaSearchProvider: SearchProviderAdapter = {
         const error = asRecord(payload.error) ?? {};
         const code = typeof error.code === 'string' ? error.code : '';
         const message = typeof error.message === 'string' ? error.message : '';
-        failure = new Error(`Exa Agent failed: ${code} ${message}`.trimEnd());
+        failure = asSearchProviderError(
+          new Error(`Exa Agent failed: ${code} ${message}`.trimEnd()),
+          'Exa Agent',
+        );
         return 'failed';
       }
 
@@ -272,7 +290,7 @@ export const exaSearchProvider: SearchProviderAdapter = {
           'x-api-key': key,
         },
         body: JSON.stringify({
-          query: params.prompt,
+          ...buildExaInput(params.prompt, params.continuation),
           ...(params.schema ? { outputSchema: params.schema } : {}),
           effort,
           budget: { maxCostDollars: maxCostDollars() },
@@ -288,9 +306,7 @@ export const exaSearchProvider: SearchProviderAdapter = {
               signal: controller.signal,
             })
           : '';
-        throw new Error(
-          `Exa Agent create failed: HTTP ${res.status}: ${snippet}`,
-        );
+        throw providerHttpError('Exa Agent create failed', res.status, snippet);
       }
 
       const reader = res.body.getReader();

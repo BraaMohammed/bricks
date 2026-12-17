@@ -37,8 +37,8 @@ function systemText(body) {
     .join('\n');
 }
 
-function proposalText() {
-  const schema = {
+function initialSchema() {
+  return {
     fields: [
       { name: 'company_name', description: 'Company name' },
       { name: 'website', description: 'Official website URL' },
@@ -50,6 +50,22 @@ function proposalText() {
       { company_name: 'Example Roastery 3', website: 'https://example-roastery-3.example.com' },
     ],
   };
+}
+
+function enrichedSchema() {
+  const base = initialSchema();
+  return {
+    fields: [...base.fields, { name: 'founded', description: 'Founding year' }],
+    identityColumns: base.identityColumns,
+    sampleRows: base.sampleRows.map((row, index) => ({
+      ...row,
+      founded: `199${index + 1}`,
+    })),
+  };
+}
+
+function proposalText() {
+  const schema = initialSchema();
   return [
     'I will research indie coffee roasters and return a table with their company name and website.',
     '',
@@ -69,6 +85,103 @@ function mockRecords() {
   });
 }
 
+function extraRecords() {
+  return [
+    {
+      company_name: 'Extra Roaster 1',
+      website: 'https://extra-roaster-1.example.com',
+    },
+    {
+      company_name: 'Extra Roaster 2',
+      website: 'https://extra-roaster-2.example.com',
+    },
+  ];
+}
+
+function enrichPatches() {
+  return [
+    // A duplicate identity with a normalized spelling must still match and fill.
+    { company_name: ' roaster 1 ', founded: '1998' },
+    { company_name: 'Roaster 2', founded: '2001' },
+    { company_name: 'Unknown Roastery', founded: '1990' },
+  ];
+}
+
+function lastUserText(body) {
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === 'user') return messageText(messages[index].content);
+  }
+  return '';
+}
+
+function latestConversationUserText(text) {
+  const marker = 'User: ';
+  const index = text.lastIndexOf(marker);
+  if (index === -1) return text;
+  let candidate = text.slice(index + marker.length);
+  const cut = candidate.search(
+    /\n\n(?:Orchestrator:|Current (?:Output Schema|row count):|Return exactly one continuation mode)/,
+  );
+  if (cut !== -1) candidate = candidate.slice(0, cut);
+  return candidate;
+}
+
+function continuationReply(userText) {
+  const lower = userText.toLowerCase();
+  if (
+    lower.includes('germany') ||
+    lower.includes('new run') ||
+    lower.includes('separate run') ||
+    lower.includes('different goal')
+  ) {
+    return [
+      "I'll start a separate Deep Research Run for that goal.",
+      '',
+      '```continuation',
+      JSON.stringify({ kind: 'new_run', text: "I'll start a separate run." }),
+      '```',
+    ].join('\n');
+  }
+  if (lower.includes('founded') || lower.includes('enrich')) {
+    return [
+      "I'll enrich the current rows with founding year.",
+      '',
+      '```continuation',
+      JSON.stringify({
+        kind: 'enrich_records',
+        text: 'I will enrich the existing rows with founding year.',
+        outputSchema: enrichedSchema(),
+      }),
+      '```',
+    ].join('\n');
+  }
+  if (
+    lower.includes('more') ||
+    lower.includes('another') ||
+    lower.includes('additional')
+  ) {
+    return [
+      "I'll find 2 more unique coffee roasters.",
+      '',
+      '```continuation',
+      JSON.stringify({
+        kind: 'more_records',
+        text: "I'll find 2 more unique coffee roasters.",
+        additionalCount: 2,
+      }),
+      '```',
+    ].join('\n');
+  }
+  return [
+    'Should I add more records, enrich the existing rows, or start a separate run?',
+    '',
+    '```continuation',
+    JSON.stringify({ kind: 'clarification' }),
+    '```',
+  ].join('\n');
+}
+
 function classify(body) {
   const system = systemText(body);
   const toolNames = (body.tools ?? [])
@@ -77,18 +190,32 @@ function classify(body) {
 
   if (system.includes('Coverage Reviewer')) return 'coverage';
   if (system.includes('planning one Deep Research Run')) return 'plan';
-  if (system.includes('Speak briefly and concretely')) return 'brief';
+  if (system.includes('continuing an existing run')) return 'continuation';
+  if (
+    system.includes('Decide one of two outcomes') &&
+    system.includes('Return ONLY valid JSON')
+  ) {
+    return 'clarify_json';
+  }
+  if (
+    system.includes('Speak briefly and concretely') ||
+    system.includes('Write 2-4 sentences')
+  ) {
+    return 'brief';
+  }
   if (system.includes("You repair JSON") || system.includes('You repair JSON')) return 'repair';
   if (
     system.includes('Search Sub-Agent') ||
     toolNames.includes('save_records')
   ) {
+    if (system.includes('Mode: more_records')) return 'search_more';
+    if (system.includes('Mode: enrich_records')) return 'search_enrich';
     return 'search';
   }
   return 'clarify';
 }
 
-function completionText(kind) {
+function completionText(kind, body) {
   switch (kind) {
     case 'coverage':
       return JSON.stringify({
@@ -97,8 +224,20 @@ function completionText(kind) {
       });
     case 'plan':
       return JSON.stringify({ sourceNames: ['web-search'], reason: 'verification' });
+    case 'continuation':
+      return continuationReply(latestConversationUserText(lastUserText(body)));
+    case 'clarify_json':
+      return JSON.stringify({
+        kind: 'output_schema_proposal',
+        text: 'Here is the Output Schema for the new Deep Research Run.',
+        outputSchema: initialSchema(),
+      });
     case 'brief':
       return 'I will search the web for indie coffee roasters and collect their names and websites.';
+    case 'search_more':
+      return JSON.stringify({ records: extraRecords() });
+    case 'search_enrich':
+      return JSON.stringify({ records: enrichPatches() });
     case 'search':
       return JSON.stringify({ records: mockRecords() });
     case 'repair':
@@ -107,6 +246,12 @@ function completionText(kind) {
     default:
       return proposalText();
   }
+}
+
+function mockToolRecords(kind) {
+  if (kind === 'search_more') return extraRecords();
+  if (kind === 'search_enrich') return enrichPatches();
+  return mockRecords();
 }
 
 function writeSseChunk(res, payload, finishReason = null) {
@@ -132,9 +277,13 @@ function sendStreaming(res, body, kind) {
 
   void (async () => {
     try {
-      if (kind === 'search') {
-        await delay(3000);
-        const records = mockRecords();
+      if (
+        kind === 'search' ||
+        kind === 'search_more' ||
+        kind === 'search_enrich'
+      ) {
+        await delay(kind === 'search' ? 3000 : 1200);
+        const records = mockToolRecords(kind);
         writeSseChunk(res, {
           ...base,
           choices: [
@@ -168,7 +317,7 @@ function sendStreaming(res, body, kind) {
       }
 
       await delay(kind === 'plan' ? 300 : kind === 'brief' ? 300 : 150);
-      const text = completionText(kind);
+      const text = completionText(kind, body);
       const midpoint = Math.max(1, Math.floor(text.length / 2));
       for (const piece of [text.slice(0, midpoint), text.slice(midpoint)]) {
         if (!piece) continue;
@@ -248,7 +397,7 @@ const server = http.createServer((req, res) => {
       sendStreaming(res, body, kind);
       return;
     }
-    const content = completionText(kind);
+    const content = completionText(kind, body);
     sendJson(res, 200, {
       id: 'chatcmpl-mock',
       object: 'chat.completion',

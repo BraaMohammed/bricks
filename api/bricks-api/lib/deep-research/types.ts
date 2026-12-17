@@ -37,11 +37,41 @@ export interface ResearchSource {
   instructions: (goal: string, outputSchema: OutputSchema) => string;
 }
 
+export type DeepResearchRunMode =
+  | 'new_run'
+  | 'more_records'
+  | 'enrich_records';
+
+export type DeepResearchProviderId = 'bricks' | 'exa' | 'firecrawl' | 'parallel';
+
+/**
+ * The table size one execution is aiming for. Persisted so a retry resumes
+ * toward the original target instead of re-applying an additional count.
+ */
+export interface DeepResearchRunExecution {
+  mode: DeepResearchRunMode;
+  /** Final total Records for this execution. */
+  targetCount: number;
+  /** The number of additional Records requested for more_records. */
+  requestedAdditional?: number;
+}
+
+/** Internal provider continuation metadata; never exposed by the run API. */
+export interface DeepResearchProviderState {
+  provider: DeepResearchProviderId;
+  level?: string;
+  continuationId?: string;
+  /** Original schema for an enrichment execution, kept for safe retries. */
+  baseOutputSchema?: OutputSchema;
+  execution?: DeepResearchRunExecution;
+}
+
 export interface DeepResearchRun {
   id: string;
   goal: string;
   status: RunStatus;
   outputSchema: OutputSchema | null;
+  providerState: DeepResearchProviderState | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -68,11 +98,23 @@ export interface ChatRequest {
 
 export type ChatReply =
   | { kind: 'clarification'; text: string }
-  | { kind: 'output_schema_proposal'; text: string; outputSchema: OutputSchema };
+  | { kind: 'output_schema_proposal'; text: string; outputSchema: OutputSchema }
+  | {
+      kind: 'more_records';
+      text: string;
+      additionalCount?: number;
+    }
+  | {
+      kind: 'enrich_records';
+      text: string;
+      outputSchema: OutputSchema;
+    };
 
 export interface ChatResponse {
   runId: string;
   reply: ChatReply;
+  /** Present only when a new-run split hands off history to the client. */
+  messages?: Array<{ role: string; content: string }>;
 }
 
 /** Backwards-compatible alias used by the orchestrator. */
@@ -80,8 +122,9 @@ export type DeepResearchChatReply = ChatReply;
 
 export interface RunRequest {
   runId: string;
-  outputSchema: OutputSchema;
+  outputSchema?: OutputSchema;
   targetCount?: number;
+  mode?: DeepResearchRunMode;
 }
 
 export interface RunDetailResponse {

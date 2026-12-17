@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import {
+  IDENTITY_COLUMNS_ERROR,
   useDeepResearchStore,
   validateOutputSchema,
 } from '@/stores/useDeepResearchStore';
@@ -107,6 +108,11 @@ export const OutputSchemaEditor = ({ onApproveAndStart }: OutputSchemaEditorProp
 
   const validationError = validateOutputSchema(outputSchema);
   const identityCount = outputSchema.identityColumns.length;
+  const identityError = identityCount === 0 ? IDENTITY_COLUMNS_ERROR : null;
+  const otherValidationError =
+    validationError && validationError !== IDENTITY_COLUMNS_ERROR
+      ? validationError
+      : null;
 
   return (
     <div className="brick-animate-in overflow-hidden rounded-xl border border-primary/25 bg-card">
@@ -203,7 +209,7 @@ export const OutputSchemaEditor = ({ onApproveAndStart }: OutputSchemaEditorProp
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-start gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -213,20 +219,27 @@ export const OutputSchemaEditor = ({ onApproveAndStart }: OutputSchemaEditorProp
             <Plus className="text-[13px]" />
             Add field
           </Button>
-          <Button
-            size="sm"
-            onClick={onApproveAndStart}
-            disabled={!!validationError}
-            className="h-8 gap-1.5 rounded-md border border-primary bg-primary font-mono text-[10px] uppercase tracking-[0.14em] text-primary-foreground hover:border-primary-glow hover:bg-primary-glow"
-          >
-            <Sparks className="text-[13px]" />
-            Approve &amp; start research
-          </Button>
+          <div className="flex flex-col gap-1">
+            {identityError && (
+              <p className="font-mono text-[9px] leading-snug text-muted-foreground">
+                {identityError}
+              </p>
+            )}
+            <Button
+              size="sm"
+              onClick={onApproveAndStart}
+              disabled={!!validationError}
+              className="h-8 gap-1.5 rounded-md border border-primary bg-primary font-mono text-[10px] uppercase tracking-[0.14em] text-primary-foreground hover:border-primary-glow hover:bg-primary-glow"
+            >
+              <Sparks className="text-[13px]" />
+              Approve &amp; start research
+            </Button>
+          </div>
         </div>
-        {validationError && (
+        {otherValidationError && (
           <p className="flex items-center gap-1.5 font-mono text-[10px] text-destructive">
             <WarningCircle className="text-[12px]" />
-            {validationError}
+            {otherValidationError}
           </p>
         )}
       </div>

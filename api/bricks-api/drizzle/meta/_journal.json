@@ -43,6 +43,13 @@
       "when": 1792764875240,
       "tag": "0005_record_order",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796500000000,
+      "tag": "0006_deep_research_provider_state",
+      "breakpoints": true
     }
   ]
 }

@@ -17,7 +17,14 @@ import { CLIENT_ABORT_MESSAGE } from './signals';
 import { getSearchProvider } from './search-providers/registry';
 import type { SearchProviderId } from './search-providers/contract';
 import { updateRun } from './repository';
-import type { OutputSchema } from './types';
+import { resolveContinuationMode } from './run-mode';
+import { runBricksContinuation } from './bricks-continuation';
+import type {
+  DeepResearchRunExecution,
+  DeepResearchRunMode,
+  OutputSchema,
+  ResearchRecord,
+} from './types';
 
 export interface ExecuteDeepResearchRunInput {
   runId: string;
@@ -29,6 +36,11 @@ export interface ExecuteDeepResearchRunInput {
   searchProvider?: 'bricks' | SearchProviderId;
   providerLevel?: string;
   maxSearches?: number;
+  mode?: DeepResearchRunMode;
+  existingRecords?: ResearchRecord[];
+  baseOutputSchema?: OutputSchema;
+  providerContinuationId?: string;
+  execution?: DeepResearchRunExecution;
   signal?: AbortSignal;
 }
 
@@ -78,6 +90,38 @@ export async function executeDeepResearchRun(
 
     if (providerId) {
       await runProviderPath(input, providerId);
+      return;
+    }
+
+    const mode = input.mode ?? 'new_run';
+    const existingRecords = input.existingRecords ?? [];
+    // A new_run retry on a run that already has Records resumes as an append
+    // toward the original total target instead of wiping the table.
+    const resolvedMode = resolveContinuationMode(mode, existingRecords.length);
+    if (resolvedMode !== 'new_run') {
+      const result = await runWithDeepResearchSignal(input.signal, () =>
+        runWithDeepResearchModel(input.model, () =>
+          runBricksContinuation({
+            runId: input.runId,
+            goal: input.goal,
+            outputSchema: input.outputSchema,
+            baseOutputSchema: input.baseOutputSchema ?? input.outputSchema,
+            existingRecords,
+            targetCount: input.targetCount,
+            mode: resolvedMode,
+            execution: input.execution,
+            providerLevel: input.providerLevel,
+            providerContinuationId: input.providerContinuationId,
+            model: input.model,
+            signal: input.signal,
+          }),
+        ),
+      );
+      if (input.signal?.aborted) {
+        await failRun(input, CLIENT_ABORT_MESSAGE);
+        return;
+      }
+      await completeRun(input, result.totalRecords);
       return;
     }
 
@@ -157,6 +201,8 @@ async function runProviderPath(
     sources: [],
   });
 
+  const storedRecords = input.existingRecords ?? [];
+
   const result = await runWithDeepResearchSignal(input.signal, () =>
     runWithDeepResearchModel(input.model, () =>
       runProviderLoop({
@@ -167,6 +213,12 @@ async function runProviderPath(
         providerLevel: input.providerLevel ?? '',
         maxSearches: Math.max(1, Math.floor(input.maxSearches ?? 3)),
         targetCount: input.targetCount,
+        // The provider loop boundary resolves new_run + saved Records once.
+        mode: input.mode ?? 'new_run',
+        existingRecords: storedRecords,
+        baseOutputSchema: input.baseOutputSchema,
+        providerContinuationId: input.providerContinuationId,
+        execution: input.execution,
         model: input.model,
         signal: input.signal,
       }),
