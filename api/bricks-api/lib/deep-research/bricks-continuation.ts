@@ -98,6 +98,10 @@ export async function runBricksContinuation(
         records,
       });
     };
+    const continuationResult = (): BricksContinuationResult => ({
+      totalRecords: accepted.length,
+      ...(capReached ? { capReached: true as const } : {}),
+    });
     const finishEarly = async (
       reason: string,
       round: number,
@@ -105,10 +109,7 @@ export async function runBricksContinuation(
       refreshCapReached();
       emitCoverageFallback(reason, round);
       if (!snapshotEmitted) await persistAndEmitSnapshot(accepted);
-      return {
-        totalRecords: accepted.length,
-        ...(capReached ? { capReached: true as const } : {}),
-      };
+      return continuationResult();
     };
     const emitStarted = (
       sources: Awaited<ReturnType<typeof planResearchSources>>,
@@ -264,10 +265,7 @@ export async function runBricksContinuation(
     }
 
     refreshCapReached();
-    return {
-      totalRecords: accepted.length,
-      ...(capReached ? { capReached: true as const } : {}),
-    };
+    return continuationResult();
   } finally {
     cleanup();
   }

@@ -684,15 +684,16 @@ async function testNewRunSplitClientCancelAbortsProposalAndDiscardsDraft(): Prom
     const reader = response.body.getReader();
     await proposalStarted;
     await reader.cancel();
-    await Promise.race([
-      proposalAborted,
-      new Promise<never>((_resolve, reject) => {
-        setTimeout(
-          () => reject(new Error('split proposal LLM was not aborted')),
-          2_000,
-        );
-      }),
-    ]);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('split proposal LLM was not aborted')),
+        2_000,
+      );
+      void proposalAborted.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
     let lockFree = false;
     for (let attempt = 0; attempt < 100; attempt += 1) {
       if (acquireRunExecution(oldRunId)) {

@@ -461,10 +461,12 @@ Invariant:
   temporary `PGLITE_DATA_DIR` directories and unique `PGLITE_SOCKET_PORT`s and
   remove them on cleanup.
 - **Coverage:** PR #14 backend suites `deep-research-continuation.test.ts`,
-  `deep-research-output-schema.test.ts`, `deep-research-signals.test.ts`,
-  `deep-research-provider-http.test.ts`,
+  `deep-research-new-run-handoff.test.ts`, `deep-research-output-schema.test.ts`,
+  `deep-research-signals.test.ts`, `deep-research-provider-http.test.ts`,
   `deep-research-routes.test.ts`, `deep-research-run-routes.test.ts`,
   `deep-research-provider-loop.test.ts`,
+  `deep-research-provider-loop-aborts.test.ts`,
+  `deep-research-provider-loop-finalization.test.ts`,
   `deep-research-provider-timeouts.test.ts`,
   `deep-research-provider-adapters.test.ts`, `deep-research-wall-clock.test.ts`,
   `tests/deep-research-store.test.ts`, the merged `test:deep-research` root

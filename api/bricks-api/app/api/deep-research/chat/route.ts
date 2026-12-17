@@ -8,7 +8,7 @@ import {
   streamProposeOrClarify,
   type ChatTurn,
 } from '../../../../lib/deep-research/orchestrator';
-import { createNewRunSplit } from '../../../../lib/deep-research/handoff';
+import { createNewRunSplit, discardDraftRunSafely } from '../../../../lib/deep-research/handoff';
 import {
   firstUserMessageContent,
   latestUserMessageContent,
@@ -216,14 +216,7 @@ export async function POST(request: NextRequest): Promise<Response> {
                 },
               );
               if (abortController.signal.aborted) {
-                try {
-                  await deleteDraftRun(split.runId);
-                } catch (cleanupError) {
-                  console.warn(
-                    `[deep-research] failed to discard aborted split draft run ${split.runId}:`,
-                    cleanupError,
-                  );
-                }
+                await discardDraftRunSafely(split.runId, deleteDraftRun);
                 return;
               }
               send({

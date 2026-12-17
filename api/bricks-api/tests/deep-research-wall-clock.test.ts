@@ -182,6 +182,7 @@ async function testWallClockAbortsPlanAndBrief(): Promise<void> {
 }
 
 async function testBricksContinuationWallClockCapThreadsThroughPipeline(): Promise<void> {
+  const previousCap = process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS;
   process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS = '350';
   const originalFetch = globalThis.fetch;
   let aborts = 0;
@@ -237,10 +238,13 @@ async function testBricksContinuationWallClockCapThreadsThroughPipeline(): Promi
   } finally {
     unregisterRunListener(run.id);
     globalThis.fetch = originalFetch;
+    if (previousCap === undefined) delete process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS;
+    else process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS = previousCap;
   }
 }
 
 async function testBricksContinuationEarlyLoopInterruptionEmitsSnapshot(): Promise<void> {
+  const previousCap = process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS;
   process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS = '60000';
   const originalFetch = globalThis.fetch;
   const controller = new AbortController();
@@ -305,6 +309,8 @@ async function testBricksContinuationEarlyLoopInterruptionEmitsSnapshot(): Promi
   } finally {
     unregisterRunListener(run.id);
     globalThis.fetch = originalFetch;
+    if (previousCap === undefined) delete process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS;
+    else process.env.DEEP_RESEARCH_MAX_WALL_CLOCK_MS = previousCap;
   }
 }
 

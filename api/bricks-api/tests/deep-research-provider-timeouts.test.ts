@@ -414,6 +414,141 @@ function testProviderCoverageDefaultReasons(): void {
   );
 }
 
+async function testPartialStopOutcomeBuilderConsistency(): Promise<void> {
+  const runId = '00000000-0000-4000-8000-000000000011';
+  const events: DeepResearchEvent[] = [];
+  registerRunListener(runId, (event) => events.push(event));
+  const parsed: ParsedToolCall = {
+    prompt: 'Find coffee roasters',
+    schema: { type: 'object' },
+  };
+  const makeContext = (
+    adapter: SearchProviderAdapter,
+    signal: AbortSignal,
+  ): ProviderRunContext => {
+    let sequence = 0;
+    return {
+      input: {
+        runId,
+        goal: 'Find coffee roasters',
+        outputSchema: schema,
+        providerId: 'exa',
+        providerLevel: 'medium',
+        maxSearches: 1,
+        targetCount: 5,
+        mode: 'new_run',
+        model: 'deepseek-v4-pro',
+      },
+      adapter,
+      caps: getDeepResearchCaps(),
+      deadline: Date.now() + 5_000,
+      levelLabel: 'Medium',
+      signal,
+      mode: 'new_run',
+      nextSequence: () => {
+        sequence += 1;
+        return sequence;
+      },
+      execution: { mode: 'new_run', targetCount: 5 },
+    };
+  };
+  const baseAdapter: SearchProviderAdapter = {
+    id: 'exa',
+    label: 'Exa',
+    levels: () => [],
+    isConfigured: () => true,
+    statusPayload: () => ({
+      id: 'exa',
+      label: 'Exa',
+      configured: true,
+      levels: [],
+    }),
+    runSearch: async () => ({ stopReason: 'aborted' }),
+  };
+  try {
+    const normal = await executeProviderRoundCalls({
+      context: makeContext(baseAdapter, new AbortController().signal),
+      calls: [
+        {
+          id: 'call_partial',
+          name: 'agentic_search',
+          arguments: JSON.stringify(parsed),
+        },
+      ],
+      parsedCalls: [parsed],
+      acceptedRecords: [],
+      searchCalls: 0,
+    });
+    assert.equal(normal[0].successful, true);
+    assert.equal(normal[0].partialStopReason, 'aborted');
+    assert.equal(
+      (normal[0].payload as { stopReason?: unknown }).stopReason,
+      'aborted',
+    );
+    assert.equal(
+      'note' in normal[0].payload,
+      false,
+      'zero-record partial stops do not claim partial results were kept',
+    );
+    const normalFinished = events.find(
+      (event) => event.event === 'search_sub_agent_finished',
+    );
+    assert.ok(normalFinished);
+    assert.equal(
+      normalFinished.summary,
+      'Ended early (aborted) with no records.',
+    );
+
+    events.length = 0;
+    const controller = new AbortController();
+    const throwingAdapter: SearchProviderAdapter = {
+      ...baseAdapter,
+      runSearch: async () => {
+        controller.abort(new Error('client stop during provider call'));
+        throw new Error('transport aborted');
+      },
+    };
+    const aborted = await executeProviderRoundCalls({
+      context: makeContext(throwingAdapter, controller.signal),
+      calls: [
+        {
+          id: 'call_outer_abort',
+          name: 'agentic_search',
+          arguments: JSON.stringify(parsed),
+        },
+      ],
+      parsedCalls: [parsed],
+      acceptedRecords: [],
+      searchCalls: 0,
+    });
+    assert.equal(aborted[0].successful, true);
+    assert.equal(aborted[0].partialStopReason, 'aborted');
+    assert.equal(
+      (aborted[0].payload as { stopReason?: unknown }).stopReason,
+      'aborted',
+    );
+    assert.equal(
+      'note' in aborted[0].payload,
+      false,
+      'outer-abort partial stops match zero-record partial-stop note behavior',
+    );
+    const abortedFinished = events.find(
+      (event) => event.event === 'search_sub_agent_finished',
+    );
+    assert.ok(abortedFinished);
+    assert.equal(
+      abortedFinished.summary,
+      'Ended early (aborted) with no records.',
+    );
+    assert.equal(
+      events.some((event) => event.event === 'search_sub_agent_failed'),
+      false,
+    );
+  } finally {
+    unregisterRunListener(runId);
+  }
+}
+
 async function main(): Promise<void> {
   process.env.PGLITE_SOCKET_PORT = String(await freePort());
   try {
@@ -430,6 +565,7 @@ async function main(): Promise<void> {
       expectedStopReason: 'max_wait_timeout',
     });
     await testCallPoolDispatchFailureDrainsQueue();
+    await testPartialStopOutcomeBuilderConsistency();
     await testProviderLoopProgressPreservesStateMetadata();
     testProviderCoverageDefaultReasons();
     console.log('deep-research provider timeout tests passed');

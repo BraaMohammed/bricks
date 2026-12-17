@@ -338,6 +338,9 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
       return { stopReason: 'aborted' };
     }
 
+    const outerAbortStopReason = (): 'timeout' | 'aborted' =>
+      timedOut || isWallClockAbort(signal) ? 'timeout' : 'aborted';
+
     const controller = new AbortController();
     let timedOut = false;
     const deadline = Date.now() + maxWaitMs;
@@ -460,8 +463,7 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
         return {
           ...(records.length ? { records } : {}),
           usage: { credits: creditsUsed },
-          stopReason:
-            timedOut || isWallClockAbort(signal) ? 'timeout' : 'aborted',
+          stopReason: outerAbortStopReason(),
         };
       }
 
@@ -519,8 +521,7 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
       return {
         ...(records.length ? { records } : {}),
         usage: { credits: creditsUsed },
-        stopReason:
-          timedOut || isWallClockAbort(signal) ? 'timeout' : 'aborted',
+        stopReason: outerAbortStopReason(),
       };
     } finally {
       cleanup();

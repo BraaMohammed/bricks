@@ -100,7 +100,6 @@ export async function createNewRunSplit(
   try {
     throwIfAborted(input.abortSignal);
     const handoffTurns = newRunHandoffMessages(input.turns);
-    throwIfAborted(input.abortSignal);
     const proposal = await deps.proposeOrClarify(
       handoffTurns,
       input.model,
@@ -122,15 +121,25 @@ export async function createNewRunSplit(
     throwIfAborted(input.abortSignal);
     return { runId: newRun.id, reply: proposal.reply, messages };
   } catch (error) {
-    try {
-      await deps.discardDraftRun(newRun.id);
-    } catch (cleanupError) {
-      // Best-effort cleanup; log it and preserve the original failure.
-      console.warn(
-        `[deep-research] failed to discard draft run ${newRun.id}:`,
-        cleanupError,
-      );
-    }
+    await discardDraftRunSafely(newRun.id, deps.discardDraftRun);
     throw error;
+  }
+}
+
+/**
+ * Best-effort draft discard for split failures/cancellations. Logs cleanup
+ * errors without masking the original failure.
+ */
+export async function discardDraftRunSafely(
+  draftRunId: string,
+  discardDraftRun: (id: string) => Promise<unknown>,
+): Promise<void> {
+  try {
+    await discardDraftRun(draftRunId);
+  } catch (cleanupError) {
+    console.warn(
+      `[deep-research] failed to discard draft run ${draftRunId}:`,
+      cleanupError,
+    );
   }
 }
