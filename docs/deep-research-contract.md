@@ -343,8 +343,10 @@ Caps and failure semantics:
   reports that the
   requested target was already met; and outer abort/wall-clock reasons take
   precedence over a provider call's partial-stop reason. Provider mode emits one
-  `coverage_review_completed` summary on completion/cap/partial exit (it has no
-  separate Coverage Reviewer LLM call).
+  `coverage_review_completed` summary on completion/cap/partial exits (it has no
+  separate Coverage Reviewer LLM call); fatal/streak-cap failure exits skip that
+  success-path summary but still finalize authoritative snapshots before
+  failing.
 
 `GET /api/deep-research/runs/[id]`:
 

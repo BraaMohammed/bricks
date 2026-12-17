@@ -303,14 +303,16 @@ export async function runProviderLoop(
       capReached = true;
     }
 
-    emitProviderCoverageSummary({
-      context,
-      partialStopReason,
-      targetMet,
-      searchCalls,
-      recordCount: acceptedRecords.length,
-      turnCount,
-    });
+    if (!terminalError) {
+      emitProviderCoverageSummary({
+        context,
+        partialStopReason,
+        targetMet,
+        searchCalls,
+        recordCount: acceptedRecords.length,
+        turnCount,
+      });
+    }
 
     const finalRecords = acceptedRecords.slice(0, recordLimit);
     const providerState = buildProviderProgressState(

@@ -11,6 +11,7 @@ import {
   getRun,
   getRunRecords,
 } from '../lib/deep-research/repository';
+import { executeDeepResearchRun } from '../lib/deep-research/pipeline';
 import { runProviderLoop } from '../lib/deep-research/provider-loop';
 import {
   assertAuthoritativeFinalSnapshots,
@@ -258,11 +259,110 @@ async function testDirectProviderLoopProgressRespectsMaxRecords(): Promise<void>
   }
 }
 
+async function testTerminalProviderFailuresEmitSnapshotsButNoCoverageSummary(): Promise<void> {
+  const cases: Array<{
+    label: string;
+    scenario: Parameters<typeof installParallelFetch>[0];
+    maxSearches: number;
+    expectedRecords: number;
+    expectedError: RegExp;
+  }> = [
+    {
+      label: 'fatal provider error',
+      scenario: {
+        records: [{ company: 'Acme', website: 'https://acme.test' }],
+        status: 'completed',
+        isActive: false,
+        toolCallCount: 2,
+        createSequence: [200, 401],
+      },
+      maxSearches: 2,
+      expectedRecords: 1,
+      expectedError: /HTTP 401/,
+    },
+    {
+      label: 'retryable streak cap',
+      scenario: {
+        records: [],
+        status: 'completed',
+        isActive: false,
+        createStatus: 503,
+        alwaysToolCall: true,
+      },
+      maxSearches: 10,
+      expectedRecords: 0,
+      expectedError: /HTTP 503/,
+    },
+  ];
+  for (const entry of cases) {
+    const scenario = installParallelFetch(entry.scenario);
+    const run = await createRun('Find coffee roasters');
+    const listener = await withEvents(run.id);
+    try {
+      await executeDeepResearchRun({
+        runId: run.id,
+        goal: 'Find coffee roasters',
+        outputSchema: schema,
+        targetCount: 5,
+        searchProvider: 'parallel',
+        providerLevel: 'base',
+        maxSearches: entry.maxSearches,
+        mode: 'new_run',
+        model: 'deepseek-v4-pro',
+      });
+      assert.equal(
+        (await getRun(run.id))?.status,
+        'failed',
+        `${entry.label} fails the run`,
+      );
+      assert.equal(
+        listener.events.some(
+          (event) => event.event === 'coverage_review_completed',
+        ),
+        false,
+        `${entry.label} must not emit a success-path coverage summary`,
+      );
+      assertAuthoritativeFinalSnapshots(listener.events, entry.expectedRecords);
+      const ready = listener.events.find(
+        (event) => event.event === 'table_records_ready',
+      );
+      const progressEvents = listener.events.filter(
+        (event) => event.event === 'table_records_progress',
+      );
+      const finalProgress = progressEvents[progressEvents.length - 1];
+      const failed = listener.events.find(
+        (event) => event.event === 'deep_research_failed',
+      );
+      assert.ok(ready);
+      assert.ok(finalProgress);
+      assert.ok(failed);
+      assert.ok(
+        listener.events.indexOf(ready) < listener.events.indexOf(failed),
+        `${entry.label} emits table_records_ready before deep_research_failed`,
+      );
+      assert.ok(
+        listener.events.indexOf(finalProgress) <
+          listener.events.indexOf(failed),
+        `${entry.label} emits final table_records_progress before deep_research_failed`,
+      );
+      assert.match(String(failed.error), entry.expectedError);
+      assert.deepEqual(
+        (await getRunRecords(run.id)).length,
+        entry.expectedRecords,
+      );
+    } finally {
+      listener.stop();
+      scenario.restore();
+    }
+  }
+}
+
 async function main(): Promise<void> {
   await runtime.setup();
   try {
     await testFatalProviderErrorsFailImmediately();
     await testFatalProviderErrorFinalizesAcceptedRecords();
+    await testTerminalProviderFailuresEmitSnapshotsButNoCoverageSummary();
     await testProviderLoopPreAbortedFinalizesEmptyTable();
     await testProviderLoopFirstTurnAbortFinalizes();
     await testProviderLoopOrchestratorFailureFinalizes();

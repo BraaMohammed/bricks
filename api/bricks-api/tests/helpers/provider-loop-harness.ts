@@ -337,59 +337,6 @@ export function createProviderLoopTestRuntime(options: {
   };
 }
 
-function orchestratorToolCallsResponse(toolCallCount: number): Response {
-  const args = {
-    prompt: 'Find coffee roasters',
-    schema: {
-      type: 'object',
-      properties: {
-        records: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              company: { type: 'string' },
-              website: { type: 'string' },
-            },
-          },
-        },
-      },
-    },
-  };
-  const toolCalls = Array.from({ length: toolCallCount }, (_unused, index) => ({
-    index,
-    id: `call_firecrawl_abort_${index + 1}`,
-    type: 'function',
-    function: { name: 'agentic_search', arguments: JSON.stringify(args) },
-  }));
-  return sse([
-    {
-      id: 'chatcmpl-orch-abort',
-      object: 'chat.completion.chunk',
-      created: 0,
-      model: 'deepseek-v4-pro',
-      choices: [
-        {
-          index: 0,
-          delta: {
-            role: 'assistant',
-            content: null,
-            tool_calls: toolCalls,
-          },
-          finish_reason: null,
-        },
-      ],
-    },
-    {
-      id: 'chatcmpl-orch-abort',
-      object: 'chat.completion.chunk',
-      created: 0,
-      model: 'deepseek-v4-pro',
-      choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
-    },
-  ]);
-}
-
 export function installHangingFirecrawlFetch(options: {
   toolCallCount: number;
   mode?: 'reject-on-abort' | 'error-body';
@@ -408,7 +355,7 @@ export function installHangingFirecrawlFetch(options: {
   ) => {
     const url = String(input);
     if (url.includes('/api/ai/v1/chat/completions/stream')) {
-      return orchestratorToolCallsResponse(toolCallCount);
+      return orchestratorStream({}, true, toolCallCount);
     }
     if (url === 'https://api.firecrawl.dev/v2/agent') {
       createCalls += 1;

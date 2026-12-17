@@ -482,7 +482,7 @@ async function testPartialStopOutcomeBuilderConsistency(): Promise<void> {
     assert.equal(normal[0].successful, true);
     assert.equal(normal[0].partialStopReason, 'aborted');
     assert.equal(
-      (normal[0].payload as { stopReason?: unknown }).stopReason,
+      normal[0].payload.stopReason,
       'aborted',
     );
     assert.equal(
@@ -524,7 +524,7 @@ async function testPartialStopOutcomeBuilderConsistency(): Promise<void> {
     assert.equal(aborted[0].successful, true);
     assert.equal(aborted[0].partialStopReason, 'aborted');
     assert.equal(
-      (aborted[0].payload as { stopReason?: unknown }).stopReason,
+      aborted[0].payload.stopReason,
       'aborted',
     );
     assert.equal(

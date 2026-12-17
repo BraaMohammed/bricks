@@ -433,7 +433,8 @@ Invariant:
   outer aborts never become retryable provider failures or streak-cap errors.
   Fatal errors and three consecutive retryable provider failures fail
   explicitly (classification only from structured kind/status, never provider
-  error text words) after persisting and emitting final authoritative snapshots;
+  error text words) after persisting and emitting final authoritative snapshots
+  without a success-path `coverage_review_completed` summary;
   three consecutive local refusal turns (including invalid enrichment
   rowIndexes) stop promptly without paid calls. Outer client/wall-clock reasons
   take precedence over partial provider stop reasons, and target-met early exits
@@ -444,7 +445,8 @@ Invariant:
   pre-aborted, first-turn-aborted,
   orchestrator-failure-before-completed-turn, target-met-at-start and
   fatal/streak-cap exits) likewise finalize authoritative snapshots before
-  failing explicitly; every intermediate provider progress snapshot also obeys
+  failing explicitly without a success-path coverage summary; every intermediate
+  provider progress snapshot also obeys
   the shared record limit. Bricks continuations emit authoritative snapshots on
   early exits and report wall-clock `capReached: true` through
   `deep_research_completed`.
@@ -461,6 +463,7 @@ Invariant:
   temporary `PGLITE_DATA_DIR` directories and unique `PGLITE_SOCKET_PORT`s and
   remove them on cleanup.
 - **Coverage:** PR #14 backend suites `deep-research-continuation.test.ts`,
+  `deep-research-continuation-wall-clock.test.ts`,
   `deep-research-new-run-handoff.test.ts`, `deep-research-output-schema.test.ts`,
   `deep-research-signals.test.ts`, `deep-research-provider-http.test.ts`,
   `deep-research-routes.test.ts`, `deep-research-run-routes.test.ts`,
