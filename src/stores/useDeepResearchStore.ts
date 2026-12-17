@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { useDataStore, type DataRow } from '@/stores/useDataStore';
 import { deepResearchUrl } from '@/lib/deepResearch/backendUrl';
 import { consumeSseStream } from '@/lib/deepResearch/sse';
+import { snapshotRecordsForEvent } from '@/lib/deepResearch/recordSnapshots';
 import type {
   ChatMessage,
   DeepResearchChatReply,
@@ -129,6 +130,7 @@ export interface DeepResearchState {
   records: DataRow[];
   totalRecords: number | null;
   orchestratorFailed: boolean;
+  capReached: boolean;
   coverageReview: CoverageReviewState | null;
   error: string | null;
   isSendingChat: boolean;
@@ -182,6 +184,7 @@ const initialState: DeepResearchState = {
   records: [],
   totalRecords: null,
   orchestratorFailed: false,
+  capReached: false,
   coverageReview: null,
   error: null,
   isSendingChat: false,
@@ -198,16 +201,27 @@ const normalizeOutputSchema = (schema: OutputSchema | null | undefined): OutputS
       name: field.name.trim(),
       description: typeof field.description === 'string' ? field.description : '',
     }));
-  const fieldNames = new Set(fields.map((field) => field.name));
-  const identityColumns = (schema?.identityColumns ?? []).filter((name) =>
-    fieldNames.has(name)
+  const fieldByTrimmedLowerName = new Map(
+    fields.map((field) => [field.name.toLowerCase(), field.name])
   );
+  const identityColumns: string[] = [];
+  const seenIdentity = new Set<string>();
+  for (const raw of schema?.identityColumns ?? []) {
+    if (raw === null || raw === undefined) continue;
+    const match = fieldByTrimmedLowerName.get(String(raw).trim().toLowerCase());
+    if (!match || seenIdentity.has(match)) continue;
+    seenIdentity.add(match);
+    identityColumns.push(match);
+  }
   const sampleRows = (schema?.sampleRows ?? [])
     .filter((row) => row && typeof row === 'object')
     .map((row) => {
       const normalized: Record<string, string> = {};
       for (const [key, value] of Object.entries(row)) {
-        normalized[key] = value === null || value === undefined ? '' : String(value);
+        const normalizedKey =
+          fieldByTrimmedLowerName.get(key.trim().toLowerCase()) ?? key;
+        normalized[normalizedKey] =
+          value === null || value === undefined ? '' : String(value);
       }
       return normalized;
     });
@@ -250,66 +264,6 @@ const appendStatusItem = (
   agentId: string,
   text: string
 ): TranscriptItem[] => [...transcript, { type: 'status', agentId, text }];
-
-const normalizeRecords = (
-  incoming: DataRow[] | undefined,
-  schema: OutputSchema | null
-): DataRow[] => {
-  if (!Array.isArray(incoming)) return [];
-  const fieldNames = schema?.fields.map((field) => field.name.trim()) ?? [];
-  const records: DataRow[] = [];
-
-  for (const record of incoming) {
-    if (!record || typeof record !== 'object') continue;
-    const keys = fieldNames.length > 0 ? fieldNames : Object.keys(record);
-    const normalized: DataRow = {};
-    for (const key of keys) {
-      const value = record[key];
-      normalized[key] = value === null || value === undefined ? '' : String(value);
-    }
-    records.push(normalized);
-  }
-  return records;
-};
-
-const mergeRecords = (
-  existing: DataRow[],
-  incoming: DataRow[],
-  schema: OutputSchema | null
-): DataRow[] => {
-  if (incoming.length === 0) return existing;
-  const fieldNames = schema?.fields.map((field) => field.name) ?? [];
-  const identityKeys = (schema?.identityColumns ?? []).filter(
-    (name) => fieldNames.length === 0 || fieldNames.includes(name)
-  );
-
-  const recordKey = (record: DataRow): string => {
-    if (identityKeys.length > 0) {
-      const values = identityKeys.map((key) => (record[key] ?? '').trim().toLowerCase());
-      if (values.every((value) => value.length > 0)) {
-        return `identity:${values.join('\u0000')}`;
-      }
-    }
-    const keys = fieldNames.length > 0 ? fieldNames : Object.keys(record);
-    return `row:${JSON.stringify(keys.map((key) => record[key] ?? ''))}`;
-  };
-
-  const merged = [...existing];
-  const keyToIndex = new Map<string, number>();
-  merged.forEach((record, index) => keyToIndex.set(recordKey(record), index));
-
-  for (const record of incoming) {
-    const key = recordKey(record);
-    const existingIndex = keyToIndex.get(key);
-    if (existingIndex === undefined) {
-      keyToIndex.set(key, merged.length);
-      merged.push(record);
-    } else {
-      merged[existingIndex] = { ...merged[existingIndex], ...record };
-    }
-  }
-  return merged;
-};
 
 export const useDeepResearchStore = create<DeepResearchState & DeepResearchActions>()(
   (set, get) => ({
@@ -448,6 +402,9 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
           nextState.phase = get().outputSchema ? 'schema_review' : 'clarifying';
         }
         set(nextState);
+        if (chatAbortController === chatController) {
+          chatAbortController = null;
+        }
       } catch (err) {
         if (chatAbortController === chatController) {
           chatAbortController = null;
@@ -466,6 +423,7 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
         }
         set({
           isSendingChat: false,
+          messages: nextMessages,
           error:
             err instanceof Error
               ? err.message
@@ -582,6 +540,7 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
         records: [],
         totalRecords: null,
         orchestratorFailed: false,
+        capReached: false,
         coverageReview: null,
         error: null,
       });
@@ -591,18 +550,20 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
     stopRun: () => {
       const controller = activeAbortController;
       activeAbortController = null;
-      if (controller) controller.abort();
+      if (controller) controller.abort(new Error('Deep Research Run stopped by the user'));
 
-      const { phase, records, outputSchema, transcript } = get();
+      const { phase, records, transcript } = get();
       if (phase !== 'researching') return;
+      deepResearchRunTerminated = true;
+      const kept =
+        records.length > 0
+          ? ` ${records.length} record${records.length === 1 ? '' : 's'} collected before stopping were kept.`
+          : '';
+      const message = `Deep Research Run stopped by the user.${kept}`;
       set({
-        phase:
-          records.length > 0 ? 'results_review' : outputSchema ? 'schema_review' : 'clarifying',
-        transcript: appendStatusItem(
-          transcript,
-          ORCHESTRATOR_AGENT_ID,
-          'Deep Research Run stopped by the user.'
-        ),
+        phase: 'failed',
+        error: message,
+        transcript: appendStatusItem(transcript, ORCHESTRATOR_AGENT_ID, message),
       });
     },
 
@@ -812,20 +773,20 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
         }
 
         case 'table_records_ready': {
-          const { records, outputSchema } = get();
-          const normalized = normalizeRecords(event.records, outputSchema);
-          set({ records: mergeRecords(records, normalized, outputSchema) });
+          const replacement = snapshotRecordsForEvent(event, get().outputSchema);
+          if (replacement) set({ records: replacement });
           break;
         }
 
         case 'table_records_progress': {
-          const { outputSchema } = get();
-          const normalized = normalizeRecords(event.records, outputSchema);
-          set({
-            records: normalized,
-            totalRecords:
-              typeof event.count === 'number' ? event.count : normalized.length,
-          });
+          const replacement = snapshotRecordsForEvent(event, get().outputSchema);
+          if (replacement) {
+            set({
+              records: replacement,
+              totalRecords:
+                typeof event.count === 'number' ? event.count : replacement.length,
+            });
+          }
           break;
         }
 
@@ -839,6 +800,7 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
             phase: 'results_review',
             totalRecords,
             orchestratorFailed: event.orchestratorFailed === true,
+            capReached: event.capReached === true,
             transcript: appendStatusItem(
               get().transcript,
               ORCHESTRATOR_AGENT_ID,

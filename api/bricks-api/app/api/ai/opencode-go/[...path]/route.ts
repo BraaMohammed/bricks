@@ -17,6 +17,12 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
+import {
+  fetchUpstream,
+  MAX_UPSTREAM_ERROR_SNIPPET_CHARS,
+  readBoundedResponseSnippet,
+  redactSecrets,
+} from '../../../../../lib/ai/opencode-go-upstream';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -112,23 +118,9 @@ function withAuthHint(payload: unknown, status: number): unknown {
   return { error: { message: hint, type: 'authentication_error' } };
 }
 
-function upstreamTimeoutMs(): number {
-  const raw = process.env.OPENCODE_GO_UPSTREAM_TIMEOUT_MS;
-  const parsed = raw !== undefined && raw.trim() !== '' ? Number(raw) : NaN;
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 300_000;
-}
-
-export async function fetchUpstream(
-  url: string,
-  init: RequestInit,
-  timeoutMs: number = upstreamTimeoutMs(),
-): Promise<Response> {
-  return fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-}
-
 // ── GET /api/ai/opencode-go/models | status ──────────────────────────────────
 
-export async function GET(_request: NextRequest, context: RouteContext): Promise<Response> {
+export async function GET(request: NextRequest, context: RouteContext): Promise<Response> {
   const { path } = await context.params;
   const route = (path ?? []).join('/').replace(/^v1\//, '');
 
@@ -144,7 +136,8 @@ export async function GET(_request: NextRequest, context: RouteContext): Promise
   }
 
   if (route === 'models') {
-    const key = process.env.OPENCODE_GO_API_KEY?.trim();
+    const key = process.env.OPENCODE_GO_API_KEY?.trim() ?? '';
+    const secrets = key ? [key] : [];
     const headers: Record<string, string> = {
       'x-opencode-session': randomUUID(),
       'User-Agent': USER_AGENT,
@@ -156,7 +149,37 @@ export async function GET(_request: NextRequest, context: RouteContext): Promise
         method: 'GET',
         headers,
         cache: 'no-store',
+        signal: request.signal,
       });
+
+      if (!upstream.ok) {
+        const raw = redactSecrets(
+          await readBoundedResponseSnippet(
+            upstream,
+            MAX_UPSTREAM_ERROR_SNIPPET_CHARS,
+            request.signal,
+          ),
+          secrets,
+        );
+        let payload: unknown;
+        try {
+          payload = JSON.parse(raw);
+        } catch {
+          payload = {
+            error: {
+              message: raw || `OpenCode Go returned ${upstream.status}`,
+              type: 'upstream_error',
+            },
+          };
+        }
+        if (upstream.status === 401 || upstream.status === 403) {
+          payload = withAuthHint(payload, upstream.status);
+        }
+        return new Response(redactSecrets(JSON.stringify(payload) ?? '', secrets), {
+          status: upstream.status,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
 
       const text = await upstream.text();
       let payload: unknown;
@@ -165,7 +188,9 @@ export async function GET(_request: NextRequest, context: RouteContext): Promise
       } catch {
         payload = {
           error: {
-            message: text || `OpenCode Go returned ${upstream.status}`,
+            message:
+              redactSecrets(text.slice(0, MAX_UPSTREAM_ERROR_SNIPPET_CHARS), secrets) ||
+              `OpenCode Go returned ${upstream.status}`,
             type: 'upstream_error',
           },
         };
@@ -173,9 +198,13 @@ export async function GET(_request: NextRequest, context: RouteContext): Promise
 
       return NextResponse.json(payload, { status: upstream.status, headers: corsHeaders });
     } catch (error) {
+      const message = redactSecrets(
+        error instanceof Error ? error.message : String(error),
+        secrets,
+      );
       return jsonError(
         502,
-        `Failed to reach OpenCode Go: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to reach OpenCode Go: ${message}`,
         'upstream_error',
       );
     }
@@ -209,6 +238,7 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
       'configuration_error',
     );
   }
+  const secrets = [apiKey];
 
   const payload =
     body && typeof body === 'object' && !Array.isArray(body)
@@ -228,17 +258,22 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
       headers: sessionHeaders(request),
       body: JSON.stringify(body),
       cache: 'no-store',
+      signal: request.signal,
     });
   } catch (error) {
+    const message = redactSecrets(
+      error instanceof Error ? error.message : String(error),
+      secrets,
+    );
     return jsonError(
       502,
-      `Failed to reach OpenCode Go: ${error instanceof Error ? error.message : String(error)}`,
+      `Failed to reach OpenCode Go: ${message}`,
       'upstream_error',
     );
   }
 
   // Stream only successful responses — errors are buffered so they can be
-  // preserved and annotated (401/403 hint).
+  // preserved and annotated (401/403 hint), within a bounded snippet.
   if (isStream && upstream.ok) {
     return new Response(upstream.body, {
       status: upstream.status,
@@ -251,13 +286,22 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
     });
   }
 
-  const text = await upstream.text();
+  const text = upstream.ok
+    ? await upstream.text()
+    : redactSecrets(
+        await readBoundedResponseSnippet(
+          upstream,
+          MAX_UPSTREAM_ERROR_SNIPPET_CHARS,
+          request.signal,
+        ),
+        secrets,
+      );
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    parsed = text;
+    parsed = upstream.ok ? text : text.slice(0, MAX_UPSTREAM_ERROR_SNIPPET_CHARS);
   }
 
   if (upstream.status === 401 || upstream.status === 403) {
@@ -268,10 +312,10 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
   let contentType: string;
 
   if (typeof parsed === 'string') {
-    responseBody = parsed;
+    responseBody = redactSecrets(parsed, secrets);
     contentType = upstream.headers.get('content-type') ?? 'text/plain; charset=utf-8';
   } else {
-    responseBody = JSON.stringify(parsed) ?? '';
+    responseBody = redactSecrets(JSON.stringify(parsed) ?? '', secrets);
     contentType = 'application/json';
   }
 

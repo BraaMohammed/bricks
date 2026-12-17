@@ -1,54 +1,8 @@
 import assert from 'node:assert/strict';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import * as schema from '../../lib/db/schema';
-
-const MIGRATIONS_DIR = path.join(__dirname, '..', '..', 'drizzle');
-const MIGRATIONS_TABLE = '_bricks_migrations';
-
-async function applyMigrations(
-  pglite: PGlite,
-  throughFilename: string,
-): Promise<void> {
-  await pglite.exec(
-    `CREATE TABLE IF NOT EXISTS ${MIGRATIONS_TABLE} (
-       name text PRIMARY KEY,
-       applied_at timestamptz NOT NULL DEFAULT now()
-     );`,
-  );
-
-  const files = fs
-    .readdirSync(MIGRATIONS_DIR)
-    .filter((f) => f.endsWith('.sql'))
-    .sort()
-    .filter((f) => f <= throughFilename);
-
-  const applied = await pglite.query<{ name: string }>(
-    `SELECT name FROM ${MIGRATIONS_TABLE}`,
-  );
-  const appliedSet = new Set(applied.rows.map((r) => r.name));
-
-  for (const file of files) {
-    if (appliedSet.has(file)) continue;
-
-    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf-8');
-    const statements = sql
-      .split('--> statement-breakpoint')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    await pglite.transaction(async (tx) => {
-      for (const statement of statements) {
-        await tx.exec(statement);
-      }
-      await tx.query(`INSERT INTO ${MIGRATIONS_TABLE} (name) VALUES ($1)`, [
-        file,
-      ]);
-    });
-  }
-}
+import { applyMigrations } from './helpers/apply-migrations';
 
 function injectMock(
   specifier: string,
@@ -67,7 +21,7 @@ function injectMock(
 
 async function assertBackfill(): Promise<void> {
   const pglite = new PGlite();
-  await applyMigrations(pglite, '0003_run_id_indexes.sql');
+  await applyMigrations(pglite, { throughFilename: '0003_run_id_indexes.sql' });
 
   await pglite.query(`INSERT INTO deep_research_runs (goal) VALUES ($1)`, [
     'backfill run',
@@ -82,7 +36,7 @@ async function assertBackfill(): Promise<void> {
     );
   }
 
-  await applyMigrations(pglite, '0004_message_order.sql');
+  await applyMigrations(pglite, { throughFilename: '0004_message_order.sql' });
 
   const rows = await pglite.query<{ content: string; message_order: string }>(
     `SELECT content, message_order FROM deep_research_run_messages
@@ -117,7 +71,7 @@ async function assertRepositoryOrdering(): Promise<void> {
     replaceRunMessages,
   } = await import('../../lib/deep-research/repository');
 
-  await applyMigrations(pglite, '0004_message_order.sql');
+  await applyMigrations(pglite, { throughFilename: '0004_message_order.sql' });
 
   const run = await createRun('order run');
 

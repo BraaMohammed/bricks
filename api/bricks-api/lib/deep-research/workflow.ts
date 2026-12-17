@@ -9,16 +9,21 @@
  *     → Table Builder (assemble, dedupe, persist)
  *
  * Caps yield partial results plus a completed run, never a failed one.
+ * Client aborts throw/fail explicitly. The client abort signal is carried via
+ * AsyncLocalStorage (getDeepResearchSignal), never in persisted workflow
+ * schemas/snapshots (AbortSignal is not serializable).
  * See docs/adr/0001-agent-orchestration-server-side-mastra.md and
  * docs/adr/0005-llm-first-coverage-review.md.
  */
 
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
-import { getDeepResearchCaps } from './env';
+import { getDeepResearchCaps, getDeepResearchSignal } from './env';
+import { resolveRecordLimit } from './limits';
 import { emitRunEvent } from './event-bus';
 import { createRecordCheckpointer } from './record-checkpoint';
 import { streamOpeningBrief, planResearchSources } from './orchestrator';
+import { resolveSourceAssignments, type ResearchSourceAssignment } from './sources';
 import {
   reviewCoverage,
   type CoverageReviewResult,
@@ -26,6 +31,11 @@ import {
 } from './coverage-reviewer';
 import { runSearchSubAgent } from './search-sub-agent';
 import { buildTable } from './table-builder';
+import {
+  abortReason,
+  combinedSignal,
+  isWallClockCapAbort,
+} from './signals';
 import type { OutputSchema, ResearchRecord } from './types';
 
 // ── Schemas ───────────────────────────────────────────────────────────────────
@@ -44,7 +54,6 @@ const runInputSchema = z.object({
   outputSchema: outputSchemaZ,
   targetCount: z.number().int().positive(),
   model: z.string().min(1).max(200).optional(),
-  abortSignal: z.instanceof(AbortSignal).optional(),
 });
 
 const sourceAssignmentZ = z.object({
@@ -66,7 +75,7 @@ const planOutputSchema = z.object({
   startedAt: z.number(),
   deadline: z.number(),
   model: z.string().optional(),
-  abortSignal: z.instanceof(AbortSignal).optional(),
+  capReached: z.boolean().optional(),
 });
 
 const sourceDigestZ = z.object({
@@ -94,11 +103,13 @@ const researchOutputSchema = z.object({
   sourceDigests: z.array(sourceDigestZ),
   coverage: coverageSchema,
   model: z.string().optional(),
+  capReached: z.boolean().optional(),
 });
 
 const tableOutputSchema = z.object({
   records: z.array(z.record(z.string(), z.string())),
   totalRecords: z.number().int().nonnegative(),
+  capReached: z.boolean().optional(),
 });
 
 // ── Step: Orchestrator plans Research Sources ────────────────────────────────
@@ -109,37 +120,90 @@ const planSourcesStep = createStep({
   outputSchema: planOutputSchema,
   execute: async ({ inputData }) => {
     const caps = getDeepResearchCaps();
+    const clientSignal = getDeepResearchSignal();
     const startedAt = Date.now();
     const deadline = startedAt + caps.maxWallClockMs;
-
     const outputSchema = inputData.outputSchema as OutputSchema;
+    const capReachedNow = (signal: AbortSignal) =>
+      isWallClockCapAbort(signal) || Date.now() >= deadline;
+    let capReached = false;
 
-    const sources = await planResearchSources({
-      goal: inputData.goal,
-      outputSchema,
-      model: inputData.model,
-    });
+    const { signal, cleanup } = combinedSignal(deadline, clientSignal);
+    let sources: ResearchSourceAssignment[] = [];
+    try {
+      try {
+        sources = await planResearchSources({
+          goal: inputData.goal,
+          outputSchema,
+          model: inputData.model,
+          abortSignal: signal,
+        });
+      } catch (err) {
+        if (clientSignal?.aborted) {
+          sources = [];
+        } else if (capReachedNow(signal)) {
+          capReached = true;
+          console.warn(
+            '[deep-research] wall-clock cap reached while planning sources; continuing with default sources and partial completion',
+          );
+          sources = resolveSourceAssignments(
+            [],
+            caps.maxSources,
+            inputData.goal,
+            outputSchema,
+          );
+        } else {
+          throw err;
+        }
+      }
 
-    emitRunEvent(inputData.runId, {
-      event: 'deep_research_started',
-      runId: inputData.runId,
-      sources: sources.map((source) => ({
-        agentId: source.agentId,
-        sourceName: source.sourceName,
-      })),
-    });
-
-    await streamOpeningBrief({
-      goal: inputData.goal,
-      outputSchema,
-      sources,
-      model: inputData.model,
-      onTextDelta: (text) =>
+      if (clientSignal?.aborted) {
+        // Stop further LLM work; the partial plan still flows to the final
+        // authoritative table snapshot before the pipeline fails explicitly.
+      } else {
         emitRunEvent(inputData.runId, {
-          event: 'orchestrator_token_delta',
-          text,
-        }),
-    });
+          event: 'deep_research_started',
+          runId: inputData.runId,
+          sources: sources.map((source) => ({
+            agentId: source.agentId,
+            sourceName: source.sourceName,
+          })),
+        });
+
+        try {
+          await streamOpeningBrief({
+            goal: inputData.goal,
+            outputSchema,
+            sources,
+            model: inputData.model,
+            abortSignal: signal,
+            onTextDelta: (text) =>
+              emitRunEvent(inputData.runId, {
+                event: 'orchestrator_token_delta',
+                text,
+              }),
+          });
+        } catch (err) {
+          if (clientSignal?.aborted) {
+            // Abort during the opening brief: stop further LLM work and let
+            // the partial plan continue to final snapshot emission.
+          } else if (capReachedNow(signal)) {
+            capReached = true;
+            console.warn(
+              '[deep-research] wall-clock cap reached during opening brief; continuing with partial completion',
+            );
+          } else {
+            console.warn(
+              `[deep-research] opening brief failed: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          }
+        }
+      }
+    } finally {
+      cleanup();
+    }
 
     return {
       runId: inputData.runId,
@@ -150,7 +214,7 @@ const planSourcesStep = createStep({
       startedAt,
       deadline,
       model: inputData.model,
-      abortSignal: inputData.abortSignal,
+      ...(capReached ? { capReached: true } : {}),
     };
   },
 });
@@ -163,17 +227,23 @@ const researchRoundsStep = createStep({
   outputSchema: researchOutputSchema,
   execute: async ({ inputData }) => {
     const caps = getDeepResearchCaps();
+    const clientSignal = getDeepResearchSignal();
     const outputSchema = inputData.outputSchema as OutputSchema;
     const maxRounds = caps.maxRespins + 1;
+    const capReachedNow = (signal: AbortSignal) =>
+      isWallClockCapAbort(signal) || Date.now() >= inputData.deadline;
 
     const collected: unknown[] = [];
+    const recordLimit = resolveRecordLimit(caps.maxRecords, inputData.targetCount);
     const checkpointer = createRecordCheckpointer(
       inputData.runId,
       outputSchema,
-      caps.maxRecords,
+      recordLimit,
     );
     const digestsBySource = new Map<string, SourceDigest>();
 
+    let capReached = Boolean(inputData.capReached);
+    let clientAborted = false;
     let coverage: CoverageReviewResult = {
       decision: 'sufficient',
       reason: 'The wall-clock cap was reached before a coverage review.',
@@ -182,11 +252,15 @@ const researchRoundsStep = createStep({
     let reviewCompleted = false;
 
     for (let round = 0; round < maxRounds; round++) {
-      if (inputData.abortSignal?.aborted) {
-        throw new Error('Deep Research Run aborted by the client');
+      if (clientSignal?.aborted) {
+        clientAborted = true;
+        break;
       }
       const remaining = inputData.deadline - Date.now();
-      if (remaining < 2_000) break;
+      if (remaining < 2_000) {
+        capReached = true;
+        break;
+      }
 
       const agentCount = Math.max(1, inputData.sources.length);
       const perAgentTarget = Math.max(
@@ -208,17 +282,16 @@ const researchRoundsStep = createStep({
             coverageFeedback:
               round === 0 ? undefined : coverage.reason,
             deadline: inputData.deadline,
-            abortSignal: inputData.abortSignal,
+            abortSignal: clientSignal,
             model: inputData.model,
-          }).then((result) =>
-            result.records.length > 0
-              ? checkpointer.checkpoint(result.records).then(() => result)
-              : result,
-          ),
+          }),
         ),
       );
 
       for (const result of results) {
+        if (result.records.length > 0) {
+          await checkpointer.checkpoint(result.records);
+        }
         collected.push(...result.records);
 
         const digest = digestsBySource.get(result.sourceName);
@@ -236,20 +309,61 @@ const researchRoundsStep = createStep({
         }
       }
 
-      if (inputData.abortSignal?.aborted) {
-        throw new Error('Deep Research Run aborted by the client');
+      if (clientSignal?.aborted) {
+        clientAborted = true;
+        break;
+      }
+      if (Date.now() >= inputData.deadline) {
+        capReached = true;
+        break;
       }
 
-      coverage = await reviewCoverage({
-        goal: inputData.goal,
-        outputSchema,
-        targetCount: inputData.targetCount,
-        records: collected as ResearchRecord[],
-        sourceDigests: [...digestsBySource.values()],
-        reSpinNumber: round,
-        maxRespins: caps.maxRespins,
-        model: inputData.model,
-      });
+      const { signal: reviewSignal, cleanup: cleanupReview } = combinedSignal(
+        inputData.deadline,
+        clientSignal,
+      );
+      try {
+        coverage = await reviewCoverage({
+          goal: inputData.goal,
+          outputSchema,
+          targetCount: inputData.targetCount,
+          records: collected as ResearchRecord[],
+          sourceDigests: [...digestsBySource.values()],
+          reSpinNumber: round,
+          maxRespins: caps.maxRespins,
+          model: inputData.model,
+          abortSignal: reviewSignal,
+        });
+        if (capReachedNow(reviewSignal)) {
+          capReached = true;
+        }
+      } catch (err) {
+        if (clientSignal?.aborted) {
+          clientAborted = true;
+          coverage = {
+            decision: 'sufficient',
+            reason: 'The run was stopped by the client before the Coverage Review completed.',
+            reSpinNumber: round,
+          };
+          break;
+        }
+        if (capReachedNow(reviewSignal)) {
+          capReached = true;
+          coverage = {
+            decision: 'sufficient',
+            reason: 'The wall-clock cap was reached before the Coverage Review completed.',
+            reSpinNumber: round,
+          };
+        } else {
+          throw err;
+        }
+      } finally {
+        cleanupReview();
+      }
+      if (clientSignal?.aborted) {
+        clientAborted = true;
+        break;
+      }
       reviewCompleted = true;
 
       emitRunEvent(inputData.runId, {
@@ -261,10 +375,13 @@ const researchRoundsStep = createStep({
 
       if (coverage.decision === 'sufficient') break;
       if (round >= maxRounds - 1) break;
-      if (inputData.deadline - Date.now() < 5_000) break;
+      if (inputData.deadline - Date.now() < 5_000) {
+        capReached = true;
+        break;
+      }
     }
 
-    if (!reviewCompleted) {
+    if (!reviewCompleted && !clientAborted) {
       emitRunEvent(inputData.runId, {
         event: 'coverage_review_completed',
         decision: coverage.decision,
@@ -285,6 +402,7 @@ const researchRoundsStep = createStep({
       sourceDigests: [...digestsBySource.values()],
       coverage,
       model: inputData.model,
+      ...(capReached ? { capReached: true } : {}),
     };
   },
 });
@@ -296,6 +414,8 @@ const tableBuilderStep = createStep({
   inputSchema: researchOutputSchema,
   outputSchema: tableOutputSchema,
   execute: async ({ inputData }) => {
+    const clientSignal = getDeepResearchSignal();
+
     const result = await buildTable({
       runId: inputData.runId,
       outputSchema: inputData.outputSchema as OutputSchema,
@@ -303,9 +423,12 @@ const tableBuilderStep = createStep({
       records: inputData.records,
     });
 
+    if (clientSignal?.aborted) throw abortReason(clientSignal);
+
     return {
       records: result.records,
       totalRecords: result.totalRecords,
+      ...(inputData.capReached ? { capReached: true } : {}),
     };
   },
 });

@@ -80,7 +80,7 @@ export async function POST(request: NextRequest): Promise<Response> {
 
   console.log(`🌊 [waterfall-stream] chat/completions/stream — model: ${body.model}`);
 
-  const outcome = await runWaterfallStream(body);
+  const outcome = await runWaterfallStream(body, { signal: request.signal });
 
   if (isStreamWaterfallError(outcome)) {
     const httpStatus =

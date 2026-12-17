@@ -12,8 +12,20 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { AIProvider, GEMINI_MODELS, GEMINI_MODEL_INFO, groqModels, CustomProvider, ModelDefinition } from '@/lib/constants/aiModels';
+import {
+  AIProvider,
+  DEFAULT_OPENAI_MODEL,
+  DEFAULT_OPENCODE_GO_MODEL,
+  GEMINI_MODELS,
+  GEMINI_MODEL_INFO,
+  groqModels,
+  CustomProvider,
+  ModelDefinition,
+} from '@/lib/constants/aiModels';
 import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
+import { useStaleModelFallback } from '@/hooks/useStaleModelFallback';
+import { RetryNotice } from '@/components/deepResearch/RetryNotice';
+import { isModelListLoading } from '@/lib/providers/modelFallback';
 import { toast } from '@/hooks/use-toast';
 
 const MODEL_LABEL_STYLES: Record<string, { label: string; className: string }> = {
@@ -62,7 +74,7 @@ export interface ModelSelectorProps {
   customProvider?: CustomProvider;
   model: string;
   setModel: (model: string) => void;
-  availableModels: ModelDefinition[] | string[] | any[];
+  availableModels: ModelDefinition[];
   ollamaStatus?: {
     connected: boolean;
     checking: boolean;
@@ -81,6 +93,27 @@ export const ModelSelector = ({
   const [customModels, setCustomModels] = useState<string[]>([]);
   const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
   const isCustomProvider = provider.startsWith('custom:') && !!customProvider;
+  const providerModels =
+    provider === 'opencode-go' ? openCodeGo.models : availableModels;
+  const modelsLoading = isModelListLoading(provider, {
+    backendChecking: provider === 'waterfall' ? ollamaStatus?.checking : undefined,
+    ollamaChecking: provider === 'ollama' ? ollamaStatus?.checking : undefined,
+    goLoading: openCodeGo.loading,
+    goError: Boolean(openCodeGo.error),
+  });
+  useStaleModelFallback({
+    provider,
+    selectedModel: model,
+    models: providerModels,
+    loading: modelsLoading,
+    preferredDefault:
+      provider === 'opencode-go'
+        ? DEFAULT_OPENCODE_GO_MODEL
+        : provider === 'openai'
+          ? DEFAULT_OPENAI_MODEL
+          : undefined,
+    onModelChange: setModel,
+  });
 
   // Get description text based on provider and state
   const getDescriptionText = () => {
@@ -171,7 +204,9 @@ export const ModelSelector = ({
       
       const data = await response.json();
       if (data && Array.isArray(data.data)) {
-        const models = data.data.map((m: any) => m.id).filter(Boolean);
+        const models = (data.data as Array<{ id?: unknown }>)
+          .map((m) => m.id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0);
         setCustomModels(models);
         toast({
           title: "Models Fetched",
@@ -274,34 +309,25 @@ export const ModelSelector = ({
               </SelectTrigger>
               <SelectContent>
                 {provider === 'waterfall' ? (
-                  availableModels.map((modelDef: any) => {
-                    const id = typeof modelDef === 'string' ? modelDef : modelDef.id;
-                    const name = typeof modelDef === 'string' ? modelDef : modelDef.name;
-                    const cost = typeof modelDef === 'object' ? modelDef.cost : 'Free';
-                    return (
-                      <SelectItem key={id} value={id}>
-                        <div className="flex items-center justify-between w-full gap-3">
-                          <div className="flex items-center gap-1.5 truncate">
-                            <Flash className="h-3.5 w-3.5 text-primary shrink-0" />
-                            <span className="truncate">{name}</span>
-                          </div>
-                          <span className="text-[10px] font-mono text-muted-foreground shrink-0">
-                            {cost}
-                          </span>
+                  availableModels.map((modelDef) => (
+                    <SelectItem key={modelDef.id} value={modelDef.id}>
+                      <div className="flex items-center justify-between w-full gap-3">
+                        <div className="flex items-center gap-1.5 truncate">
+                          <Flash className="h-3.5 w-3.5 text-primary shrink-0" />
+                          <span className="truncate">{modelDef.name}</span>
                         </div>
-                      </SelectItem>
-                    );
-                  })
+                        <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                          {modelDef.cost}
+                        </span>
+                      </div>
+                    </SelectItem>
+                  ))
                 ) : provider === 'openai' ? (
-                  availableModels.map((modelOption: any) => {
-                    const id = typeof modelOption === 'string' ? modelOption : modelOption.id;
-                    const name = typeof modelOption === 'string' ? modelOption : modelOption.name;
-                    return (
-                      <SelectItem key={id} value={id}>
-                        {name}
-                      </SelectItem>
-                    );
-                  })
+                  availableModels.map((modelOption) => (
+                    <SelectItem key={modelOption.id} value={modelOption.id}>
+                      {modelOption.name}
+                    </SelectItem>
+                  ))
                 ) : provider === 'gemini' ? (
                   GEMINI_MODELS.map((modelOption) => {
                     const modelInfo = GEMINI_MODEL_INFO[modelOption];
@@ -349,14 +375,11 @@ export const ModelSelector = ({
                   ))
                 ) : (
                   availableModels && availableModels.length > 0 ? (
-                    availableModels.map((modelOption: any) => {
-                      const id = typeof modelOption === 'string' ? modelOption : modelOption.id;
-                      return (
-                        <SelectItem key={id} value={id}>
-                          {id}
-                        </SelectItem>
-                      );
-                    })
+                    availableModels.map((modelOption) => (
+                      <SelectItem key={modelOption.id} value={modelOption.id}>
+                        {modelOption.id}
+                      </SelectItem>
+                    ))
                   ) : (
                     <SelectItem value="__placeholder__" disabled>
                       {getPlaceholderText()}
@@ -367,6 +390,17 @@ export const ModelSelector = ({
             </Select>
           )}
           
+          {provider === 'opencode-go' && openCodeGo.error && !openCodeGo.loading && (
+            <p className="text-xs text-destructive">
+              {openCodeGo.error}{' '}
+              <RetryNotice
+                onClick={() => void openCodeGo.refresh()}
+                className="underline hover:text-destructive/80"
+              >
+                Retry
+              </RetryNotice>
+            </p>
+          )}
           <p className="text-sm text-muted-foreground">
             {getDescriptionText()}
           </p>

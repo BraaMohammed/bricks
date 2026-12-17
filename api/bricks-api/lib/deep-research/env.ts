@@ -11,6 +11,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 const runModelStorage = new AsyncLocalStorage<string>();
+const runSignalStorage = new AsyncLocalStorage<AbortSignal | undefined>();
 
 function positiveInt(name: string, fallback: number): number {
   const raw = process.env[name]?.trim();
@@ -84,6 +85,22 @@ export function runWithDeepResearchModel<T>(
   const trimmed = model?.trim();
   if (!trimmed) return fn();
   return runModelStorage.run(trimmed, fn);
+}
+
+/**
+ * Carries the client abort signal through async workflow steps without putting
+ * a non-serializable AbortSignal in Mastra workflow input/snapshot schemas.
+ */
+export function runWithDeepResearchSignal<T>(
+  signal: AbortSignal | undefined,
+  fn: () => T,
+): T {
+  if (!signal) return fn();
+  return runSignalStorage.run(signal, fn);
+}
+
+export function getDeepResearchSignal(): AbortSignal | undefined {
+  return runSignalStorage.getStore();
 }
 
 /**

@@ -12,7 +12,8 @@ export function readOpenCodeGoRateLimit(
   env: Record<string, string | boolean | undefined> = import.meta.env
 ): { maxConcurrent: number; delayMs: number } {
   const parse = (value: string | boolean | undefined, fallback: number): number => {
-    const parsed = typeof value === 'string' ? Number.parseInt(value, 10) : Number.NaN;
+    if (typeof value !== 'string' || !/^\d+$/.test(value.trim())) return fallback;
+    const parsed = Number(value.trim());
     return Number.isInteger(parsed) && parsed >= 1 ? parsed : fallback;
   };
   return {

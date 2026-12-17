@@ -11,9 +11,16 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useBackendStatus } from '@/hooks/useBackendStatus';
+import { RetryNotice } from '@/components/deepResearch/RetryNotice';
 import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
+import { useStaleModelFallback } from '@/hooks/useStaleModelFallback';
+import { isModelListLoading } from '@/lib/providers/modelFallback';
 import { useDeepResearchStore } from '@/stores/useDeepResearchStore';
-import { waterfallModels, type ModelDefinition } from '@/lib/constants/aiModels';
+import {
+  DEFAULT_OPENCODE_GO_MODEL,
+  waterfallModels,
+  type ModelDefinition,
+} from '@/lib/constants/aiModels';
 import { isOpenCodeGoModel, stripOpenCodeGoPrefix } from '@/lib/providers/opencodeGo';
 
 const GO_LABELS: Record<string, string> = {
@@ -54,8 +61,14 @@ interface ResearchModelSelectorProps {
 export const ResearchModelSelector = ({ variant = 'card' }: ResearchModelSelectorProps) => {
   const model = useDeepResearchStore((s) => s.model);
   const setModel = useDeepResearchStore((s) => s.setModel);
-  const { models: backendModels } = useBackendStatus();
-  const { models: goModels, configured, loading: goLoading } = useOpenCodeGoModels();
+  const { models: backendModels, checking: backendChecking } = useBackendStatus();
+  const {
+    models: goModels,
+    configured,
+    loading: goLoading,
+    error: goError,
+    refresh: refreshGoModels,
+  } = useOpenCodeGoModels();
 
   const freeModels = useMemo<ModelDefinition[]>(() => {
     const source = backendModels.length > 0 ? backendModels : waterfallModels;
@@ -67,6 +80,20 @@ export const ResearchModelSelector = ({ variant = 'card' }: ResearchModelSelecto
         return known ? { ...entry, name: known.name } : entry;
       });
   }, [backendModels]);
+
+  const selectedInGoList = isOpenCodeGoModel(model);
+  useStaleModelFallback({
+    provider: selectedInGoList ? 'opencode-go' : 'waterfall',
+    selectedModel: model,
+    models: selectedInGoList ? goModels : freeModels,
+    loading: isModelListLoading(selectedInGoList ? 'opencode-go' : 'waterfall', {
+      backendChecking,
+      goLoading,
+      goError: Boolean(goError),
+    }),
+    preferredDefault: selectedInGoList ? DEFAULT_OPENCODE_GO_MODEL : undefined,
+    onModelChange: setModel,
+  });
 
   const selectedInFree = freeModels.some((entry) => entry.id === model);
   const selectedInGo = goModels.some((entry) => entry.id === model);
@@ -88,6 +115,19 @@ export const ResearchModelSelector = ({ variant = 'card' }: ResearchModelSelecto
     missingSelected?.name ??
     model;
 
+  const retryNoticeClassName =
+    variant === 'composer'
+      ? 'w-56 text-left font-mono text-[9px] leading-snug text-destructive/90 hover:text-destructive'
+      : 'mt-2 text-left font-mono text-[9px] text-destructive/90 hover:text-destructive';
+  const retryNotice = goError && !goLoading ? (
+    <RetryNotice
+      onClick={() => void refreshGoModels()}
+      className={retryNoticeClassName}
+    >
+      Could not refresh OpenCode Go models — retry
+    </RetryNotice>
+  ) : null;
+
   const selectContent = (
     <SelectContent>
       <SelectGroup>
@@ -100,7 +140,12 @@ export const ResearchModelSelector = ({ variant = 'card' }: ResearchModelSelecto
           </SelectItem>
         )}
         {freeModels.map((entry) => (
-          <SelectItem key={entry.id} value={entry.id}>
+          <SelectItem
+            key={entry.id}
+            value={entry.id}
+            data-model-id={entry.id}
+            data-model-state="available"
+          >
             <span className="flex items-center gap-1.5">{entry.name}</span>
           </SelectItem>
         ))}
@@ -116,7 +161,13 @@ export const ResearchModelSelector = ({ variant = 'card' }: ResearchModelSelecto
           </SelectItem>
         )}
         {goModels.map((entry) => (
-          <SelectItem key={entry.id} value={entry.id} disabled={configured === false}>
+          <SelectItem
+            key={entry.id}
+            value={entry.id}
+            disabled={configured === false}
+            data-model-id={entry.id}
+            data-model-state={configured === false ? 'disabled-no-key' : 'available'}
+          >
             <div className="flex flex-wrap items-center gap-1.5">
               <span>{entry.name}</span>
               <GoLabels labels={entry.labels} />
@@ -148,6 +199,7 @@ export const ResearchModelSelector = ({ variant = 'card' }: ResearchModelSelecto
             paid models
           </p>
         )}
+        {retryNotice}
       </div>
     );
   }
@@ -189,6 +241,7 @@ export const ResearchModelSelector = ({ variant = 'card' }: ResearchModelSelecto
           enable paid models.
         </p>
       )}
+      {retryNotice}
     </div>
   );
 };

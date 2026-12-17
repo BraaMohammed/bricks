@@ -1,4 +1,5 @@
 import { getBackendUrl } from '@/lib/deepResearch/backendUrl';
+import { fetchWithTimeout } from '@/lib/deepResearch/fetchWithTimeout';
 import { ModelDefinition, openCodeGoModels } from '@/lib/constants/aiModels';
 
 export const OPENCODE_GO_PROVIDER_ID = 'opencode-go';
@@ -65,21 +66,6 @@ export function getOpenCodeGoHeaders(): Record<string, string> {
   };
 }
 
-async function fetchWithTimeout(
-  url: string,
-  init: RequestInit,
-  timeoutMs: number
-): Promise<Response> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
 function extractModelIds(payload: unknown): string[] {
   if (Array.isArray(payload)) {
     return payload
@@ -112,7 +98,9 @@ function toDisplayName(id: string): string {
     .join(' ');
 }
 
-export async function fetchOpenCodeGoModels(): Promise<ModelDefinition[]> {
+export async function fetchOpenCodeGoModels(
+  options: { throwOnError?: boolean } = {}
+): Promise<ModelDefinition[]> {
   try {
     const response = await fetchWithTimeout(
       `${getOpenCodeGoBaseUrl()}/models`,
@@ -120,7 +108,12 @@ export async function fetchOpenCodeGoModels(): Promise<ModelDefinition[]> {
       MODELS_TIMEOUT_MS
     );
 
-    if (!response.ok) return openCodeGoModels;
+    if (!response.ok) {
+      if (options.throwOnError) {
+        throw new Error(`The OpenCode Go models request failed (${response.status}).`);
+      }
+      return openCodeGoModels;
+    }
 
     const payload = await response.json();
     const staticByUpstreamId = new Map(
@@ -146,12 +139,15 @@ export async function fetchOpenCodeGoModels(): Promise<ModelDefinition[]> {
     }
 
     return models.length > 0 ? models : openCodeGoModels;
-  } catch {
+  } catch (error) {
+    if (options.throwOnError) throw error;
     return openCodeGoModels;
   }
 }
 
-export async function getOpenCodeGoStatus(): Promise<{ configured: boolean }> {
+export async function getOpenCodeGoStatus(
+  options: { throwOnError?: boolean } = {}
+): Promise<{ configured: boolean }> {
   try {
     const response = await fetchWithTimeout(
       `${getOpenCodeGoBaseUrl()}/status`,
@@ -159,11 +155,17 @@ export async function getOpenCodeGoStatus(): Promise<{ configured: boolean }> {
       STATUS_TIMEOUT_MS
     );
 
-    if (!response.ok) return { configured: false };
+    if (!response.ok) {
+      if (options.throwOnError) {
+        throw new Error(`The OpenCode Go status request failed (${response.status}).`);
+      }
+      return { configured: false };
+    }
 
     const payload = await response.json();
     return { configured: Boolean(payload?.configured) };
-  } catch {
+  } catch (error) {
+    if (options.throwOnError) throw error;
     return { configured: false };
   }
 }

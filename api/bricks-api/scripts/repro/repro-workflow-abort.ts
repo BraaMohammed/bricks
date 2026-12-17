@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+const signalStorage = new AsyncLocalStorage<AbortSignal | undefined>();
 
 function injectMock(
   specifier: string,
@@ -105,6 +108,9 @@ injectMock('../../lib/deep-research/env.ts', {
     hostedMaxCallMs: 300_000,
   }),
   getSelfBaseUrl: () => 'http://127.0.0.1:3000',
+  runWithDeepResearchSignal: <T>(signal: AbortSignal | undefined, fn: () => T): T =>
+    signal ? signalStorage.run(signal, fn) : fn(),
+  getDeepResearchSignal: () => signalStorage.getStore(),
 });
 
 injectMock('../../lib/deep-research/orchestrator.ts', {
@@ -134,6 +140,9 @@ async function main() {
   const { deepResearchWorkflow } = await import(
     '../../lib/deep-research/workflow'
   );
+  const { runWithDeepResearchSignal } = await import(
+    '../../lib/deep-research/env'
+  );
 
   const abortController = new AbortController();
   const startedAt = Date.now();
@@ -141,22 +150,26 @@ async function main() {
   const started = deepResearchWorkflow
     .createRun()
     .then((run) =>
-      run.start({
-        inputData: {
-          runId: 'repro-abort-run',
-          goal: 'stub goal',
-          outputSchema: {
-            fields: [{ name: 'name', description: 'Company name' }],
-            identityColumns: ['name'],
-            sampleRows: [{ name: 'Example name 1' }],
+      runWithDeepResearchSignal(abortController.signal, () =>
+        run.start({
+          inputData: {
+            runId: 'repro-abort-run',
+            goal: 'stub goal',
+            outputSchema: {
+              fields: [{ name: 'name', description: 'Company name' }],
+              identityColumns: ['name'],
+              sampleRows: [{ name: 'Example name 1' }],
+            },
+            targetCount: 50,
           },
-          targetCount: 50,
-          abortSignal: abortController.signal,
-        },
-      }),
+        }),
+      ),
     );
 
-  setTimeout(() => abortController.abort(), 200);
+  setTimeout(
+    () => abortController.abort(new Error('Deep Research Run stopped by the client')),
+    200,
+  );
 
   const result = await started;
   const elapsed = Date.now() - startedAt;
@@ -184,8 +197,67 @@ async function main() {
     `checkpointed records must remain in the DB after the abort; got ${JSON.stringify(savedBatches)}`,
   );
 
+  const readyEvents = emitted.filter(
+    (event) =>
+      (event as { event?: string }).event === 'table_records_ready',
+  ) as { records?: unknown }[];
+  const progressEvents = emitted.filter(
+    (event) =>
+      (event as { event?: string }).event === 'table_records_progress',
+  ) as { count?: number; records?: unknown }[];
+  assert.equal(readyEvents.length, 1, 'aborted bricks run must emit one table_records_ready');
+  assert.deepEqual(
+    readyEvents[0].records,
+    [{ name: 'Alpha' }, { name: 'Beta' }],
+    'aborted bricks run ready snapshot must carry the authoritative persisted table',
+  );
+  const finalProgress = progressEvents[progressEvents.length - 1];
+  assert.ok(finalProgress, 'aborted bricks run must emit final table_records_progress');
+  assert.deepEqual(finalProgress.records, [{ name: 'Alpha' }, { name: 'Beta' }]);
+  assert.equal(finalProgress.count, 2);
+  assert.ok(
+    emitted.indexOf(readyEvents[0]) < emitted.indexOf(finalProgress),
+    'ready snapshot must precede final progress snapshot on abort',
+  );
+
+  // Abort before any records still emits authoritative empty snapshots.
+  emitted.length = 0;
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('Deep Research Run stopped by the client'));
+  const emptyResult = await deepResearchWorkflow
+    .createRun()
+    .then((run) =>
+      runWithDeepResearchSignal(preAborted.signal, () =>
+        run.start({
+          inputData: {
+            runId: 'repro-preabort-run',
+            goal: 'stub goal',
+            outputSchema: {
+              fields: [{ name: 'name', description: 'Company name' }],
+              identityColumns: ['name'],
+              sampleRows: [{ name: 'Example name 1' }],
+            },
+            targetCount: 50,
+          },
+        }),
+      ),
+    );
+  assert.notEqual(emptyResult.status, 'success', 'pre-aborted run must fail');
+  const emptyReady = emitted.find(
+    (event) => (event as { event?: string }).event === 'table_records_ready',
+  ) as { records?: unknown } | undefined;
+  const emptyProgress = [...emitted]
+    .reverse()
+    .find(
+      (event) =>
+        (event as { event?: string }).event === 'table_records_progress',
+    ) as { count?: number; records?: unknown } | undefined;
+  assert.deepEqual(emptyReady?.records, [], 'pre-aborted run must emit empty ready snapshot');
+  assert.equal(emptyProgress?.count, 0);
+  assert.deepEqual(emptyProgress?.records, []);
+
   console.log(
-    `PASS: client abort settles the bricks workflow in ${elapsed}ms as failed while keeping checkpointed records`,
+    `PASS: client abort settles the bricks workflow in ${elapsed}ms as failed while emitting authoritative final table snapshots`,
   );
 }
 

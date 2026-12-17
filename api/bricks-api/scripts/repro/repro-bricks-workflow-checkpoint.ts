@@ -39,6 +39,7 @@ injectMock('../../lib/deep-research/env.ts', {
     hostedMaxCallMs: 300_000,
   }),
   getSelfBaseUrl: () => 'http://127.0.0.1:3000',
+  getDeepResearchSignal: () => undefined,
 });
 
 injectMock('../../lib/deep-research/orchestrator.ts', {

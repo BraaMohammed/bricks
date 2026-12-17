@@ -55,16 +55,18 @@ export const AIConfiguration = () => {
     }
   }, [settings.aiProvider, open]);
 
-  // Auto-select first Waterfall model when models are loaded
+  // Auto-select first Waterfall model only when no model is set; stale models
+  // are handled provider-wide (with toast) by the mounted ModelSelector.
   useEffect(() => {
     if (
       settings.aiProvider === 'waterfall' &&
+      !backend.checking &&
       backend.models.length > 0 &&
-      (!settings.model || !backend.models.some((m) => m.id === settings.model))
+      !settings.model
     ) {
       settings.setModel(backend.models[0].id);
     }
-  }, [settings.aiProvider, backend.models, settings.model]);
+  }, [settings.aiProvider, backend.checking, backend.models, settings.model]);
 
   // Auto-select first Ollama model when models are loaded
   useEffect(() => {

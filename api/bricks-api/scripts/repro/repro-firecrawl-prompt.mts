@@ -37,8 +37,9 @@ assert.ok(
   body.prompt.length <= 10_000,
   `prompt should be truncated to 10000 chars, got ${body.prompt.length}`,
 );
-assert.ok(
-  (captured!.length === undefined ? true : true) && body.prompt === 'x'.repeat(10_000),
-  'prompt should be truncated (not altered)',
+assert.equal(
+  body.prompt,
+  'x'.repeat(10_000),
+  'prompt should be truncated to exactly 10,000 chars',
 );
 console.log('PASS: prompt truncated to 10,000 chars before sending');

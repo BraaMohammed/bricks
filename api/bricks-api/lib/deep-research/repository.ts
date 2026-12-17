@@ -6,8 +6,9 @@
  * Supabase in production (docs/adr/0002-local-postgres-pglite-drizzle.md).
  */
 
-import { asc, eq, sql } from 'drizzle-orm';
-import { getDbClient } from '../db/client';
+import { and, asc, eq, ne, sql } from 'drizzle-orm';
+import { getDbClient, type DbClient } from '../db/client';
+import { failStaleRunsWithClient } from './stale-runs';
 import {
   deepResearchRecords,
   deepResearchRuns,
@@ -69,6 +70,59 @@ export async function getRun(id: string): Promise<StoredRun | null> {
   return rows[0] ? toStoredRun(rows[0]) : null;
 }
 
+export type ClaimRunResult =
+  | { status: 'claimed'; run: StoredRun }
+  | { status: 'in_progress' }
+  | { status: 'not_found' };
+
+/**
+ * Atomically transitions a run from any non-researching status to researching
+ * and stores the approved Output Schema. The conditional UPDATE is the lock:
+ * concurrent POST /run calls race on the row update, and only the winner gets
+ * a claimed result.
+ */
+export async function claimRunForResearch(
+  runId: string,
+  outputSchema: OutputSchema,
+): Promise<ClaimRunResult> {
+  const { db } = await getDbClient();
+  return db.transaction(async (tx) => {
+    const updated = await tx
+      .update(deepResearchRuns)
+      .set({ outputSchema, status: 'researching', updatedAt: new Date() })
+      .where(
+        and(
+          eq(deepResearchRuns.id, runId),
+          ne(deepResearchRuns.status, 'researching'),
+        ),
+      )
+      .returning();
+    if (updated[0]) {
+      // A rerun replaces the previous run's output: clear stale messages and
+      // Records in the same transaction as the status claim.
+      await tx
+        .delete(deepResearchRunMessages)
+        .where(eq(deepResearchRunMessages.runId, runId));
+      await tx
+        .delete(deepResearchRecords)
+        .where(eq(deepResearchRecords.runId, runId));
+      console.info(`[deep-research] run ${runId} claimed for research (200)`);
+      return { status: 'claimed', run: toStoredRun(updated[0]) };
+    }
+    const existing = await tx
+      .select()
+      .from(deepResearchRuns)
+      .where(eq(deepResearchRuns.id, runId))
+      .limit(1);
+    if (existing[0]) {
+      console.info(`[deep-research] run ${runId} is already in progress (409)`);
+      return { status: 'in_progress' };
+    }
+    console.warn(`[deep-research] run ${runId} not found for research run request (404)`);
+    return { status: 'not_found' };
+  });
+}
+
 export async function updateRun(
   id: string,
   patch: {
@@ -96,16 +150,9 @@ export async function updateRun(
  * flip the status) as 'failed', so the 409 conflict guard does not block
  * re-running them. Skipped when the table does not exist yet (pre-migration).
  */
-export async function failStaleRuns(): Promise<void> {
-  const { pglite, db } = await getDbClient();
-  const exists = await pglite.query<{ present: boolean }>(
-    `SELECT to_regclass('public.deep_research_runs') IS NOT NULL AS present`,
-  );
-  if (!exists.rows[0]?.present) return;
-  await db
-    .update(deepResearchRuns)
-    .set({ status: 'failed' })
-    .where(eq(deepResearchRuns.status, 'researching'));
+export async function failStaleRuns(client?: DbClient): Promise<void> {
+  const resolved = client ?? (await getDbClient());
+  await failStaleRunsWithClient(resolved);
 }
 
 /**
@@ -140,6 +187,13 @@ export async function appendRunMessage(
 ): Promise<void> {
   const { db } = await getDbClient();
   await db.transaction(async (tx) => {
+    // Serialize concurrent appends for the same run on the parent run row;
+    // without this lock two transactions can read the same MAX(message_order).
+    await tx
+      .select({ id: deepResearchRuns.id })
+      .from(deepResearchRuns)
+      .where(eq(deepResearchRuns.id, runId))
+      .for('update');
     const [row] = await tx
       .select({
         maxOrder:
@@ -185,9 +239,13 @@ export async function replaceRunRecords(
       start += RECORD_INSERT_CHUNK_SIZE
     ) {
       const chunk = records.slice(start, start + RECORD_INSERT_CHUNK_SIZE);
-      await tx
-        .insert(deepResearchRecords)
-        .values(chunk.map((data) => ({ runId, data })));
+      await tx.insert(deepResearchRecords).values(
+        chunk.map((data, offset) => ({
+          runId,
+          data,
+          recordOrder: start + offset + 1,
+        })),
+      );
     }
   });
 }
@@ -198,6 +256,10 @@ export async function getRunRecords(runId: string): Promise<ResearchRecord[]> {
     .select({ data: deepResearchRecords.data })
     .from(deepResearchRecords)
     .where(eq(deepResearchRecords.runId, runId))
-    .orderBy(asc(deepResearchRecords.createdAt), asc(deepResearchRecords.id));
+    .orderBy(
+      asc(deepResearchRecords.recordOrder),
+      asc(deepResearchRecords.createdAt),
+      asc(deepResearchRecords.id),
+    );
   return rows.map((row) => row.data as ResearchRecord);
 }

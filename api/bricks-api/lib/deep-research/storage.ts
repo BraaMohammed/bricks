@@ -27,10 +27,15 @@ const LOCAL_SOCKET_DATABASE = process.env.PGLITE_SOCKET_DATABASE ?? 'postgres';
 export function parsePgliteSocketPort(raw: string | undefined): number {
   const trimmed = raw?.trim();
   if (trimmed === undefined || trimmed === '') return 5432;
-  const parsed = Number(trimmed);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  if (!/^\d+$/.test(trimmed)) {
     throw new Error(
-      `Invalid PGLITE_SOCKET_PORT: expected a positive integer, got "${raw}"`,
+      `Invalid PGLITE_SOCKET_PORT: expected a decimal integer from 1 to 65535, got "${raw}"`,
+    );
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error(
+      `Invalid PGLITE_SOCKET_PORT: expected a decimal integer from 1 to 65535, got "${raw}"`,
     );
   }
   return parsed;
@@ -122,7 +127,9 @@ export async function createDeepResearchStorage(): Promise<MastraStorage> {
 
 /** Stops the local TCP bridge, if running. Used by scripts to exit cleanly. */
 export async function stopLocalPgliteSocket(): Promise<void> {
-  if (!localSocket) return;
-  await localSocket.stop();
-  localSocket = undefined;
+  const socket = localSocket ?? globalForSocket.__bricksPgliteSocket;
+  if (!socket) return;
+  await socket.stop();
+  if (localSocket === socket) localSocket = undefined;
+  delete globalForSocket.__bricksPgliteSocket;
 }

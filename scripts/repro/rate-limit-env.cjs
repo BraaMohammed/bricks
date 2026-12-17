@@ -40,6 +40,18 @@ async function main() {
         .delayMs === 500,
       "valid '500' delayMs is used"
     );
+    assert(
+      read({ VITE_OPENCODE_GO_MAX_CONCURRENT: '3abc', VITE_OPENCODE_GO_DELAY_MS: '3.5' })
+        .maxConcurrent === 10 &&
+        read({ VITE_OPENCODE_GO_MAX_CONCURRENT: '3abc', VITE_OPENCODE_GO_DELAY_MS: '3.5' })
+          .delayMs === 200,
+      "strict integer parsing rejects '3abc' and '3.5'"
+    );
+    assert(
+      read({ VITE_OPENCODE_GO_MAX_CONCURRENT: '123abc' }).maxConcurrent === 10 &&
+        read({ VITE_OPENCODE_GO_DELAY_MS: '200ms' }).delayMs === 200,
+      'trailing junk falls back to defaults'
+    );
 
     const config = mod.getRateLimitConfig('opencode-go');
     assert(

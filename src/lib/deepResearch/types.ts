@@ -47,7 +47,12 @@ export type DeepResearchEvent =
   | { event: 'coverage_review_completed'; decision: string; reason: string; reSpinNumber: number }
   | { event: 'table_records_ready'; records: DataRow[] }
   | { event: 'table_records_progress'; count: number; records: DataRow[] }
-  | { event: 'deep_research_completed'; totalRecords: number; orchestratorFailed?: true }
+  | {
+      event: 'deep_research_completed';
+      totalRecords: number;
+      orchestratorFailed?: true;
+      capReached?: true;
+    }
   | { event: 'deep_research_failed'; error: string }
   | { event: 'clarifier_token_delta'; text: string }
   | { event: 'chat_done'; runId: string; reply: DeepResearchChatReply }

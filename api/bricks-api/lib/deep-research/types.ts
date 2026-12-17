@@ -95,7 +95,6 @@ export interface RunDetailResponse {
   };
 }
 
-/** Every event streamed by POST /api/deep-research/run. */
 export type DeepResearchEvent =
   | {
       event: 'deep_research_started';
@@ -134,5 +133,6 @@ export type DeepResearchEvent =
       event: 'deep_research_completed';
       totalRecords: number;
       orchestratorFailed?: true;
+      capReached?: true;
     }
   | { event: 'deep_research_failed'; error: string };

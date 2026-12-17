@@ -10,10 +10,17 @@
  * max-searches budget is exhausted or the Orchestrator decides the goal is met.
  *
  * Every step is surfaced on the EXISTING transcript events
- * (lib/deep-research/types.ts): no new event kinds.
+ * (lib/deep-research/types.ts): no new event kinds. Records are checkpointed
+ * as authoritative cumulative `table_records_progress` snapshots after each
+ * provider call; after persistence the final table is emitted once as
+ * `table_records_ready` followed by the final `table_records_progress` snapshot.
+ * Retry policy is provider-loop-only: a failed non-abort/non-cap Orchestrator
+ * turn is retried once; Bricks has no retry-once policy.
  */
 
 import { getDeepResearchCaps } from './env';
+import { errorMessageOf } from './error-message';
+import { resolveRecordLimit } from './limits';
 import { emitRunEvent } from './event-bus';
 import { createRecordCheckpointer } from './record-checkpoint';
 import {
@@ -22,8 +29,14 @@ import {
   type OpenAiToolCall,
 } from './llm';
 import { dedupeRecords, coerceRecord } from './output-schema';
-import { replaceRunRecords } from './repository';
+import { emitFinalTableSnapshots, persistFinalTable } from './table-builder';
 import { getSearchProvider } from './search-providers/registry';
+import { UNTRUSTED_DATA_RULES } from './prompt-defense';
+import {
+  abortReason,
+  combinedSignal,
+  isWallClockCapAbort,
+} from './signals';
 import type { SearchProviderId } from './search-providers/contract';
 import type { OutputSchema, ResearchRecord } from './types';
 
@@ -53,39 +66,8 @@ const AGENTIC_SEARCH_TOOL = {
 };
 
 const MAX_RESULT_ROWS_FOR_PROMPT = 10;
-const MIN_TURN_REMAINING_MS = 2_000;
 
-function remainingMs(deadline: number): number {
-  return Math.max(0, deadline - Date.now());
-}
-
-function combinedSignal(
-  deadline: number,
-  parent?: AbortSignal,
-): { signal: AbortSignal; cleanup: () => void } {
-  const controller = new AbortController();
-  const timeout = setTimeout(
-    () =>
-      controller.abort(new Error('Deep Research Run wall-clock cap reached')),
-    remainingMs(deadline),
-  );
-
-  const onAbort = () => controller.abort(parent?.reason);
-  if (parent) {
-    if (parent.aborted) controller.abort(parent.reason);
-    else parent.addEventListener('abort', onAbort, { once: true });
-  }
-
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      clearTimeout(timeout);
-      parent?.removeEventListener('abort', onAbort);
-    },
-  };
-}
-
-function providerLoopSystemPrompt(
+export function providerLoopSystemPrompt(
   providerLabel: string,
   goal: string,
   outputSchema: OutputSchema,
@@ -121,7 +103,9 @@ Rules:
 - Judge each result against the goal before your next step.
 - When the goal is satisfied, or you judge the quality sufficient, write a
   short plain-text wrap-up and stop calling the tool.
-- No markdown headings.`;
+- No markdown headings.
+
+${UNTRUSTED_DATA_RULES}`;
 }
 
 interface ToolResultPayload {
@@ -199,16 +183,228 @@ export interface ProviderLoopResult {
   totalRecords: number;
   searchCalls: number;
   orchestratorFailed?: true;
+  abortedByClient?: true;
+  capReached?: true;
+}
+
+interface OrchestratorTurnOutcome<T> {
+  value: T | null;
+  abortedByClient: boolean;
+  hitDeadline: boolean;
+}
+
+async function runOrchestratorTurnWithRetry<T>(
+  start: (signal: AbortSignal) => Promise<T>,
+  parentSignal: AbortSignal | undefined,
+  deadline: number,
+): Promise<OrchestratorTurnOutcome<T>> {
+  if (parentSignal?.aborted) {
+    return { value: null, abortedByClient: true, hitDeadline: false };
+  }
+  const { signal, cleanup } = combinedSignal(deadline, parentSignal);
+  const stopped = () =>
+    Boolean(parentSignal?.aborted) ||
+    isWallClockCapAbort(signal) ||
+    Date.now() >= deadline;
+  const warnStopped = (error: unknown) => {
+    if (parentSignal?.aborted) {
+      console.warn(
+        `[deep-research] provider loop stopped by client abort: ${errorMessageOf(
+          parentSignal.reason ?? abortReason(parentSignal),
+        )}`,
+      );
+    } else if (isWallClockCapAbort(signal) || Date.now() >= deadline) {
+      console.warn(
+        `[deep-research] provider loop wall-clock cap reached during Orchestrator turn: ${errorMessageOf(error)}`,
+      );
+    }
+  };
+
+  let value: T | null = null;
+  let abortedByClient = false;
+  let hitDeadline = false;
+  try {
+    try {
+      value = await start(signal);
+    } catch (firstError) {
+      if (stopped()) {
+        warnStopped(firstError);
+      } else {
+        console.warn(
+          `[deep-research] provider Orchestrator turn failed (attempt 1), retrying once: ${errorMessageOf(firstError)}`,
+        );
+        try {
+          value = await start(signal);
+        } catch (retryError) {
+          if (stopped()) warnStopped(retryError);
+          else {
+            console.warn(
+              `[deep-research] provider Orchestrator turn failed after retry: ${errorMessageOf(retryError)}`,
+            );
+          }
+        }
+      }
+    }
+  } finally {
+    abortedByClient = Boolean(parentSignal?.aborted);
+    hitDeadline =
+      !abortedByClient &&
+      (isWallClockCapAbort(signal) || Date.now() >= deadline);
+    cleanup();
+  }
+  return { value, abortedByClient, hitDeadline };
 }
 
 /**
  * Runs the agentic loop to completion. Does not throw: Search Provider call
- * errors are fed back as tool results so the Orchestrator may retry within
- * the budget, and a failed Orchestrator turn is retried once before the loop
- * stops and the run completes on what was collected (result carries
- * `orchestratorFailed`). Persists the deduplicated table and returns its
- * size; the caller emits `deep_research_completed` / `deep_research_failed`.
+ * errors are fed back as tool results so the Orchestrator may retry within the
+ * budget, and a failed Orchestrator turn is retried once (unless the turn was
+ * aborted by a client or the wall-clock cap) before the loop stops and the run
+ * completes on what was collected. Client aborts return `abortedByClient` so
+ * the caller fails/stops explicitly; wall-clock caps return `capReached` so
+ * the caller completes with partial results plus an honest notice.
  */
+interface ProviderLoopState {
+  searchCalls: number;
+  abortedByClient: boolean;
+  capReached: boolean;
+}
+
+interface ProviderToolCallState extends ProviderLoopState {
+  messages: OpenAiMessage[];
+  adapter: ReturnType<typeof getSearchProvider>;
+  input: ProviderLoopInput;
+  deadline: number;
+  caps: ReturnType<typeof getDeepResearchCaps>;
+  levelLabel: string;
+  checkpointer: ReturnType<typeof createRecordCheckpointer>;
+  collected: unknown[];
+}
+
+async function runProviderToolCalls(
+  calls: OpenAiToolCall[],
+  state: ProviderToolCallState,
+): Promise<void> {
+  const { input, adapter, deadline, caps } = state;
+  for (const call of calls) {
+    if (input.signal?.aborted) {
+      state.abortedByClient = true;
+      break;
+    }
+    if (state.searchCalls >= input.maxSearches || Date.now() >= deadline) {
+      if (Date.now() >= deadline) state.capReached = true;
+      state.messages.push({
+        role: 'tool',
+        content: JSON.stringify({
+          recordsFound: 0,
+          records: [],
+          note: 'The search budget for this run is exhausted. Wrap up.',
+        }),
+        tool_call_id: call.id,
+      });
+      continue;
+    }
+
+    const parsedCall = parseToolCall(call);
+    if (!parsedCall) {
+      state.messages.push({
+        role: 'tool',
+        content: JSON.stringify({
+          recordsFound: 0,
+          records: [],
+          note:
+            'Invalid tool input: prompt must be a non-empty string and schema must be an object. Call agentic_search again with valid inputs.',
+        }),
+        tool_call_id: call.id,
+      });
+      continue;
+    }
+
+    state.searchCalls += 1;
+    const agentId = `${input.providerId}-${state.searchCalls}`;
+    const callRecords: ResearchRecord[] = [];
+    const toolResult = await runOneProviderSearch({
+      runId: input.runId,
+      adapter,
+      agentId,
+      sourceName: `${adapter.label} — ${state.levelLabel}`,
+      prompt: parsedCall.prompt,
+      schema: parsedCall.schema,
+      level: input.providerLevel,
+      deadline,
+      caps,
+      signal: input.signal,
+      outputSchema: input.outputSchema,
+      onRecord: (record) => {
+        state.collected.push(record);
+        callRecords.push(record);
+      },
+    });
+
+    if (callRecords.length > 0) {
+      await state.checkpointer.checkpoint(callRecords);
+    }
+
+    state.messages.push({
+      role: 'tool',
+      content: JSON.stringify(toolResult),
+      tool_call_id: call.id,
+    });
+
+    if (input.signal?.aborted) {
+      state.abortedByClient = true;
+      break;
+    }
+    if (Date.now() >= deadline) {
+      state.capReached = true;
+      break;
+    }
+  }
+}
+
+async function finalizeProviderLoop(
+  input: ProviderLoopInput,
+  state: ProviderLoopState,
+  failedTurn: boolean,
+  collected: unknown[],
+  recordLimit: number,
+): Promise<ProviderLoopResult> {
+  const deduped = dedupeRecords(collected, input.outputSchema);
+  const records = deduped.slice(0, recordLimit);
+
+  await persistFinalTable(input.runId, records, 'provider final table');
+  if (state.abortedByClient) {
+    console.info(
+      `[deep-research] provider run ${input.runId} aborted by client after ${state.searchCalls} search call(s)`,
+    );
+  } else if (failedTurn) {
+    console.warn(
+      `[deep-research] provider run ${input.runId} completed with partial results after Orchestrator failure (${records.length} record(s))`,
+    );
+  } else if (state.capReached) {
+    console.info(
+      `[deep-research] provider run ${input.runId} completed at wall-clock cap with ${records.length} record(s)`,
+    );
+  } else {
+    console.info(
+      `[deep-research] provider run ${input.runId} completed with ${records.length} record(s)`,
+    );
+  }
+  emitFinalTableSnapshots(input.runId, records);
+
+  return {
+    totalRecords: records.length,
+    searchCalls: state.searchCalls,
+    ...(state.abortedByClient
+      ? { abortedByClient: true as const }
+      : failedTurn
+        ? { orchestratorFailed: true as const }
+        : state.capReached
+          ? { capReached: true as const }
+          : {}),
+  };
+}
+
 export async function runProviderLoop(
   input: ProviderLoopInput,
 ): Promise<ProviderLoopResult> {
@@ -235,15 +431,28 @@ export async function runProviderLoop(
   ];
 
   const collected: unknown[] = [];
+  const recordLimit = resolveRecordLimit(caps.maxRecords, input.targetCount);
   const checkpointer = createRecordCheckpointer(
     input.runId,
     input.outputSchema,
-    caps.maxRecords,
+    recordLimit,
   );
-  let searchCalls = 0;
   let invalidCallStreak = 0;
   let budgetExhaustedTurns = 0;
   let failedTurn = false;
+  const state: ProviderToolCallState = {
+    searchCalls: 0,
+    abortedByClient: false,
+    capReached: false,
+    messages,
+    adapter,
+    input,
+    deadline,
+    caps,
+    levelLabel,
+    checkpointer,
+    collected,
+  };
 
   const startTurn = (turnSignal: AbortSignal) =>
     streamChat({
@@ -263,35 +472,27 @@ export async function runProviderLoop(
       model: input.model,
     });
 
-  while (Date.now() < deadline && !failedTurn) {
-    const { signal: turnSignal, cleanup: cleanupTurn } = combinedSignal(
-      deadline,
+  while (!state.abortedByClient && !failedTurn && Date.now() < deadline) {
+    const outcome = await runOrchestratorTurnWithRetry(
+      (turnSignal) => startTurn(turnSignal),
       input.signal,
+      deadline,
     );
-    let turn: Awaited<ReturnType<typeof startTurn>> | null = null;
-    try {
-      try {
-        turn = await startTurn(turnSignal);
-      } catch {
-        turn = await startTurn(turnSignal);
-      }
-    } catch {
-      failedTurn = true;
-    } finally {
-      cleanupTurn();
+    const turn = outcome.value;
+
+    if (!turn) {
+      if (outcome.abortedByClient) state.abortedByClient = true;
+      else if (outcome.hitDeadline) state.capReached = true;
+      else failedTurn = true;
+      break;
     }
-    if (failedTurn || !turn) break;
 
     const calls = turn.toolCalls.filter(
       (call) => call.name === AGENTIC_SEARCH_TOOL.function.name,
     );
+    if (calls.length === 0) break;
 
-    if (calls.length === 0) {
-      // The Orchestrator produced a final message; the run is done.
-      break;
-    }
-
-    const budgetExhaustedTurn = searchCalls >= input.maxSearches;
+    const budgetExhaustedTurn = state.searchCalls >= input.maxSearches;
     if (budgetExhaustedTurn) {
       budgetExhaustedTurns += 1;
       if (budgetExhaustedTurns >= 3) break;
@@ -300,8 +501,7 @@ export async function runProviderLoop(
     }
 
     const allInvalid =
-      calls.every((call) => parseToolCall(call) === null) &&
-      calls.length > 0;
+      calls.every((call) => parseToolCall(call) === null) && calls.length > 0;
     if (allInvalid) {
       invalidCallStreak += 1;
       if (invalidCallStreak >= 3) break;
@@ -319,82 +519,14 @@ export async function runProviderLoop(
       })),
     });
 
-    const turnRecords: ResearchRecord[] = [];
-
-    for (const call of calls) {
-      if (searchCalls >= input.maxSearches || Date.now() >= deadline) {
-        messages.push({
-          role: 'tool',
-          content: JSON.stringify({
-            recordsFound: 0,
-            records: [],
-            note: 'The search budget for this run is exhausted. Wrap up.',
-          }),
-          tool_call_id: call.id,
-        });
-        continue;
-      }
-
-      const parsedCall = parseToolCall(call);
-      if (!parsedCall) {
-        messages.push({
-          role: 'tool',
-          content: JSON.stringify({
-            recordsFound: 0,
-            records: [],
-            note:
-              'Invalid tool input: prompt must be a non-empty string and schema must be an object. Call agentic_search again with valid inputs.',
-          }),
-          tool_call_id: call.id,
-        });
-        continue;
-      }
-
-      searchCalls += 1;
-      const agentId = `${input.providerId}-${searchCalls}`;
-      const toolResult = await runOneProviderSearch({
-        runId: input.runId,
-        adapter,
-        agentId,
-        sourceName: `${adapter.label} · ${levelLabel}`,
-        prompt: parsedCall.prompt,
-        schema: parsedCall.schema,
-        level: input.providerLevel,
-        deadline,
-        caps,
-        signal: input.signal,
-        outputSchema: input.outputSchema,
-        onRecord: (record) => {
-          collected.push(record);
-          turnRecords.push(record);
-        },
-      });
-
-      messages.push({
-        role: 'tool',
-        content: JSON.stringify(toolResult),
-        tool_call_id: call.id,
-      });
-    }
-
-    if (turnRecords.length > 0) {
-      await checkpointer.checkpoint(turnRecords);
-    }
+    await runProviderToolCalls(calls, state);
   }
 
-  const deduped = dedupeRecords(collected, input.outputSchema);
-  const records = deduped.slice(
-    0,
-    Math.min(caps.maxRecords, Math.max(1, Math.floor(input.targetCount))),
-  );
+  if (Date.now() >= deadline && !state.abortedByClient && !failedTurn) {
+    state.capReached = true;
+  }
 
-  await replaceRunRecords(input.runId, records);
-
-  return {
-    totalRecords: records.length,
-    searchCalls,
-    ...(failedTurn ? { orchestratorFailed: true as const } : {}),
-  };
+  return finalizeProviderLoop(input, state, failedTurn, collected, recordLimit);
 }
 
 interface OneProviderSearchInput {
@@ -413,10 +545,11 @@ interface OneProviderSearchInput {
 }
 
 /**
- * Emits one Search Sub-Agent's transcript events, runs the adapter once,
- * emits `search_sub_agent_finished` / `search_sub_agent_failed` and
- * `table_records_ready`, and returns the tool-result payload for the
- * Orchestrator.
+ * Emits one Search Provider Sub-Agent's transcript events, runs the adapter
+ * once under a combined deadline/parent abort signal, emits
+ * `search_sub_agent_finished` / `search_sub_agent_failed`, and returns the
+ * tool-result payload for the Orchestrator. Records are checkpointed by the
+ * loop as `table_records_progress` snapshots.
  */
 async function runOneProviderSearch(
   input: OneProviderSearchInput,
@@ -430,10 +563,11 @@ async function runOneProviderSearch(
   const statusNote: string[] = [];
   const maxWaitMs = Math.max(
     0,
-    Math.min(
-      input.caps.hostedMaxCallMs,
-      input.deadline - Date.now(),
-    ),
+    Math.min(input.caps.hostedMaxCallMs, input.deadline - Date.now()),
+  );
+  const { signal: callSignal, cleanup } = combinedSignal(
+    input.deadline,
+    input.signal,
   );
 
   try {
@@ -442,9 +576,7 @@ async function runOneProviderSearch(
       schema: input.schema,
       level: input.level,
       maxWaitMs,
-      signal:
-        input.signal ??
-        AbortSignal.timeout(Math.max(1_000, maxWaitMs)),
+      signal: callSignal,
       onEvent: (event) => {
         if (event.kind === 'token') {
           emitRunEvent(input.runId, {
@@ -501,15 +633,6 @@ async function runOneProviderSearch(
       summary,
     });
 
-    if (records.length > 0) {
-      emitRunEvent(input.runId, {
-        event: 'table_records_ready',
-        records: records
-          .map((record) => coerceRecord(record, input.outputSchema))
-          .filter((row): row is ResearchRecord => row !== null),
-      });
-    }
-
     const payload: ToolResultPayload = {
       recordsFound: records.length,
       records: rows,
@@ -519,17 +642,7 @@ async function runOneProviderSearch(
     };
     return payload;
   } catch (err) {
-    // undici's fetch throws `TypeError: fetch failed` and hides the real
-    // reason (ENOTFOUND, ECONNREFUSED, TLS…) in `err.cause` — surface it.
-    const base = err instanceof Error ? err.message : String(err);
-    const cause = (err as { cause?: unknown })?.cause;
-    const causeText =
-      cause instanceof Error
-        ? cause.message
-        : typeof cause === 'string'
-          ? cause
-          : '';
-    const error = causeText ? `${base} (${causeText})` : base;
+    const error = errorMessageOf(err);
 
     emitRunEvent(input.runId, {
       event: 'search_sub_agent_failed',
@@ -542,5 +655,7 @@ async function runOneProviderSearch(
       records: [],
       note: `The search failed: ${error}. You may retry with a better-authored prompt within your budget, or wrap up.`,
     };
+  } finally {
+    cleanup();
   }
 }

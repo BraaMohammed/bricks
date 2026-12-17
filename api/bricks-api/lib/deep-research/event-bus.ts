@@ -23,10 +23,6 @@ export function unregisterRunListener(runId: string): void {
   listeners.delete(runId);
 }
 
-export function hasRunListener(runId: string): boolean {
-  return listeners.has(runId);
-}
-
 export function emitRunEvent(
   runId: string,
   event: DeepResearchEvent,

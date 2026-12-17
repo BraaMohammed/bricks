@@ -10,6 +10,7 @@
 
 import {
   bigint,
+  index,
   jsonb,
   pgTable,
   text,
@@ -58,15 +59,23 @@ export const deepResearchRunMessages = pgTable(
       .defaultNow()
       .notNull(),
   },
+  (table) => [
+    index('deep_research_run_messages_run_id_idx').on(table.runId),
+  ],
 );
 
-export const deepResearchRecords = pgTable('deep_research_records', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  runId: uuid('run_id')
-    .notNull()
-    .references(() => deepResearchRuns.id, { onDelete: 'cascade' }),
-  data: jsonb('data').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true })
-    .defaultNow()
-    .notNull(),
-});
+export const deepResearchRecords = pgTable(
+  'deep_research_records',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => deepResearchRuns.id, { onDelete: 'cascade' }),
+    data: jsonb('data').notNull(),
+    recordOrder: bigint('record_order', { mode: 'number' }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [index('deep_research_records_run_id_idx').on(table.runId)],
+);

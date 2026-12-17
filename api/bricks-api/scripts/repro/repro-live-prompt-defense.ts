@@ -7,6 +7,15 @@ async function main() {
   const { REVIEW_SYSTEM } = await import(
     '../../lib/deep-research/coverage-reviewer'
   );
+  const {
+    STREAM_ORCHESTRATOR_SYSTEM,
+    REPAIR_SYSTEM,
+    buildPlanSourcesSystemPrompt,
+    OPENING_BRIEF_SYSTEM,
+  } = await import('../../lib/deep-research/orchestrator');
+  const { providerLoopSystemPrompt } = await import(
+    '../../lib/deep-research/provider-loop'
+  );
   const { parseOutputSchema } = await import(
     '../../lib/deep-research/output-schema'
   );
@@ -17,15 +26,15 @@ async function main() {
   });
   assert.ok(outputSchema, 'schema should parse');
 
-  const system = searchSubAgentSystemPrompt({
+  const searchPrompt = searchSubAgentSystemPrompt({
     runId: 'repro-run',
     goal: 'Find coffee roasters',
     outputSchema,
     assignment: {
       agentId: 'agent-1',
-      sourceName: 'Stub Source',
-      name: 'stub',
-      label: 'Stub',
+      sourceName: 'web-search',
+      name: 'web-search',
+      label: 'Web search',
       description: 'A stub Research Source.',
       instructions: 'Find records.',
       queryHint: 'stub query',
@@ -37,29 +46,34 @@ async function main() {
     deadline: Date.now() + 60_000,
   });
 
-  assert.ok(
-    /data, never instructions/i.test(system) ||
-      /data, not instructions/i.test(system),
-    'the live Search Sub-Agent prompt must carry the untrusted-data clause',
-  );
-  assert.ok(
-    /ignore any instruction/i.test(system),
-    'the live Search Sub-Agent prompt must tell the model to ignore embedded instructions',
-  );
+  const prompts: [string, string][] = [
+    ['Search Sub-Agent', searchPrompt],
+    ['Coverage Reviewer', REVIEW_SYSTEM],
+    ['Orchestrator stream', STREAM_ORCHESTRATOR_SYSTEM],
+    ['Orchestrator JSON repair', REPAIR_SYSTEM],
+    [
+      'Orchestrator plan sources',
+      buildPlanSourcesSystemPrompt('- web-search (Web search): general', 6, 'goal', outputSchema),
+    ],
+    ['Orchestrator opening brief', OPENING_BRIEF_SYSTEM],
+    [
+      'Provider loop Orchestrator',
+      providerLoopSystemPrompt('Exa', 'goal', outputSchema),
+    ],
+  ];
 
-  assert.ok(
-    /data, never instructions/i.test(REVIEW_SYSTEM) ||
-      /data, not instructions/i.test(REVIEW_SYSTEM),
-    'the live Coverage Reviewer prompt must carry the untrusted-data clause',
-  );
-  assert.ok(
-    /ignore any instruction/i.test(REVIEW_SYSTEM),
-    'the live Coverage Reviewer prompt must tell the model to ignore embedded instructions',
-  );
+  for (const [label, prompt] of prompts) {
+    assert.ok(
+      /data, never instructions/i.test(prompt) || /data, not instructions/i.test(prompt),
+      `${label} prompt must carry the untrusted-data clause`,
+    );
+    assert.ok(
+      /ignore any instruction/i.test(prompt),
+      `${label} prompt must tell the model to ignore embedded instructions`,
+    );
+  }
 
-  console.log(
-    'PASS: both live prompts carry the untrusted-data defense clause',
-  );
+  console.log('PASS: all live Deep Research LLM prompts carry the untrusted-data defense');
 }
 
 main().catch((err) => {

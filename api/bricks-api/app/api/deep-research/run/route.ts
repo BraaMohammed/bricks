@@ -20,7 +20,9 @@ import {
 } from '../../../../lib/deep-research/event-bus';
 import { parseOutputSchema } from '../../../../lib/deep-research/output-schema';
 import { executeDeepResearchRun } from '../../../../lib/deep-research/pipeline';
-import { getRun, updateRun } from '../../../../lib/deep-research/repository';
+import { claimRunForResearch } from '../../../../lib/deep-research/repository';
+import { resolveRecordLimit } from '../../../../lib/deep-research/limits';
+import { CLIENT_ABORT_MESSAGE } from '../../../../lib/deep-research/signals';
 
 export const runtime = 'nodejs';
 export const maxDuration = 900;
@@ -72,23 +74,23 @@ export async function POST(request: NextRequest): Promise<Response> {
     );
   }
 
-  const run = await getRun(runId);
-  if (!run) {
+  const claim = await claimRunForResearch(runId, outputSchema);
+  if (claim.status === 'not_found') {
     return NextResponse.json(
       { error: `Deep Research Run not found: ${runId}` },
       { status: 404, headers: corsHeaders },
     );
   }
-
-  if (run.status === 'researching') {
+  if (claim.status === 'in_progress') {
     return NextResponse.json(
       { error: 'Run is already in progress' },
       { status: 409, headers: corsHeaders },
     );
   }
+  const run = claim.run;
 
   const caps = getDeepResearchCaps();
-  const targetCount = Math.min(
+  const targetCount = resolveRecordLimit(
     caps.maxRecords,
     parsed.data.targetCount ?? getDefaultTargetCount(caps.maxRecords),
   );
@@ -98,13 +100,16 @@ export async function POST(request: NextRequest): Promise<Response> {
     ? undefined
     : Math.min(8, Math.max(1, Math.floor(parsed.data.maxSearches ?? 3)));
 
-  await updateRun(runId, {
-    outputSchema,
-    status: 'researching',
-  });
-
   const encoder = new TextEncoder();
   const abortController = new AbortController();
+  const requestSignal: AbortSignal | undefined = request.signal;
+  const onRequestAbort = () => {
+    abortController.abort(
+      requestSignal?.reason ?? new Error(CLIENT_ABORT_MESSAGE),
+    );
+  };
+  if (requestSignal?.aborted) onRequestAbort();
+  else requestSignal?.addEventListener('abort', onRequestAbort, { once: true });
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -128,6 +133,7 @@ export async function POST(request: NextRequest): Promise<Response> {
         signal: abortController.signal,
       }).finally(() => {
         unregisterRunListener(runId);
+        requestSignal?.removeEventListener('abort', onRequestAbort);
         try {
           controller.close();
         } catch {
@@ -138,7 +144,8 @@ export async function POST(request: NextRequest): Promise<Response> {
 
     cancel() {
       unregisterRunListener(runId);
-      abortController.abort();
+      requestSignal?.removeEventListener('abort', onRequestAbort);
+      abortController.abort(new Error(CLIENT_ABORT_MESSAGE));
     },
   });
 
@@ -148,7 +155,6 @@ export async function POST(request: NextRequest): Promise<Response> {
       ...corsHeaders,
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     },
   });

@@ -12,7 +12,9 @@
     "build": "vite build && vite build --ssr src/entry-server.tsx --outDir dist-ssr && node scripts/prerender.mjs",
     "build:dev": "vite build --mode development",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node scripts/run-repros.mjs",
+    "test:repros": "node scripts/run-repros.mjs"
   },
   "dependencies": {
     "@ai-sdk/google": "^3.0.34",

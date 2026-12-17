@@ -15,12 +15,14 @@ function injectMock(
   (require.cache as Record<string, unknown>)[filename] = mockModule;
 }
 
+let streamChatCalls = 0;
 injectMock('../../lib/deep-research/llm.ts', {
   streamChat: (options: {
     abortSignal?: AbortSignal;
     onTextDelta?: (text: string) => void;
-  }) =>
-    new Promise<never>((_resolve, reject) => {
+  }) => {
+    streamChatCalls += 1;
+    return new Promise<never>((_resolve, reject) => {
       const signal = options.abortSignal;
       if (!signal) return;
       if (signal.aborted) {
@@ -32,7 +34,8 @@ injectMock('../../lib/deep-research/llm.ts', {
         () => reject(signal.reason ?? new Error('aborted')),
         { once: true },
       );
-    }),
+    });
+  },
 });
 
 injectMock('../../lib/deep-research/repository.ts', {
@@ -127,10 +130,26 @@ async function main() {
       message.includes('wall-clock cap'),
       `settlement error should name the wall-clock cap; got: ${message}`,
     );
+  } else if (settled.kind === 'resolved') {
+    assert.equal(
+      settled.value.capReached,
+      true,
+      'a wall-clock deadline must resolve with capReached for a partial completion',
+    );
+    assert.equal(
+      settled.value.abortedByClient,
+      undefined,
+      'a wall-clock deadline is a cap completion, not a client abort',
+    );
   }
+  assert.equal(
+    streamChatCalls,
+    1,
+    `a deadline-aborted turn must not be retried; streamChat called ${streamChatCalls} times`,
+  );
 
   console.log(
-    `PASS: runProviderLoop settled ${settled.kind} after ${elapsed}ms (deadline ~${MAX_WALL_CLOCK_MS}ms)`,
+    `PASS: runProviderLoop settled ${settled.kind} with cap handling after ${elapsed}ms (deadline ~${MAX_WALL_CLOCK_MS}ms)`,
   );
   process.exitCode = 0;
 }

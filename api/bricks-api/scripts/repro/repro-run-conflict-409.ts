@@ -25,23 +25,26 @@ type StoredRun = {
 };
 
 let currentStatus = 'researching';
-const updateRunCalls: { id: string; patch: Record<string, unknown> }[] = [];
+let claimCalls = 0;
 let executeCalls = 0;
 
-injectMock('../../lib/deep-research/repository.ts', {
-  getRun: async (id: string): Promise<StoredRun> => ({
+function makeStoredRun(id: string, outputSchema: unknown): StoredRun {
+  return {
     id,
     goal: 'repro goal',
     status: currentStatus,
-    outputSchema: null,
+    outputSchema,
     createdAt: new Date(),
     updatedAt: new Date(),
-  }),
-  updateRun: async (
-    id: string,
-    patch: Record<string, unknown>,
-  ): Promise<void> => {
-    updateRunCalls.push({ id, patch });
+  };
+}
+
+injectMock('../../lib/deep-research/repository.ts', {
+  claimRunForResearch: async (id: string, outputSchema: unknown) => {
+    claimCalls += 1;
+    if (currentStatus === 'researching') return { status: 'in_progress' };
+    currentStatus = 'researching';
+    return { status: 'claimed', run: makeStoredRun(id, outputSchema) };
   },
 });
 
@@ -54,7 +57,6 @@ injectMock('../../lib/deep-research/pipeline.ts', {
 injectMock('../../lib/deep-research/event-bus.ts', {
   registerRunListener: () => {},
   unregisterRunListener: () => {},
-  hasRunListener: () => false,
   emitRunEvent: () => {},
 });
 
@@ -77,79 +79,65 @@ function makeRequest(body: unknown) {
 }
 
 const UUID = '11111111-1111-1111-9111-111111111111';
-
-async function callPost() {
-  const { POST } = await import('../../app/api/deep-research/run/route');
-  return POST(
-    makeRequest({
-      runId: UUID,
-      outputSchema: {
-        fields: [{ name: 'name', description: 'Company name' }],
-        identityColumns: ['name'],
-      },
-    }) as never,
-  );
-}
+const schemaBody = {
+  fields: [{ name: 'name', description: 'Company name' }],
+  identityColumns: ['name'],
+};
 
 async function main() {
   const { POST } = await import('../../app/api/deep-research/run/route');
 
+  currentStatus = 'completed';
+  executeCalls = 0;
+  claimCalls = 0;
+
+  const zeroTarget = await POST(
+    makeRequest({ runId: UUID, outputSchema: schemaBody, targetCount: 0 }) as never,
+  );
+  assert.equal(
+    zeroTarget.status,
+    400,
+    `explicit targetCount: 0 must be rejected with 400, got ${zeroTarget.status}`,
+  );
+  const zeroBody = (await zeroTarget.json()) as { error: string; issues?: unknown[] };
+  assert.match(zeroBody.error, /Invalid body/i);
+  assert.ok(Array.isArray(zeroBody.issues) && zeroBody.issues.length > 0);
+  assert.equal(claimCalls, 0, 'invalid targetCount must not claim the run');
+  assert.equal(executeCalls, 0, 'invalid targetCount must not start the pipeline');
+  console.log('PASS: explicit targetCount: 0 is rejected with 400 (not clamped)');
+
   currentStatus = 'researching';
   executeCalls = 0;
-  updateRunCalls.length = 0;
+  claimCalls = 0;
 
   const blocked = await POST(
-    makeRequest({
-      runId: UUID,
-      outputSchema: {
-        fields: [{ name: 'name', description: 'Company name' }],
-        identityColumns: ['name'],
-      },
-    }) as never,
+    makeRequest({ runId: UUID, outputSchema: schemaBody }) as never,
   );
-  if (blocked.status !== 409) {
-    let text = '';
-    try {
-      text = await blocked.text();
-    } catch {
-      text = '(unreadable body)';
-    }
-    console.log(`debug: pre-fix response ${blocked.status}: ${text.slice(0, 200)}`);
-  }
   assert.equal(blocked.status, 409, `expected 409, got ${blocked.status}`);
   const body = (await blocked.json()) as { error: string };
   assert.equal(body.error, 'Run is already in progress');
-  assert.equal(
-    executeCalls,
-    0,
-    'the pipeline executor must NOT be called when the run is actively running',
-  );
-  assert.equal(
-    updateRunCalls.length,
-    0,
-    'the run status must NOT be reset when the run is actively running',
-  );
+  assert.equal(executeCalls, 0, 'pipeline must NOT be called when claim fails');
+  assert.equal(claimCalls, 1);
+  assert.equal(blocked.headers.get('connection'), null);
   console.log('PASS: second POST while status=researching returns 409');
 
   currentStatus = 'completed';
   executeCalls = 0;
-  updateRunCalls.length = 0;
+  claimCalls = 0;
 
   const rerun = await POST(
-    makeRequest({
-      runId: UUID,
-      outputSchema: {
-        fields: [{ name: 'name', description: 'Company name' }],
-        identityColumns: ['name'],
-      },
-    }) as never,
+    makeRequest({ runId: UUID, outputSchema: schemaBody }) as never,
   );
   assert.equal(rerun.status, 200, `expected 200, got ${rerun.status}`);
   assert.equal(executeCalls, 1, 'completed runs must still be re-runnable');
-  assert.equal(updateRunCalls.length, 1);
+  assert.equal(claimCalls, 1);
+  assert.equal(
+    rerun.headers.get('connection'),
+    null,
+    'SSE responses must not hardcode Connection: keep-alive',
+  );
+  await rerun.body?.cancel().catch(() => {});
   console.log('PASS: second POST while status=completed still re-runs (200)');
-
-  void callPost;
 }
 
 main().catch((err) => {

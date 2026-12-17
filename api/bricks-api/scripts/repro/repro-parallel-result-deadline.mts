@@ -51,8 +51,13 @@ try {
     onEvent: () => {},
   });
   clearTimeout(watchdog);
-  assert.equal(result.stopReason, 'completed');
-  console.log('PASS: runSearch resolved within maxWaitMs despite hanging result GET');
+  assert.equal(
+    result.stopReason,
+    'max_wait_timeout',
+    `hanging result fetch must report max_wait_timeout, got ${result.stopReason}`,
+  );
+  assert.equal(result.usage, undefined, 'timed-out result fetch must not report completed usage');
+  console.log('PASS: hanging result GET resolves within maxWaitMs as max_wait_timeout');
 } finally {
   globalThis.fetch = originalFetch;
 }

@@ -123,15 +123,31 @@ async function main() {
     'the loop result must carry orchestratorFailed when the retried turn also failed',
   );
 
-  const progress = emitted.find(
-    (event) =>
-      (event as { event?: string }).event === 'table_records_progress',
-  ) as { count?: number } | undefined;
-  assert.ok(progress, 'a table_records_progress event must be emitted');
+  const readyIndexes = emitted
+    .map((event, index) =>
+      (event as { event?: string }).event === 'table_records_ready' ? index : -1,
+    )
+    .filter((index) => index >= 0);
+  assert.equal(readyIndexes.length, 1, 'provider loop must emit exactly one table_records_ready');
+  const ready = emitted[readyIndexes[0]] as { records?: unknown };
+  assert.deepEqual(ready.records, [{ name: 'Alpha' }, { name: 'Beta' }]);
+  const progressIndexes = emitted
+    .map((event, index) =>
+      (event as { event?: string }).event === 'table_records_progress' ? index : -1,
+    )
+    .filter((index) => index >= 0);
+  assert.ok(progressIndexes.length >= 1, 'a table_records_progress event must be emitted');
+  assert.ok(
+    readyIndexes[0] < progressIndexes[progressIndexes.length - 1],
+    'provider table_records_ready must precede final table_records_progress',
+  );
+  const progress = emitted[progressIndexes[progressIndexes.length - 1]] as {
+    count?: number;
+  };
   assert.equal(progress.count, 2);
 
   console.log(
-    `PASS: turn retried once then stopped; checkpoint persisted during the run (${saveCalls.length} persists); orchestratorFailed carried`,
+    `PASS: provider-loop-only turn retried once then stopped; checkpoint persisted (${saveCalls.length} persists); table_records_ready precedes final progress; orchestratorFailed carried`,
   );
 }
 

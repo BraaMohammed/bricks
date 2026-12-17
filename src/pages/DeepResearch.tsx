@@ -26,6 +26,7 @@ const DeepResearch = () => {
   const records = useDeepResearchStore((s) => s.records);
   const totalRecords = useDeepResearchStore((s) => s.totalRecords);
   const orchestratorFailed = useDeepResearchStore((s) => s.orchestratorFailed);
+  const capReached = useDeepResearchStore((s) => s.capReached);
   const error = useDeepResearchStore((s) => s.error);
   const runId = useDeepResearchStore((s) => s.runId);
   const outputSchema = useDeepResearchStore((s) => s.outputSchema);
@@ -155,9 +156,11 @@ const DeepResearch = () => {
                         {doneCount} Record{doneCount === 1 ? '' : 's'} collected
                       </p>
                       <p className="mt-1 text-sm text-muted-foreground">
-                        {orchestratorFailed
-                          ? 'The Orchestrator agent failed — showing the records collected before the failure.'
-                          : 'Review the table, then push it into the grid to enrich it.'}
+                        {capReached
+                          ? 'The run reached its wall-clock cap and completed with the partial records collected so far.'
+                          : orchestratorFailed
+                            ? 'The Orchestrator agent failed — showing the records collected before the failure.'
+                            : 'Review the table, then push it into the grid to enrich it.'}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
