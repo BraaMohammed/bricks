@@ -24,6 +24,14 @@ import {
 } from './providers.config';
 import { health } from './provider-health';
 import type { ChatCompletionRequest, WaterfallError } from './waterfall';
+import { extractSseData } from './sse';
+import {
+  abortReason,
+  abortableSleep,
+  readResponseErrorSnippet,
+} from '../../../lib/http/abortable';
+
+export { extractSseData } from './sse';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -43,10 +51,6 @@ const BETWEEN_PROVIDER_DELAY_MS = 1_500;
 /** Cloudflare is excluded from streaming per ADR-0003. */
 function isStreamable(provider: ProviderConfig): boolean {
   return provider.id !== 'cloudflare';
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function resolveModelAlias(canonicalModel: string, providerId: ProviderID): string {
@@ -100,6 +104,12 @@ function classifyEvent(payload: string): 'done' | 'token' | 'error' | 'other' {
   return 'other';
 }
 
+export function classifySseEvent(event: string): 'done' | 'token' | 'error' | 'other' {
+  const payload = extractSseData(event);
+  if (!payload) return 'other';
+  return classifyEvent(payload);
+}
+
 interface OpenedStream {
   reader: ReadableStreamDefaultReader<Uint8Array>;
   buffered: Uint8Array[];
@@ -109,7 +119,7 @@ interface OpenedStream {
 
 type OpenResult =
   | { ok: true; opened: OpenedStream }
-  | { ok: false; status?: number; reason: 'http' | 'throw' | 'empty' };
+  | { ok: false; status?: number; reason: 'http' | 'throw' | 'empty' | 'aborted' };
 
 /**
  * Opens a provider's streaming endpoint and reads until the first real token
@@ -120,7 +130,9 @@ async function openProviderStream(
   provider: ProviderConfig,
   request: ChatCompletionRequest,
   canonicalModel: string,
+  parentSignal?: AbortSignal,
 ): Promise<OpenResult> {
+  if (parentSignal?.aborted) return { ok: false, reason: 'aborted' };
   const startedAt = Date.now();
   const elapsed = (): string => `${Date.now() - startedAt}ms`;
   const model = resolveModelAlias(canonicalModel, provider.id);
@@ -132,6 +144,9 @@ async function openProviderStream(
   // first token lands the timer is cleared so long generations can continue.
   const controller = new AbortController();
   const firstTokenTimer = setTimeout(() => controller.abort(), provider.timeoutMs);
+  const fetchSignal = parentSignal
+    ? AbortSignal.any([controller.signal, parentSignal])
+    : controller.signal;
 
   let res: Response;
   try {
@@ -139,10 +154,11 @@ async function openProviderStream(
       method: 'POST',
       headers: providerHeaders(apiKey),
       body: JSON.stringify({ ...request, model, stream: true }),
-      signal: controller.signal,
+      signal: fetchSignal,
     });
   } catch (err) {
     clearTimeout(firstTokenTimer);
+    if (parentSignal?.aborted) return { ok: false, reason: 'aborted' };
     console.warn(
       `  ⚠️  [waterfall-stream] ${provider.displayName} threw before first token (${elapsed()}): ${
         err instanceof Error ? err.message : String(err)
@@ -153,15 +169,20 @@ async function openProviderStream(
 
   if (!res.ok || !res.body) {
     clearTimeout(firstTokenTimer);
-    // Read only a short error snippet, and never let a slow/trickling error
-    // body stall the failover — an error response means fail over NOW.
-    const snippet = await Promise.race([
-      res.text().then((t) => t.slice(0, 200)).catch(() => ''),
-      sleep(3_000).then(() => '<error body read timed out>'),
-    ]);
-    await res.body?.cancel().catch(() => {});
+    // Read only a bounded, abortable error snippet and always cancel the
+    // reader so a slow/trickling error body cannot stall failover.
+    const snippet = res.body
+      ? await readResponseErrorSnippet(res, {
+          maxChars: 200,
+          timeoutMs: 3_000,
+          signal: parentSignal,
+        })
+      : '';
+    if (parentSignal?.aborted) return { ok: false, reason: 'aborted' };
     console.warn(
-      `  ⚠️  [waterfall-stream] ${provider.displayName} returned HTTP ${res.status} (${elapsed()}): ${snippet}`,
+      `  ⚠️  [waterfall-stream] ${provider.displayName} returned HTTP ${res.status} (${elapsed()}): ${
+        snippet || '<empty or timed out error body>'
+      }`,
     );
     return { ok: false, status: res.status, reason: 'http' };
   }
@@ -195,19 +216,19 @@ async function openProviderStream(
         const event = sseBuffer.slice(0, sep);
         sseBuffer = sseBuffer.slice(sep + 2);
 
-        for (const line of event.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          const kind = classifyEvent(payload);
-          if (kind === 'done') sawDone = true;
-          else if (kind === 'token') tokenSeen = true;
-          else if (kind === 'error') streamError = payload.slice(0, 300);
+        const kind = classifySseEvent(event);
+        if (kind === 'done') sawDone = true;
+        else if (kind === 'token') tokenSeen = true;
+        else if (kind === 'error') {
+          streamError = extractSseData(event).slice(0, 300);
         }
       }
     }
   } catch (err) {
     clearTimeout(firstTokenTimer);
     if (!tokenSeen) {
+      await reader.cancel().catch(() => {});
+      if (parentSignal?.aborted) return { ok: false, reason: 'aborted' };
       console.warn(
         `  ⚠️  [waterfall-stream] ${provider.displayName} stream failed before first token (${elapsed()}): ${
           err instanceof Error ? err.message : String(err)
@@ -222,7 +243,13 @@ async function openProviderStream(
 
   clearTimeout(firstTokenTimer);
 
+  if (parentSignal?.aborted) {
+    await reader.cancel().catch(() => {});
+    return { ok: false, reason: 'aborted' };
+  }
+
   if (streamError && !tokenSeen) {
+    await reader.cancel().catch(() => {});
     console.warn(
       `  ⚠️  [waterfall-stream] ${provider.displayName} sent an error event before the first token (${elapsed()}): ${streamError}`,
     );
@@ -250,17 +277,16 @@ function buildSseStream(opened: OpenedStream): ReadableStream<Uint8Array> {
   const state = { sawDone: initialSawDone };
   let sseBuffer = '';
   let cancelled = false;
+  const scanDecoder = new TextDecoder();
 
   const scanForDone = (bytes: Uint8Array): void => {
-    sseBuffer = (sseBuffer + new TextDecoder().decode(bytes)).replace(/\r\n/g, '\n');
+    sseBuffer = (sseBuffer + scanDecoder.decode(bytes, { stream: true })).replace(/\r\n/g, '\n');
     let sep: number;
     while ((sep = sseBuffer.indexOf('\n\n')) !== -1) {
       const event = sseBuffer.slice(0, sep);
       sseBuffer = sseBuffer.slice(sep + 2);
-      for (const line of event.split('\n')) {
-        if (line.startsWith('data:') && line.slice(5).trim() === '[DONE]') {
-          state.sawDone = true;
-        }
+      if (extractSseData(event) === '[DONE]') {
+        state.sawDone = true;
       }
     }
   };
@@ -342,7 +368,10 @@ function buildSseStream(opened: OpenedStream): ReadableStream<Uint8Array> {
  */
 export async function runWaterfallStream(
   request: ChatCompletionRequest,
+  options?: { signal?: AbortSignal },
 ): Promise<StreamWaterfallOutcome> {
+  const parentSignal = options?.signal;
+  if (parentSignal?.aborted) throw abortReason(parentSignal);
   const canonicalModel = request.model;
   const providersTried: string[] = [];
   let attemptCount = 0;
@@ -387,6 +416,7 @@ export async function runWaterfallStream(
   const hasAvailableProvider = providerList.some((p) => health.isAvailable(p.id));
 
   for (const provider of providerList) {
+    if (parentSignal?.aborted) throw abortReason(parentSignal);
     if (!health.isAvailable(provider.id) && hasAvailableProvider) {
       console.log(`  ↳ [waterfall-stream] ${provider.displayName} cooling down — skipping`);
       continue;
@@ -399,7 +429,15 @@ export async function runWaterfallStream(
       `  ↳ [waterfall-stream] [${attemptCount}] Trying ${provider.displayName}...`,
     );
 
-    const result = await openProviderStream(provider, request, canonicalModel);
+    const result = await openProviderStream(
+      provider,
+      request,
+      canonicalModel,
+      parentSignal,
+    );
+    if (parentSignal?.aborted || (!result.ok && result.reason === 'aborted')) {
+      throw abortReason(parentSignal);
+    }
 
     if (result.ok) {
       health.reset(provider.id);
@@ -424,10 +462,11 @@ export async function runWaterfallStream(
     }
 
     if (attemptCount < providerList.length) {
-      await sleep(BETWEEN_PROVIDER_DELAY_MS);
+      await abortableSleep(BETWEEN_PROVIDER_DELAY_MS, parentSignal);
     }
   }
 
+  if (parentSignal?.aborted) throw abortReason(parentSignal);
   console.error(
     `  ❌ [waterfall-stream] All providers failed. Tried: ${providersTried.join(', ')}`,
   );

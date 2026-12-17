@@ -23,6 +23,8 @@ import type {
   SearchProviderRunParams,
   SearchProviderResult,
 } from './contract';
+import { readResponseErrorSnippet } from '../../http/abortable';
+import { extractSseData } from '../../../app/api/ai/sse';
 
 const AGENT_RUNS_URL = 'https://api.exa.ai/agent/runs';
 
@@ -40,10 +42,12 @@ const LEVELS: ProviderLevel[] = [
   { id: 'xhigh', label: 'X-High', priceLabel: '$1.00 / request', timeLabel: '~10+ min' },
 ];
 
+/** Default 2; positive values clamp to 1..100; <=0/non-numeric fall back to 2. */
 function maxCostDollars(): number {
   const raw = process.env.EXA_MAX_COST_DOLLARS;
   const parsed = raw !== undefined && raw !== '' ? Number(raw) : NaN;
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 2;
+  if (!Number.isFinite(parsed) || parsed <= 0) return 2;
+  return Math.min(100, Math.max(1, parsed));
 }
 
 function apiKey(): string {
@@ -112,7 +116,7 @@ function splitFrames(buffer: string): { frames: string[]; rest: string } {
 
 function parseFrame(frame: string): SseFrame | null {
   let event = 'message';
-  const dataLines: string[] = [];
+  let hasData = false;
   for (const line of frame.split('\n')) {
     if (!line || line.startsWith(':')) continue; // keep-alive / comment
     if (line.startsWith('event:')) {
@@ -121,11 +125,11 @@ function parseFrame(frame: string): SseFrame | null {
       // Frame IDs are irrelevant here: we consume the live stream in one pass.
       continue;
     } else if (line.startsWith('data:')) {
-      dataLines.push(line.slice('data:'.length).trimStart());
+      hasData = true;
     }
   }
-  if (!dataLines.length) return null;
-  return { event, data: dataLines.join('\n') };
+  if (!hasData) return null;
+  return { event, data: extractSseData(frame) };
 }
 
 // ── Live-event mapping ───────────────────────────────────────────────────────
@@ -201,9 +205,10 @@ export const exaSearchProvider: SearchProviderAdapter = {
     let stopped = params.signal.aborted;
     const onCallerAbort = (): void => {
       stopped = true;
-      controller.abort();
+      controller.abort(params.signal.reason ?? new Error('stopped'));
     };
-    if (!stopped) params.signal.addEventListener('abort', onCallerAbort);
+    if (stopped) controller.abort(params.signal.reason ?? new Error('stopped'));
+    else params.signal.addEventListener('abort', onCallerAbort, { once: true });
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
@@ -276,9 +281,15 @@ export const exaSearchProvider: SearchProviderAdapter = {
       });
 
       if (!res.ok || !res.body) {
-        const snippet = await res.text().catch(() => '');
+        const snippet = res.body
+          ? await readResponseErrorSnippet(res, {
+              maxChars: 300,
+              timeoutMs: 3_000,
+              signal: controller.signal,
+            })
+          : '';
         throw new Error(
-          `Exa Agent create failed: HTTP ${res.status}: ${snippet.slice(0, 300)}`,
+          `Exa Agent create failed: HTTP ${res.status}: ${snippet}`,
         );
       }
 
@@ -293,7 +304,12 @@ export const exaSearchProvider: SearchProviderAdapter = {
         const { event, data: raw } = parsed;
 
         if (event === 'agent_run.created' || event === 'agent_run.started') {
-          const record = asRecord(JSON.parse(raw));
+          let record: Record<string, unknown> | null;
+          try {
+            record = asRecord(JSON.parse(raw));
+          } catch {
+            return;
+          }
           if (event === 'agent_run.created' && typeof record?.id === 'string') {
             runId = record.id;
           }

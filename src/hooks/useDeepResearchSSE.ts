@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { deepResearchUrl } from '@/lib/deepResearch/backendUrl';
+import { applyReconnectOutcome, reconcileRunAfterStreamEnd } from '@/lib/deepResearch/reconnect';
 import { consumeSseStream } from '@/lib/deepResearch/sse';
 import type { DeepResearchEvent } from '@/lib/deepResearch/types';
 import {
@@ -22,7 +23,12 @@ export function useDeepResearchSSE() {
   const abortRef = useRef<AbortController | null>(null);
 
   const startRun = useCallback(async () => {
-    if (abortRef.current) return;
+    if (abortRef.current) {
+      const previous = abortRef.current;
+      abortRef.current = null;
+      setDeepResearchAbortController(null);
+      previous.abort(new Error('Deep Research Run replaced by a new run'));
+    }
 
     const store = useDeepResearchStore.getState();
     const {
@@ -52,6 +58,7 @@ export function useDeepResearchSSE() {
     abortRef.current = controller;
     setDeepResearchAbortController(controller);
 
+    let streamError: string | null = null;
     try {
       const response = await fetch(deepResearchUrl('/run'), {
         method: 'POST',
@@ -61,7 +68,14 @@ export function useDeepResearchSSE() {
       });
 
       if (!response.ok) {
-        throw new Error(`The Deep Research Run request failed (${response.status}).`);
+        let message = `The Deep Research Run request failed (${response.status}).`;
+        const body = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        if (typeof body?.error === 'string' && body.error) {
+          message = body.error;
+        }
+        throw new Error(message);
       }
       if (!response.body) {
         throw new Error('The Deep Research Run response has no stream body.');
@@ -70,19 +84,29 @@ export function useDeepResearchSSE() {
       await consumeSseStream(response.body, dispatchPayload);
     } catch (err) {
       if (!controller.signal.aborted) {
-        const message =
+        streamError =
           err instanceof Error ? err.message : 'The Deep Research Run stream failed.';
-        useDeepResearchStore
-          .getState()
-          .applyEvent({ event: 'deep_research_failed', error: message });
       }
     } finally {
       const state = useDeepResearchStore.getState();
-      if (!controller.signal.aborted && state.phase === 'researching') {
-        state.applyEvent({
-          event: 'deep_research_failed',
-          error: 'The run stream ended before the Deep Research Run completed.',
-        });
+      if (!controller.signal.aborted && state.phase === 'researching' && runId) {
+        const outcome = await reconcileRunAfterStreamEnd(runId, fetch, streamError);
+        const latest = useDeepResearchStore.getState();
+        if (
+          abortRef.current === controller &&
+          latest.phase === 'researching'
+        ) {
+          applyReconnectOutcome(
+            {
+              applyEvent: (event) =>
+                useDeepResearchStore.getState().applyEvent(event),
+              setRunNotice: (message) =>
+                useDeepResearchStore.getState().setRunNotice(message),
+              getError: () => useDeepResearchStore.getState().error,
+            },
+            outcome,
+          );
+        }
       }
       if (abortRef.current === controller) {
         abortRef.current = null;

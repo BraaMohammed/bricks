@@ -15,6 +15,9 @@ import {
   getDeepResearchModelCandidates,
   getSelfBaseUrl,
 } from './env';
+import { abortReason, throwIfAborted } from './signals';
+import { readResponseErrorSnippet } from '../../lib/http/abortable';
+import { extractSseData } from '../../app/api/ai/sse';
 
 const OPENCODE_GO_MODEL_PREFIX = 'opencode-go/';
 const OPENCODE_GO_SESSION_ID = `deep-research-${process.pid}`;
@@ -97,6 +100,7 @@ interface RawToolCallDelta {
 export async function streamChat(
   options: StreamChatOptions,
 ): Promise<StreamChatResult> {
+  throwIfAborted(options.abortSignal);
   const baseUrl = getSelfBaseUrl();
   const model = options.model ?? getDeepResearchModel();
   const isOpenCodeGo = isOpenCodeGoModel(model);
@@ -130,9 +134,14 @@ export async function streamChat(
   });
 
   if (!res.ok || !res.body) {
-    const snippet = await res.text().catch(() => '');
+    const snippet = await readResponseErrorSnippet(res, {
+      maxChars: 300,
+      timeoutMs: 3_000,
+      signal: options.abortSignal,
+    });
+    throwIfAborted(options.abortSignal);
     throw new Error(
-      `stream route returned HTTP ${res.status}: ${snippet.slice(0, 300)}`,
+      `stream route returned HTTP ${res.status}: ${snippet}`,
     );
   }
 
@@ -150,69 +159,68 @@ export async function streamChat(
   >();
 
   const consumeEvent = (event: string): void => {
-    for (const line of event.split('\n')) {
-      if (!line.startsWith('data:')) continue;
-      const payload = line.slice(5).trim();
-      if (!payload) continue;
-      if (payload === '[DONE]') {
-        sawDone = true;
-        return;
-      }
+    const payload = extractSseData(event);
+    if (!payload) return;
+    if (payload === '[DONE]') {
+      sawDone = true;
+      return;
+    }
 
-      let parsed: {
-        error?: { message?: unknown };
-        choices?: Array<{
-          delta?: {
-            content?: string | null;
-            tool_calls?: RawToolCallDelta[];
-          };
-          finish_reason?: string | null;
-        }>;
-      };
-      try {
-        parsed = JSON.parse(payload);
-      } catch {
-        continue;
-      }
+    let parsed: {
+      error?: { message?: unknown };
+      choices?: Array<{
+        delta?: {
+          content?: string | null;
+          tool_calls?: RawToolCallDelta[];
+        };
+        finish_reason?: string | null;
+      }>;
+    };
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      return;
+    }
 
-      if (parsed.error) {
-        throw new Error(
-          typeof parsed.error.message === 'string'
-            ? parsed.error.message
-            : JSON.stringify(parsed.error),
-        );
-      }
+    if (parsed.error) {
+      throw new Error(
+        typeof parsed.error.message === 'string'
+          ? parsed.error.message
+          : JSON.stringify(parsed.error),
+      );
+    }
 
-      const choice = parsed.choices?.[0];
-      if (!choice) continue;
+    const choice = parsed.choices?.[0];
+    if (!choice) return;
 
-      const delta = choice.delta;
-      if (delta && typeof delta.content === 'string' && delta.content) {
-        text += delta.content;
-        options.onTextDelta?.(delta.content);
-      }
+    const delta = choice.delta;
+    if (delta && typeof delta.content === 'string' && delta.content) {
+      text += delta.content;
+      options.onTextDelta?.(delta.content);
+    }
 
-      if (Array.isArray(delta?.tool_calls)) {
-        for (const [position, call] of delta.tool_calls.entries()) {
-          const index =
-            typeof call.index === 'number' ? call.index : position;
-          const existing =
-            toolCalls.get(index) ??
-            { id: '', name: '', arguments: '' };
+    if (Array.isArray(delta?.tool_calls)) {
+      for (const [position, call] of delta.tool_calls.entries()) {
+        const index =
+          typeof call.index === 'number' ? call.index : position;
+        const existing = toolCalls.get(index) ?? {
+          id: '',
+          name: '',
+          arguments: '',
+        };
 
-          if (call.id) existing.id = call.id;
-          if (call.function?.name) existing.name = call.function.name;
-          if (typeof call.function?.arguments === 'string') {
-            existing.arguments += call.function.arguments;
-          }
-
-          toolCalls.set(index, existing);
+        if (call.id) existing.id = call.id;
+        if (call.function?.name) existing.name = call.function.name;
+        if (typeof call.function?.arguments === 'string') {
+          existing.arguments += call.function.arguments;
         }
-      }
 
-      if (choice.finish_reason) {
-        finishReason = choice.finish_reason;
+        toolCalls.set(index, existing);
       }
+    }
+
+    if (choice.finish_reason) {
+      finishReason = choice.finish_reason;
     }
   };
 
@@ -351,6 +359,7 @@ export interface WaterfallJsonOptions {
   model?: string;
   temperature?: number;
   maxTokens?: number;
+  abortSignal?: AbortSignal;
 }
 
 /**
@@ -361,6 +370,7 @@ async function openCodeGoJson(
   model: string,
   options: WaterfallJsonOptions,
 ): Promise<unknown | null> {
+  throwIfAborted(options.abortSignal);
   try {
     const res = await fetch(openCodeGoChatUrl(), {
       method: 'POST',
@@ -379,10 +389,16 @@ async function openCodeGoJson(
         max_tokens: options.maxTokens ?? 2_000,
         stream: false,
       }),
+      signal: options.abortSignal,
     });
 
     if (!res.ok) {
-      const snippet = await res.text().catch(() => '');
+      const snippet = await readResponseErrorSnippet(res, {
+        maxChars: 300,
+        timeoutMs: 3_000,
+        signal: options.abortSignal,
+      });
+      throwIfAborted(options.abortSignal);
       console.warn(
         `  ⚠️ [deep-research] ${model} failed: HTTP ${res.status}: ${snippet.slice(0, 300)}`,
       );
@@ -408,7 +424,8 @@ async function openCodeGoJson(
     const text = payload.choices?.[0]?.message?.content ?? '';
     return extractJsonValue(text) ?? null;
   } catch (err) {
-    console.warn(`  ⚠️ [deep-research] ${model} failed: ${String(err)}`);
+    if (options.abortSignal?.aborted) throw abortReason(options.abortSignal);
+    console.warn(`  [deep-research] ${model} failed: ${String(err)}`);
     return null;
   }
 }
@@ -431,19 +448,24 @@ export async function waterfallJson(
     options.models ?? getDeepResearchModelCandidates(options.model);
 
   for (const model of models) {
-    const result = await runWaterfall({
-      model,
-      messages: [
-        { role: 'system', content: options.system },
-        { role: 'user', content: options.prompt },
-      ],
-      temperature: options.temperature ?? 0.2,
-      max_tokens: options.maxTokens ?? 2_000,
-    });
+    throwIfAborted(options.abortSignal);
+    const result = await runWaterfall(
+      {
+        model,
+        messages: [
+          { role: 'system', content: options.system },
+          { role: 'user', content: options.prompt },
+        ],
+        temperature: options.temperature ?? 0.2,
+        max_tokens: options.maxTokens ?? 2_000,
+      },
+      { signal: options.abortSignal },
+    );
+    throwIfAborted(options.abortSignal);
 
     if (isWaterfallError(result)) {
       console.warn(
-        `  ⚠️ [deep-research] ${model} failed: ${result.error.message}`,
+        `  [deep-research] ${model} failed: ${result.error.message}`,
       );
       continue;
     }
@@ -453,5 +475,6 @@ export async function waterfallJson(
     if (parsed !== undefined) return parsed;
   }
 
+  throwIfAborted(options.abortSignal);
   return null;
 }

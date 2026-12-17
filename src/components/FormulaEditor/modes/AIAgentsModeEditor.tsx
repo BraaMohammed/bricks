@@ -1,4 +1,3 @@
-import { useEffect } from 'react';
 import { Group, EditPencil, UserBadgeCheck, Sparks, Brain, Key, Server } from 'iconoir-react';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -14,6 +13,8 @@ import { useAIAgentsStore } from '@/stores/editor/useAIAgentsStore';
 import { useUIStore } from '@/stores/editor/useUIStore';
 import { useOllamaConnection } from '@/hooks/useOllamaConnection';
 import { useBackendStatus } from '@/hooks/useBackendStatus';
+import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
+import { isModelListLoading } from '@/lib/providers/modelFallback';
 import { getAvailableModels, useAISettingsStore } from '@/stores/useAISettingsStore';
 import type { AIProvider } from '@/lib/constants/aiModels';
 import { ProviderSelector } from '../ProviderSelector';
@@ -44,8 +45,14 @@ export const AIAgentsModeEditor = () => {
     setMaxIterations: onMaxIterationsChange
   } = useAIAgentsStore();
 
-  const { models: ollamaModelsRaw, connected: ollamaConnected } = useOllamaConnection();
+  const {
+    models: ollamaModelsRaw,
+    connected: ollamaConnected,
+    checking: ollamaChecking,
+  } = useOllamaConnection();
   const backend = useBackendStatus();
+  const creatorGo = useOpenCodeGoModels(creatorProvider === 'opencode-go');
+  const roleplayGo = useOpenCodeGoModels(roleplayProvider === 'opencode-go');
   const { setHasChanges } = useUIStore();
   const ollamaModels = ollamaModelsRaw || [];
   const { customProviders } = useAISettingsStore();
@@ -71,21 +78,26 @@ export const AIAgentsModeEditor = () => {
     });
   };
 
-  const availableCreatorModels = getAvailableModels(creatorProvider, ollamaModels, backend.models);
-  const availableRoleplayModels = getAvailableModels(roleplayProvider, ollamaModels, backend.models);
-
-  // Auto-select first model if current isn't in list
-  useEffect(() => {
-    if (availableCreatorModels.length > 0 && !availableCreatorModels.find(m => m.id === messageCreatorModel)) {
-      onMessageCreatorModelChange(availableCreatorModels[0].id);
-    }
-  }, [availableCreatorModels, messageCreatorModel, onMessageCreatorModelChange]);
-
-  useEffect(() => {
-    if (availableRoleplayModels.length > 0 && !availableRoleplayModels.find(m => m.id === leadRoleplayModel)) {
-      onLeadRoleplayModelChange(availableRoleplayModels[0].id);
-    }
-  }, [availableRoleplayModels, leadRoleplayModel, onLeadRoleplayModelChange]);
+  const availableCreatorModels =
+    creatorProvider === 'opencode-go'
+      ? creatorGo.models
+      : getAvailableModels(creatorProvider, ollamaModels, backend.models);
+  const availableRoleplayModels =
+    roleplayProvider === 'opencode-go'
+      ? roleplayGo.models
+      : getAvailableModels(roleplayProvider, ollamaModels, backend.models);
+  const creatorModelsLoading = isModelListLoading(creatorProvider, {
+    backendChecking: backend.checking,
+    ollamaChecking,
+    goLoading: creatorGo.loading,
+    goError: Boolean(creatorGo.error),
+  });
+  const roleplayModelsLoading = isModelListLoading(roleplayProvider, {
+    backendChecking: backend.checking,
+    ollamaChecking,
+    goLoading: roleplayGo.loading,
+    goError: Boolean(roleplayGo.error),
+  });
 
   const creatorModelInfo = availableCreatorModels.find(m => m.id === messageCreatorModel);
   const roleplayModelInfo = availableRoleplayModels.find(m => m.id === leadRoleplayModel);
@@ -154,6 +166,7 @@ export const AIAgentsModeEditor = () => {
                   onMessageCreatorModelChange(value);
                   handleInputChange();
                 }}
+                modelsLoading={creatorModelsLoading}
                 compact={true}
               />
               {creatorProvider === 'ollama' && !ollamaConnected && (
@@ -223,6 +236,7 @@ export const AIAgentsModeEditor = () => {
                   onLeadRoleplayModelChange(value);
                   handleInputChange();
                 }}
+                modelsLoading={roleplayModelsLoading}
                 compact={true}
               />
               {roleplayProvider === 'ollama' && !ollamaConnected && (

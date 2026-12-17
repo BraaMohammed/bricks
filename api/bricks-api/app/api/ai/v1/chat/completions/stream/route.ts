@@ -80,7 +80,7 @@ export async function POST(request: NextRequest): Promise<Response> {
 
   console.log(`🌊 [waterfall-stream] chat/completions/stream — model: ${body.model}`);
 
-  const outcome = await runWaterfallStream(body);
+  const outcome = await runWaterfallStream(body, { signal: request.signal });
 
   if (isStreamWaterfallError(outcome)) {
     const httpStatus =
@@ -108,7 +108,6 @@ export async function POST(request: NextRequest): Promise<Response> {
       ...corsHeaders,
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
       'x-provider-used': outcome.providerUsed,
       'x-attempts': String(outcome.attemptCount),

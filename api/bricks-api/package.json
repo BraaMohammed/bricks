@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "next dev --turbopack",
     "build": "next build --turbopack",
-    "start": "next start"
+    "start": "next start",
+    "test:repros": "node ../../scripts/run-repros.mjs --backend-only"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.57",

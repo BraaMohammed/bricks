@@ -64,7 +64,6 @@ export function parseOutputSchema(value: unknown): OutputSchema | null {
   const fields = normalizeFields(record.fields);
   if (fields.length === 0) return null;
 
-  const fieldNames = new Set(fields.map((f) => f.name));
   const fieldNamesLower = new Set(fields.map((f) => f.name.toLowerCase()));
 
   const identityColumns: string[] = [];
@@ -111,9 +110,6 @@ export function parseOutputSchema(value: unknown): OutputSchema | null {
     }
     sampleRows.push(row);
   }
-
-  // Keep the field-name check meaningful if callers mutate fields later.
-  void fieldNames;
 
   return { fields, identityColumns, sampleRows };
 }
@@ -180,9 +176,11 @@ export function dedupeRecords(
           normalizeKeyPart(record[field.name] ?? ''),
         );
 
-    const key = parts.join('|');
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (parts.some((part) => part !== '')) {
+      const key = JSON.stringify(parts);
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
     records.push(record);
   }
 

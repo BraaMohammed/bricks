@@ -21,6 +21,7 @@ import type {
   SearchProviderResult,
   SearchProviderRunParams,
 } from './contract';
+import { readResponseErrorSnippet } from '../../http/abortable';
 
 const API_BASE = 'https://api.firecrawl.dev/v2';
 const POLL_INTERVAL_MS = 5_000;
@@ -107,7 +108,11 @@ async function fetchTrace(
     signal,
   });
   if (!res.ok) {
-    await res.text().catch(() => {});
+    await readResponseErrorSnippet(res, {
+      maxChars: 300,
+      timeoutMs: 3_000,
+      signal,
+    });
     return undefined;
   }
   try {
@@ -188,12 +193,17 @@ async function firecrawlJson<T>(
   options: FirecrawlFetchOptions,
 ): Promise<T> {
   const res = await firecrawlFetch(options);
-  const snippet = await res.text().catch(() => '');
   if (!res.ok) {
+    const snippet = await readResponseErrorSnippet(res, {
+      maxChars: 300,
+      timeoutMs: 3_000,
+      signal: options.signal,
+    });
     throw new Error(
-      `Firecrawl ${options.method} ${options.path} returned HTTP ${res.status}: ${snippet.slice(0, 300)}`,
+      `Firecrawl ${options.method} ${options.path} returned HTTP ${res.status}: ${snippet}`,
     );
   }
+  const snippet = await res.text().catch(() => '');
   try {
     return JSON.parse(snippet) as T;
   } catch {
@@ -327,7 +337,7 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
         method: 'POST',
         path: '/agent',
         body: {
-          prompt,
+          prompt: prompt.slice(0, 10_000),
           ...(schema ? { schema } : {}),
           effort: effortFor(level),
           maxCredits: maxCredits(),

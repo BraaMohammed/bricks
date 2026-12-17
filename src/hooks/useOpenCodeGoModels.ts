@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ModelDefinition, openCodeGoModels } from '@/lib/constants/aiModels';
-import { fetchOpenCodeGoModels, getOpenCodeGoStatus } from '@/lib/providers/opencodeGo';
+import type { ModelDefinition } from '@/lib/constants/aiModels';
+import {
+  getOpenCodeGoModelsCache,
+  loadOpenCodeGoModels,
+} from '@/lib/providers/openCodeGoModelsCache';
 
 export interface OpenCodeGoModelsState {
   models: ModelDefinition[];
@@ -10,91 +13,84 @@ export interface OpenCodeGoModelsState {
   refresh: () => Promise<void>;
 }
 
-interface OpenCodeGoModelsCache {
-  models: ModelDefinition[];
-  configured: boolean | null;
-  loaded: boolean;
-}
-
 interface OpenCodeGoModelsHookState {
   models: ModelDefinition[];
   configured: boolean | null;
   loading: boolean;
   error: string | null;
+  /** True once a live load attempt has settled (success or error). */
+  settled: boolean;
 }
 
-let cache: OpenCodeGoModelsCache = {
-  models: openCodeGoModels,
-  configured: null,
-  loaded: false,
-};
-
-let pendingRequest: Promise<OpenCodeGoModelsCache> | null = null;
-
-async function loadModels(): Promise<OpenCodeGoModelsCache> {
-  if (pendingRequest) return pendingRequest;
-
-  pendingRequest = Promise.all([fetchOpenCodeGoModels(), getOpenCodeGoStatus()])
-    .then(([models, status]) => {
-      cache = {
-        models: models.length > 0 ? models : openCodeGoModels,
-        configured: status.configured,
-        loaded: true,
-      };
-      return cache;
-    })
-    .catch(() => {
-      cache = { ...cache, loaded: true };
-      return cache;
-    })
-    .finally(() => {
-      pendingRequest = null;
-    });
-
-  return pendingRequest;
-}
-
-export function useOpenCodeGoModels(): OpenCodeGoModelsState {
-  const [state, setState] = useState<OpenCodeGoModelsHookState>(() => ({
-    models: cache.models,
-    configured: cache.configured,
-    loading: !cache.loaded,
-    error: null,
-  }));
+export function useOpenCodeGoModels(enabled: boolean = true): OpenCodeGoModelsState {
+  const [state, setState] = useState<OpenCodeGoModelsHookState>(() => {
+    const cache = getOpenCodeGoModelsCache();
+    return {
+      models: cache.models,
+      configured: cache.configured,
+      loading: enabled && !cache.loaded,
+      error: cache.error,
+      settled: cache.loaded,
+    };
+  });
 
   const refresh = useCallback(async () => {
-    setState(previous => ({ ...previous, loading: true, error: null }));
+    setState((previous) => ({ ...previous, loading: true, error: null }));
 
     try {
-      const next = await loadModels();
+      const next = await loadOpenCodeGoModels({ force: true });
       setState({
         models: next.models,
         configured: next.configured,
         loading: false,
         error: null,
+        settled: true,
       });
     } catch (error) {
-      setState(previous => ({
+      console.warn('[deep-research] OpenCode Go models fetch failed:', error);
+      setState((previous) => ({
         ...previous,
         loading: false,
-        error: error instanceof Error ? error.message : 'Failed to load OpenCode Go models',
+        settled: true,
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Failed to load OpenCode Go models',
       }));
     }
   }, []);
 
   useEffect(() => {
+    const cache = getOpenCodeGoModelsCache();
+    if (!enabled) {
+      setState((previous) => {
+        if (!previous.loading && previous.settled === cache.loaded) {
+          return previous;
+        }
+        return { ...previous, loading: false, settled: cache.loaded };
+      });
+      return;
+    }
+
     if (cache.loaded) {
       setState({
         models: cache.models,
         configured: cache.configured,
         loading: false,
-        error: null,
+        error: cache.error,
+        settled: true,
       });
       return;
     }
 
     void refresh();
-  }, [refresh]);
+  }, [refresh, enabled]);
 
-  return { ...state, refresh };
+  return {
+    ...state,
+    // Enabling the provider must report loading=true during the transition
+    // render, before the refresh effect runs, until live models settle.
+    loading: enabled ? state.loading || !state.settled : false,
+    refresh,
+  };
 }

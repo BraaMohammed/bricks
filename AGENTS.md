@@ -14,6 +14,13 @@ Follow `docs/INSTALLATION.md` for installation and setup. This file intentionall
 - Each session gets a fresh git worktree. Do not reinstall packages every time — link `node_modules` from the original checkout only when the lockfile matches it; if dependencies changed, install in the worktree instead.
 - Watch the lead coding agent's context window. If it exceeds 500k tokens and it is safe to stop, tell the developer to start a new session with a handoff.
 
+## Asking the developer questions
+
+- Ask decision questions directly in chat using the grilling style: `❓ **Q1** - **<title>**: <question body>`, then `➡️ <your recommended answer>`, separated by `---`; number each question and make "yes" accept the recommended answer.
+- Do not load the `grilling` skill each time just to format questions — this style is the default for every decision question.
+- Never use popup/question tools for developer decisions.
+- Ask all unblocked questions in one round, wait for the developer's answers before the next round, and act only after the developer confirms.
+
 ## Required skills
 
 Check whether a skill is already available on this machine before using it. Never auto-install third-party skills or commit them to this repo. If a skill is missing, tell the developer what is missing and get explicit approval before installing it globally with skills.sh (`npx skills add <owner/repo@skill> -g -y`). Exception: project-local `verify-<app>` verification skills may be committed under `.agents/skills/verify-<app>/` so they survive fresh worktrees. Read-only audit sub-agents must never install or fetch anything.
@@ -50,6 +57,7 @@ npx skills add dietrichgebert/ponytail@ponytail -g -y
 10. **Name things clearly.** When working on AI Deep Researcher, follow the glossary in `CONTEXT.md`; elsewhere match existing codebase, database, and UI vocabulary. Long names are fine as long as the name makes clear what it relates to (`DeepResearchRun`) and what it does (`createDeepResearchRun`).
 11. **Log every milestone descriptively.** Logs prove the thing worked. Never leak secrets, keys, tokens, or sensitive values.
 12. **Always self-check these rules.** Before finishing, re-read this file, confirm every rule was followed, and report any exception.
+13. **Obvious bug fixes don't need a decision.** Fix obvious correctness/contract bugs directly with TDD and report them; still pause for design decisions, scope/waivers, commits, pushing, and PRs.
 
 ## Response style
 

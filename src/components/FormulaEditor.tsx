@@ -48,7 +48,7 @@ import { SlashMenu } from '@/components/SlashMenu';
 
 // Utilities
 import { validateFormula } from '@/components/FormulaValidator';
-import { openAIModels, geminiModels, defaultMessageCreatorInstructions, defaultLeadRoleplayInstructions, getProviderModels, AIProvider } from '@/lib/constants/aiModels';
+import { defaultMessageCreatorInstructions, defaultLeadRoleplayInstructions, AIProvider } from '@/lib/constants/aiModels';
 import type { FormulaMode } from '@/lib/constants/formulaModes';
 import { encodeAgentFormula, decodeAgentFormula } from '@/lib/agents/agentFormula';
 import { encodeEmailFinderFormula, decodeEmailFinderFormula } from '@/lib/agents/emailFinderFormula';
@@ -111,47 +111,6 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
   // COMPUTED VALUES
   // ============================================================
   const firstRow = rows && rows.length > 0 ? rows[0] : null;
-
-  // Combine all models for AI Agents mode
-  const allAvailableModels = [
-    ...openAIModels,
-    ...geminiModels.map(model => ({
-      ...model,
-      name: `${model.name} (Gemini)`
-    })),
-    ...(ollamaConnection.models || []).map(model => ({
-      id: model,
-      name: `${model} (Ollama)`,
-      supportsThinking: false,
-      cost: 'Free (Local)'
-    }))
-  ];
-
-  // Available models for the AI search agent; ollama ones included via helper
-  const agentAvailableModels = getProviderModels(agentProvider, ollamaConnection.models || []);
-
-  const emailAvailableModels = getProviderModels(emailProvider, ollamaConnection.models || []);
-
-  // Keep agentModel in sync when provider or ollama models change
-  useEffect(() => {
-    if (agentAvailableModels.length > 0) {
-      // if current model isn't in list or is empty, pick the first one
-      const exists = agentAvailableModels.some(m => m.id === agentModel);
-      if (!exists) {
-        setAgentModel(agentAvailableModels[0].id);
-      }
-    }
-  }, [agentProvider, agentAvailableModels, agentModel]);
-
-  // Keep emailModel in sync
-  useEffect(() => {
-    if (emailAvailableModels.length > 0) {
-      const exists = emailAvailableModels.some(m => m.id === emailModel);
-      if (!exists) {
-        setEmailModel(emailAvailableModels[0].id);
-      }
-    }
-  }, [emailProvider, emailAvailableModels, emailModel]);
 
   // ============================================================
   // EFFECTS

@@ -12,6 +12,12 @@
 import { getDeepResearchModelCandidates } from './env';
 import { waterfallJson } from './llm';
 import { outputSchemaForPrompt } from './output-schema';
+import { UNTRUSTED_DATA_RULES } from './prompt-defense';
+import {
+  abortReason,
+  isWallClockCapAbort,
+  throwIfAborted,
+} from './signals';
 import type { OutputSchema, ResearchRecord } from './types';
 
 export interface SourceDigest {
@@ -30,6 +36,7 @@ export interface CoverageReviewInput {
   reSpinNumber: number;
   maxRespins: number;
   model?: string;
+  abortSignal?: AbortSignal;
 }
 
 export interface CoverageReviewResult {
@@ -38,7 +45,7 @@ export interface CoverageReviewResult {
   reSpinNumber: number;
 }
 
-const REVIEW_SYSTEM = `You are the Coverage Reviewer for Bricks' AI Deep Researcher.
+export const REVIEW_SYSTEM = `You are the Coverage Reviewer for Bricks' AI Deep Researcher.
 Judge whether the collected Records actually satisfy the research goal and the
 approved Output Schema. Be strict about relevance, completeness and honesty: a
 large batch of wrong or thin Records is not sufficient.
@@ -50,6 +57,8 @@ Consider:
 - Are the Records real, distinct and plausible, or are they duplicates/filler?
 - Is the target record count approximately met?
 
+${UNTRUSTED_DATA_RULES}
+
 Return ONLY valid JSON:
 {"decision":"sufficient"|"research_more","reason":"one or two concrete sentences"}
 
@@ -57,8 +66,7 @@ Use "research_more" only when another search round could realistically improve
 the result. If the run is close but capped, still give your honest judgement.`;
 
 function recordsDigest(records: ResearchRecord[]): string {
-  const sample = records.slice(0, 40);
-  return sample
+  return records
     .map((record, index) => `${index + 1}. ${JSON.stringify(record)}`)
     .join('\n');
 }
@@ -100,6 +108,7 @@ function parseDecision(
 export async function reviewCoverage(
   input: CoverageReviewInput,
 ): Promise<CoverageReviewResult> {
+  throwIfAborted(input.abortSignal);
   const sourceDigest = input.sourceDigests
     .map(
       (digest) =>
@@ -120,7 +129,7 @@ Re-spin number: ${input.reSpinNumber} of ${input.maxRespins}
 Search Sub-Agent results:
 ${sourceDigest || '(none)'}
 
-Collected Records (up to 40 shown):
+Collected Records:
 ${recordsDigest(input.records) || '(none)'}
 
 Review coverage and return JSON.`;
@@ -132,12 +141,23 @@ Review coverage and return JSON.`;
       temperature: 0.1,
       maxTokens: 700,
       models: getDeepResearchModelCandidates(input.model),
+      abortSignal: input.abortSignal,
     });
 
     const result = parseDecision(parsed, input);
     if (result) return result;
   } catch (err) {
-    console.warn(`  ⚠️ [deep-research] coverage review failed: ${String(err)}`);
+    if (input.abortSignal?.aborted) {
+      if (isWallClockCapAbort(input.abortSignal)) {
+        return {
+          decision: 'sufficient',
+          reason: 'The wall-clock cap was reached before the Coverage Review completed.',
+          reSpinNumber: input.reSpinNumber,
+        };
+      }
+      throw abortReason(input.abortSignal);
+    }
+    console.warn(`[deep-research] coverage review failed: ${String(err)}`);
   }
 
   return {

@@ -22,6 +22,27 @@
       "when": 1792764872240,
       "tag": "0002_rainy_sunset_bain",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1792764873240,
+      "tag": "0003_run_id_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1792764874240,
+      "tag": "0004_message_order",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1792764875240,
+      "tag": "0005_record_order",
+      "breakpoints": true
     }
   ]
 }

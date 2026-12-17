@@ -77,7 +77,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   console.log(`🌊 [waterfall] chat/completions — model: ${body.model}`);
 
-  const result = await runWaterfall(body);
+  const result = await runWaterfall(body, { signal: request.signal });
 
   if (isWaterfallError(result)) {
     const httpStatus =

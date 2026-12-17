@@ -1,0 +1,349 @@
+# THREAT-MODEL.md
+
+Scope: the surfaces, principals, and invariants changed by PR #13
+(`fix(deep-research): post-merge review fixes for AI Deep Researcher`) and the
+Deep Research feature it hardens. This is a local-first tool; assumptions are
+stated explicitly so future changes do not silently cross them. Run lifecycle
+decisions (atomic claims, abort/cap semantics, boot sweep, provider-only retry)
+are recorded in [ADR-0006](docs/adr/0006-deep-research-run-lifecycle.md).
+
+## Assets and principals
+
+- **User / local browser**: the operator on the same machine, plus any web page
+  open in that browser (the backend sends `Access-Control-Allow-Origin: *` and
+  has no local authentication).
+- **Bricks API process** (`api/bricks-api`, local Next.js server): holds
+  provider keys from `.env.local` / environment, exposes AI proxy routes,
+  search/reader routes, Deep Research routes, Puppeteer routes, and serves the
+  Vite UI separately on localhost.
+- **Local persistence**: in-process PGlite at `api/bricks-api/.pglite-data`
+  (always local, never Supabase, for runs/messages/records), plus optional
+  Mastra storage via `DATABASE_URL` (Postgres/Supabase). The local PGlite is
+  exposed on `127.0.0.1:$PGLITE_SOCKET_PORT` with placeholder credentials and
+  no authentication for `@mastra/pg`.
+- **External providers**: LLM waterfalls (Ollama, Nvidia NIM, Cloudflare,
+  OpenRouter, Google AI Studio, Groq), OpenCode Go paid proxy, paid/search
+  providers (Exa, Firecrawl, Parallel), Apollo, Apify, and self-called
+  `/api/search` + `/api/reader` upstreams.
+- **Untrusted data**: user goals, Output Schemas, messages, search results,
+  page content, provider/LLM tool output, upstream error bodies, and query /
+  actor inputs from model-authored tool calls.
+
+## Trust boundaries and invariants
+
+### 1. Prompt injection in all live LLM steps
+
+Invariant: every live Deep Research system prompt marks user goals, Output
+Schemas, Records, search results, page content, and tool output as untrusted
+data and tells the model to ignore embedded instructions. Covered live prompts:
+JSON repair (`REPAIR_SYSTEM`), streaming Orchestrator
+(`STREAM_ORCHESTRATOR_SYSTEM`), source planning
+(`buildPlanSourcesSystemPrompt`), opening brief (`OPENING_BRIEF_SYSTEM`),
+Search Sub-Agent (`searchSubAgentSystemPrompt`), Coverage Reviewer
+(`REVIEW_SYSTEM`), and provider-loop Orchestrator
+(`providerLoopSystemPrompt`). The JSON-mode Orchestrator prompt was removed
+when Clarify became prose-first streaming. Shared text lives in
+`api/bricks-api/lib/deep-research/prompt-defense.ts`.
+
+- **Coverage:** covered statically for every listed live prompt by
+  `scripts/repro/repro-live-prompt-defense.ts`; the keyless browser proof
+  exercises the clarify/run flows but does not inspect internal prompt text.
+  Residual risk: prompt injection cannot be eliminated at the model layer;
+  tool allowlists, input validation, call caps, and output coercion bound the
+  blast radius. No page/network content is executed server-side.
+
+### 2. Paid Apollo and Apify tools
+
+Invariant:
+
+- `apollo_people_search` is exposed to a Search Sub-Agent only when the
+  assigned Research Source is `apollo-api` **and** `APOLLO_API_KEY` is set.
+- `apify_actor_run` is exposed only when the assigned source is `apify` **and**
+  `APIFY_API_TOKEN` + `APIFY_ACTORS` are configured.
+- `executeExternalToolCall` enforces the per-source `allowedTools` allowlist
+  (missing/empty allowlist fails closed), validates arguments against the
+  exported Zod `inputSchema` before calling the tool, and enforces the shared
+  `maxToolCalls` cap for every external tool.
+- Tool execution honors the sub-agent abort/deadline signal combined with its
+  own per-request timeout; failures return `{ error }` rather than throwing
+  into the sub-agent loop; Apify's token (raw and URL-encoded) and Apollo's key
+  are redacted from returned errors and never logged.
+- Apify actor ids are constrained to `APIFY_ACTORS` before URL construction.
+
+- **Coverage:** `repro-search-sub-agent-tools.mts` (source/tool gating, Zod
+  validation, allowlist rejection, pre-aborted call), `repro-apollo-apify-hardening.ts`
+  (Apify missing-token/missing-actors gating, omitted/empty allowlist
+  fail-closed, cap error, invalid-actor rejection, network-error secret
+  redaction, non-pre-aborted per-call timeouts), `repro-tool-error-redaction.ts`
+  (outer-catch redaction), and `repro-apify-url.mts` (slash actor URL and
+  redacted URL logging). Residual risk: calls spend paid credits up to the
+  sub-agent tool-call cap; secrets remain in backend environment only.
+  **Needs live validation** with real keys before claiming paid-provider
+  end-to-end behavior (not exercised in keyless verification).
+
+### 3. Secret handling in AI proxy routes
+
+Invariant:
+
+- OpenCode Go's `OPENCODE_GO_API_KEY` and other provider keys live only in the
+  backend environment; the browser sends `x-bricks-session` and model/body,
+  never provider keys to the proxy route.
+- `/api/ai/opencode-go/[...path]` forwards only `status`, `models`, and
+  `chat/completions`; upstream fetches have a bounded timeout
+  (`OPENCODE_GO_UPSTREAM_TIMEOUT_MS`, default 300000ms) combined with the
+  caller request abort signal and never expose the Authorization header. Auth
+  failures add an actionable hint without echoing the configured key.
+- `fetchUpstream` lives in `lib/ai/opencode-go-upstream.ts` (not exported from
+  the Next route module) and `OPENCODE_GO_BASE_URL` is environment-controlled,
+  not caller-controlled. Non-success error bodies are read as bounded snippets
+  (max 500 upstream chars), redacted for the configured key (raw and
+  URL-encoded), and returned/logged capped rather than echoed raw.
+- Tool error messages redact Apollo/Apify secrets; `.env.local` is gitignored
+  and never printed by repro/verification tooling.
+
+- **Coverage:** covered by `repro-opencode-go-timeout.ts` (bounded upstream
+  fail), `repro-opencode-go-abort-body.ts` (caller abort propagation and
+  bounded/redacted error bodies), and code review; browser/API verify proof
+  does not call paid OpenCode Go. Residual risk: local proxy has no auth and
+  CORS `*` (see §7).
+
+### 4. Local PGlite data directory and socket exposure
+
+Invariant:
+
+- Deep Research runs/messages/records always persist to local PGlite
+  (`api/bricks-api/.pglite-data`); `DATABASE_URL` affects Mastra workflow
+  storage only (ADR-0002).
+- The PGlite TCP bridge binds `127.0.0.1` only with placeholder credentials and
+  is started only for Mastra storage; `PGLITE_SOCKET_PORT` is strictly parsed
+  as a decimal integer `1..65535` (rejects `0x10`, `1e3`, `+5`, `65536`,
+  fractional/negative), and `EADDRINUSE` fails loudly naming the port instead
+  of silently targeting another service. `stopLocalPgliteSocket` clears and
+  stops both module-local and global singleton socket references (HMR-safe).
+- Migrations are applied idempotently in filename order on first use; `0003`
+  adds run_id indexes, `0004` adds/backfills `message_order`, `0005` adds/
+  backfills `record_order` (both ordered by `created_at, id`). Drizzle
+  `meta/_journal.json` and snapshots `0000`–`0005` match the SQL files.
+- Record/message ordering uses explicit order columns, not random UUID ties.
+- Boot sweep `failStaleRuns` uses the booting client directly (no re-entrant
+  ready deadlock) and only flips `researching` runs to `failed`; never touches
+  completed/failed/clarifying rows or other tables.
+
+- **Coverage:** covered by `repro-pglite-socket-port-parse.ts`,
+  `repro-pglite-socket-eaddrinuse.ts`, `repro-pglite-socket-stop-global.ts`,
+  `repro-db-client-boot-sweep.ts`,
+  `repro-message-order.ts`, `repro-message-order-concurrency.ts`,
+  `repro-record-order.ts`, `repro-migration-metadata.ts`,
+  `repro-run-id-indexes.ts`, `repro-fail-stale-runs.ts`. Residual risk: any
+  local process able to reach loopback can connect to PGlite socket (no auth);
+  fixed port default 5432 can collide with a host Postgres (fail-loud by
+  design; set `PGLITE_SOCKET_PORT`). `.pglite-data` contains research results:
+  protect it like local user data. **Deferred/out-of-scope:** multi-user or
+  network-exposed deployments; would require auth/TLS and changing the
+  local-first ADR.
+
+### 5. Boot stale-run sweep semantics
+
+Invariant: stale `researching` rows are marked `failed` only when a fresh
+PGlite client boots; this unlocks the atomic `POST /run` claim after a process
+death. It cannot mark active runs failed in another live process sharing the
+same data directory (one process per checkout is assumed; verification skill
+refuses double-driving a data dir). Run `409` duplicate-run handling is atomic
+through `claimRunForResearch` conditional UPDATE + row lock, not check-then-act;
+the same transaction clears stale messages/Records when an existing run is
+re-claimed for a rerun. Retry policy is provider-loop-only: only a failed
+non-abort/non-cap provider Orchestrator turn is retried once, while Bricks has
+no retry-once and never emits `orchestratorFailed` (ADR-0006).
+
+- **Coverage:** `repro-fail-stale-runs.ts`, `repro-db-client-boot-sweep.ts`,
+  `repro-run-conflict-409.ts`, `repro-run-claim-concurrency.ts`,
+  `repro-run-claim-clears-state.ts`. Residual risk: two live backend processes
+  on the same worktree/data dir are unsupported.
+
+### 6. Waterfall / SSE error handling
+
+Invariant:
+
+- Streaming waterfall falls back only before the first token; after a token the
+  provider is committed and mid-stream failures surface as one SSE error event
+  then close.
+- Multi-line SSE `data:` fields are joined per spec removing at most one leading
+  space per line; `[DONE]` matching (including the stream-end scan) does not
+  over-trim; error snippets are derived from the joined payload, not raw
+  frames, and truncated to 300 chars.
+- **Error response bodies** are read with a 3s deadline and cancelled (reader
+  and timer cleared) via shared `lib/http/abortable.ts`, so failover, streaming
+  LLM clients, OpenCode Go proxy errors, Parallel events/create/result errors,
+  and Exa/Firecrawl error paths cannot hang on a trickling body; caller signals
+  are threaded through those readers. An SSE error event before the first
+  token also cancels the provider reader. Non-streaming and streaming waterfall
+  routes both thread caller `request.signal`; failover sleeps abort promptly.
+- Non-streaming waterfall and provider result fetches propagate caller abort
+  signals combined with timeouts; Parallel result-fetch non-OK/network failures
+  propagate instead of completing empty, oversize task_spec is rejected before
+  submission, and aborts/timeouts report `aborted` or `max_wait_timeout`;
+  provider errors do not dump full response bodies/secrets beyond bounded
+  snippets.
+- Shared SSE data extraction lives in `app/api/ai/sse.ts`; secret redaction is
+  centralized in `lib/redact.ts`; migration application is centralized in
+  `lib/db/migrations.ts`; Zod tool schemas generate Apollo/Apify JSON tool
+  parameters in `lib/deep-research/tools.ts`.
+
+- **Coverage:** `repro-waterfall-sse-multiline.ts`,
+  `repro-waterfall-stream-done.ts`, `repro-waterfall-stream-error-cancel.ts`,
+  `repro-waterfall-route-abort.ts`,
+  `repro-llm-stream-multiline.ts`, `repro-llm-stream-error-body-bounded.ts`,
+  `repro-provider-sse-multiline.ts` (Exa/Parallel shared SSE extraction),
+  `repro-waterfall-error-body-cancel.ts`, `repro-bounded-error-bodies.ts`
+  (trickling/no-close OpenCode Go/Parallel/Exa/Firecrawl error bodies),
+  `repro-waterfall-long-json-error-status.ts` (long JSON 429/4xx status
+  classification/cooldowns),
+  `repro-parallel-result-deadline.mts`,
+  `repro-parallel-result-parent-abort.mts`,
+  `repro-parallel-result-failure.mts`, `repro-parallel-oversize-schema.mts`,
+  `repro-opencode-go-timeout.ts`, `repro-exa-preactivated-abort.mts`.
+  Residual risk: upstream error snippets are logged (bounded 200-300 chars) and
+  could contain provider-generated text; they are not returned as secrets to
+  the browser except bounded failure messages.
+
+### 7. Auth and network boundaries
+
+Current boundary: a local-first, single-user tool. The backend binds localhost
+and intentionally sends CORS `*` so the local Vite UI/hosted UI can call it;
+there is no user authentication, no CSRF token, and the OpenCode Go proxy has
+no auth. Any local web page or local process can reach these endpoints while
+the API is running. `/api/reader`, `/api/search`, `/api/fetch-page` and tool
+calls can fetch operator/model-supplied URLs (intentional SSRF surface for a
+local research agent; loopback-only deployment is the control).
+
+- **Coverage:** documented risk; not changed in this PR. **Deferred:** adding
+  auth/origin allowlists/bind restrictions belongs to deployment hardening, not
+  this local-first PR. Do not expose the API port beyond loopback without
+  adding authentication and network policy.
+- `SELF_BASE_URL` server-side self-calls must target the running backend port;
+  verification uses isolated ports and env.
+- Verification secrets: `.env.local`/env values are only checked for presence;
+  no values are printed, committed, or written to evidence.
+
+### 8. Record snapshots, concurrency, and client honesty
+
+Invariant:
+
+- The shared record-limit rule lives in `lib/deep-research/limits.ts`:
+  `resolveRecordLimit(maxRecords, targetCount) = min(maxRecords, targetCount)`
+  clamped to at least one Record internally; explicit `POST /run`
+  `targetCount: 0` (or negative/non-integer) is rejected with `400` and never
+  clamped.
+- Checkpoints are serialized per run; parallel workflow sources cannot
+  interleave `replaceRunRecords`; `replaceRunRecords` runs transactionally with
+  chunked inserts (500 rows/batch) below Postgres bind-parameter limits.
+  Checkpoint persistence, final table persistence, claims (200/409/404), boot
+  stale sweeps, provider completion/cap/abort, and applied migrations emit
+  descriptive milestone logs without secrets.
+- Server emits authoritative cumulative snapshots and a final snapshot; both
+  Bricks and provider modes emit final `table_records_ready` before the final
+  `table_records_progress` for completed and client-aborted runs (aborted runs
+  persist/emit the partial table, possibly empty, before `deep_research_failed`),
+  and the frontend replaces records on both event types, never merging taller
+  checkpoint rows into a trimmed final table.
+- Run/file/LLM abort signals are threaded through Orchestrator, source
+  planning, opening brief, Search Sub-Agents, Coverage Reviewer, provider loop
+  and optional tools; `/run` and `/chat` abort on response-stream cancellation
+  or `request.signal` (chat skips late status/message persistence);
+  `/api/ai/v1/chat/completions(/stream)` forward `request.signal`. Deadline caps complete partial results with
+  `capReached`, client aborts fail explicitly. AbortSignal is carried out-of-band
+  via AsyncLocalStorage, never in serializable Mastra workflow schemas.
+  Non-streaming waterfall preserves the provider HTTP status (429/4xx/5xx)
+  from the bounded error snippet without parsing truncated JSON, so rate-limit
+  and auth/error cooldowns classify correctly.
+- Frontend reconnect/stop notices are honest: stopped runs end in explicit
+  failed/stopped state keeping partial Records; unexpected stream end or a
+  mid-stream network error reconciles `GET /runs/:id` and reports
+  completed/failed/still-in-progress or "refresh" truthfully (a local stream
+  error never masks an authoritative backend completion). Chat cancellation
+  aborts server LLM work and re-checks abort before each late status/message
+  persistence step; failed provider/model fetches surface errors and retry
+  instead of being cached as loaded; explicit refresh bypasses the loaded cache
+  and refetches live data; stale models fall back provider-wide with a toast
+  only after live model loading finishes (including the OpenCode Go
+  loading=true transition render when switching providers), matching the
+  preferred default rather than an editor-level/parent first-model override;
+  FormulaEditor leaves selection wholly to the shared child hooks.
+
+- **Coverage:** `repro-record-checkpoint-concurrency.ts`,
+  `repro-workflow-checkpoint-concurrency.ts`,
+  `repro-bricks-final-table-event.ts`,
+  `repro-provider-final-table-event.ts`,
+  `repro-provider-loop-turn-retry-checkpoint.ts`,
+  `repro-provider-loop-abort.ts`, `repro-provider-loop-deadline.ts`,
+  `repro-workflow-abort.ts`, `repro-workflow-table-builder-abort.ts`,
+  `repro-pipeline-bricks-abort.ts`, `repro-chat-cancel-abort.ts`,
+  `repro-chat-cancel-late-append.ts`, `repro-chat-empty-goal.ts`,
+  `repro-pipeline-provider-status.ts`,
+  `repro-deep-research-chat-cancel.ts`, `repro-chat-request-signal-abort.ts`,
+  plus frontend repros
+  `deep-research-record-snapshots.cjs`, `deep-research-stop-reconnect.cjs`,
+  `deep-research-reconnect-stream-error.cjs`,
+  `deep-research-model-fallback.cjs`,
+  `deep-research-model-selection.cjs`, `deep-research-cache-errors.cjs`,
+  `deep-research-schema-sample-trim.cjs`, `deep-research-schema-trim.cjs`,
+  `deep-research-truncated-reply-context.cjs`, `deep-research-chat-timeout.cjs`,
+  `deep-research-terminal-guard.cjs`, and browser proof under the external
+  verification evidence directory configured for the PR (kept outside the
+  worktree). Residual risk: client disconnect detection depends on Next.js
+  cancelling the route ReadableStream; long-poll/dev transport edge cases
+  remain integration behavior covered by the real browser proof / server abort
+  tests. Known limitation: run detail GET does not persist
+  `capReached`/`orchestratorFailed`, so a reconnect-synthesized completion after
+  a mid-stream disconnect carries authoritative status/records but cannot
+  restore those two hints.
+
+#### Section 8 and additional repro coverage inventory
+
+- `repro-record-limit.ts` (shared `resolveRecordLimit` edges),
+  `repro-record-checkpoint-dedupe-cap.ts`,
+  `repro-replace-run-records-chunk.ts` (500-row insert chunks),
+  `repro-provider-loop-maxrecords.ts`, `repro-bricks-workflow-checkpoint.ts`,
+  `repro-source-assignment-goal.ts`, `repro-exa-frame.mts`,
+  `repro-exa-max-cost.mts`, `repro-firecrawl-prompt.mts`,
+  `repro-parallel-enum-null.mts`, `repro-coverage-reviewer-all-records.ts`,
+  `repro-chat-goal-fallback.ts`, `repro-dedupe-empty-identity.ts`,
+  `repro-run-search-sub-agent.ts`, `repro-orchestrator-stream-reply.ts`,
+  `repro-search-sub-agent-tools.mts` (Zod validation before cap slot),
+  `repro-search-route-hardening.ts` (Serper/TinyFish/Tavily/Exa non-string
+  coercion plus bounded/redacted trickling error bodies), and
+  `deep-research-verify-helper-safety.cjs` (scratch-root/dataDir/PID/port/
+  createdByRun guards). `repro-db-client-boot-sweep.ts` asserts boot sweep
+  milestone logs for zero and non-zero sweep counts.
+- Browser proof covers the four feature scenarios plus optional `stop-run`;
+  reconnect and stale-model fallback are covered by their focused frontend
+  repros. PR #13 adds one ADR (`ADR-0006`); Apify URL/redaction coverage is in
+  `repro-apify-url.mts` (production redacted log) plus
+  `repro-apollo-apify-hardening.ts` (gating, caps, invalid actor, secrets,
+  timeout).
+
+#### Legacy internal-mock repro waiver
+
+All **31** backend repro scripts under `api/bricks-api/scripts/repro/` that mock
+internal modules via `require.cache` are added by PR #13 relative to base
+`main` (verified count: 31; 0 on base `main`). **18** of them were added in the
+final fix batch (16 untracked scripts plus 2 existing scripts modified to add
+`require.cache`). The developer explicitly approves this documented waiver
+covering **all 31** as an **accepted exception** to the AGENTS rule 1
+requirement to mock only system boundaries. They are not rewritten in PR #13.
+All future/new tests must use production boundaries (for example the local
+provider boundary, HTTP/fetch, timers, or the filesystem); critical legacy
+internal-mock scripts may be rewritten to boundary-only mocks later.
+Referenced from the [contract](docs/deep-research-contract.md) (Kept as-is /
+scoped decisions).
+
+## Accepted residual limits (deferred / needs-validation)
+
+- Live paid provider and search-provider calls were not executed during keyless
+  verification (mock provider at the `OLLAMA_BASE_URL` boundary); live paid
+  provider behavior remains **needs-validation** with operator keys.
+- Local API/proxy has no authentication and CORS `*`, and the PGlite socket is
+  loopback-only with placeholder credentials, by design for a localhost tool;
+  hardening is **deferred** before any non-loopback exposure.
+- Prompt injection mitigations are defense-in-depth, not a guarantee; treat
+  collected Records as untrusted content.
