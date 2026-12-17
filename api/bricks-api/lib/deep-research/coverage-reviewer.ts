@@ -9,7 +9,7 @@
  * catches that. The run's re-spin cap bounds cost.
  */
 
-import { coverageInterruptionReason } from './deadline-signal';
+import { coverageInterruptionReason } from './signals';
 import { getDeepResearchModelCandidates } from './env';
 import { waterfallJson } from './llm';
 import { outputSchemaForPrompt } from './output-schema';

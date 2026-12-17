@@ -19,11 +19,6 @@ import {
   type OpenAiToolDefinition,
 } from './llm';
 import { getSelfBaseUrl } from './env';
-import {
-  interruptionErrorMessage,
-  isStoppedAbort,
-  isWallClockAbort,
-} from './deadline-signal';
 import { emitRunEvent } from './event-bus';
 import {
   addedSchemaFields,
@@ -31,7 +26,14 @@ import {
   outputSchemaForPrompt,
 } from './output-schema';
 import { UNTRUSTED_DATA_RULES } from './prompt-defense';
-import { combinedSignal, remainingMs, WALL_CLOCK_CAP_MESSAGE } from './signals';
+import {
+  combinedSignal,
+  interruptionErrorMessage,
+  isStoppedAbort,
+  isWallClockAbort,
+  remainingMs,
+  WALL_CLOCK_CAP_MESSAGE,
+} from './signals';
 import {
   apifyActorRunInputSchema,
   apifyActorRunParameters,

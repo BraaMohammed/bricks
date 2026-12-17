@@ -30,7 +30,9 @@ Backend base URL: `SELF_BASE_URL` (server-to-server) and the frontend's
   LLM/tool work and marks the run `failed` with the explicit
   `"Deep Research Run stopped by the client"` / stopped notice. User Stop in the
   UI ends in an explicit failed/stopped state and keeps Records collected so
-  far for review.
+  far for review; this applies to new runs and continuations alike (the UI
+  never flips a stopped run to results_review/completed while the backend fails
+  the client abort).
 - **Server snapshots are authoritative**: `table_records_progress` carries the
   cumulative deduped Records snapshot (ordered list, capped by the shared
   limit). The Bricks new-run workflow and provider loop emit
@@ -78,9 +80,8 @@ Response headers are `text/event-stream`. Events:
 | event | payload |
 |---|---|
 | `clarifier_token_delta` | `{ text }` |
-| `chat_done` | `{ event: "chat_done", runId, reply: { kind: "clarification", text } \| { kind: "output_schema_proposal", text, outputSchema } }` |
+| `chat_done` | `{ event: "chat_done", runId, reply, messages? }`; `reply` is one of the four kinds below; `messages` is present only on a new-run split |
 | `chat_failed` | `{ error }` |
-
 
 `reply` is one of:
 
@@ -109,8 +110,10 @@ When the Orchestrator chooses `new_run` for an existing conversation:
    the new run; dismissing calls `DELETE /api/deep-research/runs/[id]` to
    discard the empty draft and reports a toast if the cleanup request fails.
 
-For an existing run with Records or a `completed` status, the reply is exactly
-one continuation mode. This includes legacy runs whose stored schema has zero
+For an existing run with Records or a `completed` status, the reply is one of
+`clarification`, `more_records` or `enrich_records` (`output_schema_proposal`
+is returned only for a new-run split's proposal, never to replace an existing
+table's schema). This includes legacy runs whose stored schema has zero
 Identity Columns. `more_records`, `enrich_records` and `clarification` never
 change the stored schema, status or Records; the client auto-runs approved
 `more_records`/`enrich_records` through `/run`. `clarification` never regresses
@@ -274,12 +277,12 @@ retryable provider failures fail the run explicitly with `deep_research_failed`.
 Client abort finalizes and emits the authoritative `table_records_ready` + final
 `table_records_progress` snapshot (Bricks new-run workflow and provider modes),
 then emits `deep_research_failed` with the explicit stopped-by-client error.
-
-mode and round. The frontend replaces its displayed Records with that snapshot
-(after display normalization), updates the displayed record total from the
-snapshot length so continuation banners stay aligned after partial progress or
-stop, and does not re-derive dedupe or enrichment joins. A Record's keys are
-the approved Output Schema field names.
+Provider mode always persists and emits that final authoritative table
+(including empty) with `table_records_ready` before final
+`table_records_progress` on every exit, including zero-turn pre-aborted,
+first-turn-aborted, orchestrator-failure-before-completed-turn and
+target-met-at-start exits; every intermediate provider progress snapshot also
+obeys the shared record limit.
 
 Caps and failure semantics:
 

@@ -13,8 +13,6 @@
  * Orchestrator turn streaming.
  */
 
-import * as repository from './repository';
-import { createDeadlineSignal } from './deadline-signal';
 import { getDeepResearchCaps } from './env';
 import { resolveRecordLimit } from './limits';
 import { projectRecordsToSchema } from './output-schema';
@@ -22,7 +20,6 @@ import { moreRecordsTargetMet } from './provider-round';
 import { executeProviderRoundCalls } from './provider-loop/calls';
 import { emitProviderCoverageSummary } from './provider-loop/coverage';
 import {
-  emitTargetMetSnapshot,
   evaluateTurnLimits,
   streamProviderOrchestratorTurn,
 } from './provider-loop/orchestrator-stream';
@@ -34,6 +31,7 @@ import {
   parseToolCall,
   providerLoopSystemPrompt,
 } from './provider-loop/prompts';
+import { persistProviderSnapshot } from './provider-loop/persistence';
 import {
   applyProviderRoundResults,
   buildProviderProgressState,
@@ -46,8 +44,8 @@ import type {
 } from './provider-loop/types';
 import { getSearchProvider } from './search-providers/registry';
 import { resolveContinuationMode } from './run-mode';
-import { isWallClockCapAbort } from './signals';
-import { emitFinalTableSnapshots, persistFinalTable } from './table-builder';
+import { combinedSignal, isWallClockAbort } from './signals';
+import { emitFinalTableSnapshots } from './table-builder';
 
 export { MAX_PROVIDER_CONSECUTIVE_RETRYABLE_FAILURES } from './provider-loop/retry-streak';
 export { providerLoopSystemPrompt } from './provider-loop/prompts';
@@ -71,7 +69,7 @@ async function runProviderOrchestratorTurnWithRetry(
     !context.input.signal?.aborted &&
     (context.signal.aborted ||
       Date.now() >= context.deadline ||
-      isWallClockCapAbort(context.signal));
+      isWallClockAbort(context.signal));
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -158,7 +156,7 @@ export async function runProviderLoop(
   const adapter = getSearchProvider(input.providerId);
   const caps = getDeepResearchCaps();
   const deadline = Date.now() + caps.maxWallClockMs;
-  const deadlineSignal = createDeadlineSignal(deadline, input.signal);
+  const deadlineSignal = combinedSignal(deadline, input.signal);
   const levelLabel =
     adapter.levels().find((level) => level.id === input.providerLevel)?.label ??
     input.providerLevel;
@@ -169,6 +167,7 @@ export async function runProviderLoop(
     mode: requestedMode,
     targetCount: input.targetCount,
   };
+  const recordLimit = resolveRecordLimit(caps.maxRecords, input.targetCount);
   let sequence = 0;
   const baseContext = {
     input,
@@ -218,9 +217,8 @@ export async function runProviderLoop(
         capReached = true;
         break;
       }
-      if (moreRecordsTargetMet(mode, acceptedRecords.length, input.targetCount)) {
+      if (moreRecordsTargetMet(mode, acceptedRecords.length, recordLimit)) {
         targetMet = true;
-        emitTargetMetSnapshot(input.runId, acceptedRecords, searchCalls);
         break;
       }
       // Keep the Orchestrator's view of the accepted table current while the
@@ -311,28 +309,13 @@ export async function runProviderLoop(
       turnCount,
     });
 
-    const recordLimit = resolveRecordLimit(caps.maxRecords, input.targetCount);
     const finalRecords = acceptedRecords.slice(0, recordLimit);
     const providerState = buildProviderProgressState(
       context,
       latestContinuationId,
     );
-    if (turnCount > 0 || searchCalls > 0) {
-      if (typeof repository.saveRunProgress === 'function') {
-        await repository.saveRunProgress(
-          input.runId,
-          finalRecords,
-          providerState,
-        );
-      } else {
-        await persistFinalTable(
-          input.runId,
-          finalRecords,
-          'provider final table',
-        );
-      }
-      emitFinalTableSnapshots(input.runId, finalRecords);
-    }
+    await persistProviderSnapshot(input.runId, finalRecords, providerState);
+    emitFinalTableSnapshots(input.runId, finalRecords);
 
     if (abortedByClient) {
       console.info(

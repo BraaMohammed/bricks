@@ -143,6 +143,7 @@ interface ParallelScenario {
   onEventsRequest?: () => void;
   roundToolCallCounts?: number[];
   roundToolArgs?: Array<Record<string, unknown> | undefined>;
+  orchestratorStatus?: number;
 }
 
 export function installParallelFetch(scenario: ParallelScenario) {
@@ -160,6 +161,15 @@ export function installParallelFetch(scenario: ParallelScenario) {
           : input.url;
     if (url.includes('/api/ai/v1/chat/completions/stream')) {
       orchestratorCalls += 1;
+      if (scenario.orchestratorStatus && scenario.orchestratorStatus >= 400) {
+        return new Response(
+          JSON.stringify({ error: { message: 'orchestrator unavailable' } }),
+          {
+            status: scenario.orchestratorStatus,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
       if (scenario.hangOrchestrator) return rejectOnAbort(init);
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<
         string,

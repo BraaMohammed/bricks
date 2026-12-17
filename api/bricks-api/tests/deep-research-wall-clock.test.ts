@@ -5,7 +5,7 @@ import path from 'node:path';
 import { closeDbClient } from '../lib/db/client';
 import { runBricksContinuation } from '../lib/deep-research/bricks-continuation';
 import { reviewCoverage } from '../lib/deep-research/coverage-reviewer';
-import { WallClockTimeoutError } from '../lib/deep-research/deadline-signal';
+import { WallClockTimeoutError } from '../lib/deep-research/signals';
 import {
   registerRunListener,
   unregisterRunListener,

@@ -475,13 +475,25 @@ async function testContinuationSnapshotAndStopUpdateBannerTotal(): Promise<void>
   );
   afterSnapshot.stopRun();
   const stopped = useDeepResearchStore.getState();
-  assert.equal(stopped.phase, 'results_review');
+  assert.equal(
+    stopped.phase,
+    'failed',
+    'stopping a continuation ends in the explicit failed/stopped state',
+  );
+  assert.equal(stopped.runStatus, 'failed');
+  assert.match(String(stopped.error), /stopped by the user/i);
+  assert.match(String(stopped.error), /7 records/i);
+  assert.equal(
+    stopped.records.length,
+    7,
+    'partial Records remain available after stopping a continuation',
+  );
   const doneCount =
     stopped.totalRecords !== null ? stopped.totalRecords : stopped.records.length;
   assert.equal(
     doneCount,
     7,
-    'stopping a more_records continuation leaves banner and table counts aligned',
+    'stopping a continuation keeps the banner and table counts aligned',
   );
   useDeepResearchStore.setState({
     phase: 'idle',

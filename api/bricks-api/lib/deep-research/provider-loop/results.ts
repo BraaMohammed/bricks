@@ -1,11 +1,12 @@
 import { emitRunEvent } from '../event-bus';
 import type { OpenAiMessage, OpenAiToolCall } from '../llm';
+import { resolveRecordLimit } from '../limits';
 import { foldProviderRound } from '../provider-round';
-import * as repository from '../repository';
 import type {
   DeepResearchProviderState,
   ResearchRecord,
 } from '../types';
+import { persistProviderSnapshot } from './persistence';
 import { trackConsecutiveRetryableFailures } from './retry-streak';
 import type {
   ProviderRunContext,
@@ -77,6 +78,10 @@ export async function applyProviderRoundResults(options: {
     options.outcomes,
     options.messages,
   );
+  const recordLimit = resolveRecordLimit(
+    context.caps.maxRecords,
+    context.input.targetCount,
+  );
   const folded = foldProviderRound(
     {
       records: options.acceptedRecords,
@@ -86,7 +91,7 @@ export async function applyProviderRoundResults(options: {
     options.outcomes,
     context.mode,
     context.input.outputSchema,
-    context.input.targetCount,
+    recordLimit,
   );
   const partialStopReason = options.outcomes.find(
     (outcome) => outcome.partialStopReason,
@@ -103,15 +108,11 @@ export async function applyProviderRoundResults(options: {
       context,
       folded.latestContinuationId,
     );
-    if (typeof repository.saveRunProgress === 'function') {
-      await repository.saveRunProgress(
-        context.input.runId,
-        folded.records,
-        providerState,
-      );
-    } else {
-      await repository.replaceRunRecords(context.input.runId, folded.records);
-    }
+    await persistProviderSnapshot(
+      context.input.runId,
+      folded.records,
+      providerState,
+    );
     emitRunEvent(context.input.runId, {
       event: 'table_records_progress',
       count: folded.records.length,

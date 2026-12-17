@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { NextRequest } from 'next/server';
+import { POST as runRoute } from '../app/api/deep-research/run/route';
 import { closeDbClient } from '../lib/db/client';
 import { runBricksContinuation } from '../lib/deep-research/bricks-continuation';
 import {
@@ -42,6 +44,7 @@ import {
   schema,
   schemaWithField,
   seedCompletedRun,
+  sseEvents,
 } from './helpers/route-harness';
 const originalEnv = {
   DEEP_RESEARCH_MODEL: process.env.DEEP_RESEARCH_MODEL,
@@ -697,10 +700,170 @@ async function testEarlyBreakEmitsCoverageCompleted(): Promise<void> {
 }
 
 
+async function testLegacyRunCancelHoldsLockThroughAbortFinalization(): Promise<void> {
+  const runRow = await createRun('Find coffee roasters');
+  const originalFetch = globalThis.fetch;
+  let llmCalls = 0;
+  let markFetchStarted: (() => void) | undefined;
+  const fetchStarted = new Promise<void>((resolve) => {
+    markFetchStarted = resolve;
+  });
+  globalThis.fetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    if (url.includes('/api/ai/v1/chat/completions/stream')) {
+      llmCalls += 1;
+      markFetchStarted?.();
+      return await new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        const fail = () => {
+          // Keep abort finalization in flight long enough to observe the lock.
+          setTimeout(
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            200,
+          );
+        };
+        if (signal?.aborted) {
+          fail();
+          return;
+        }
+        signal?.addEventListener('abort', fail, { once: true });
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+  try {
+    const makeRequest = () =>
+      new NextRequest('http://localhost:3000/api/deep-research/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ runId: runRow.id, outputSchema: schema }),
+      });
+    const response = await runRoute(makeRequest());
+    assert.equal(response.status, 200);
+    assert.ok(response.body);
+    await Promise.race([
+      fetchStarted,
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error('LLM fetch did not start')), 3_000),
+      ),
+    ]);
+    assert.ok(llmCalls >= 1, 'legacy run started LLM work before cancel');
+    const reader = response.body.getReader();
+    await reader.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const overlapping = await runRoute(makeRequest());
+    assert.equal(
+      overlapping.status,
+      409,
+      'overlapping legacy /run during abort finalization must be rejected',
+    );
+    const body = (await overlapping.json()) as { error?: string };
+    assert.match(
+      String(body.error),
+      /already executing/i,
+      'execution lock must stay held until the aborted pipeline finishes',
+    );
+
+    let lockFree = false;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (acquireRunExecution(runRow.id)) {
+        lockFree = true;
+        releaseRunExecution(runRow.id);
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(
+      lockFree,
+      true,
+      'execution lock is released after abort finalization completes',
+    );
+    assert.equal((await getRun(runRow.id))?.status, 'failed');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+async function testPreAbortedProviderRunFinalizesAuthoritativeSnapshots(): Promise<void> {
+  const savedParallelKey = process.env.PARALLEL_API_KEY;
+  process.env.PARALLEL_API_KEY = 'test-key';
+  const provider = installParallelFetch({
+    records: [],
+    status: 'completed',
+    isActive: false,
+  });
+  const runRow = await createRun('Find coffee roasters');
+  const controller = new AbortController();
+  controller.abort(new Error('client stopped before start'));
+  try {
+    const response = await runRoute(
+      new NextRequest('http://localhost:3000/api/deep-research/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          runId: runRow.id,
+          mode: 'new_run',
+          outputSchema: schema,
+          targetCount: 5,
+          searchProvider: 'parallel',
+          providerLevel: 'base',
+          model: 'deepseek-v4-pro',
+        }),
+        signal: controller.signal,
+      }),
+    );
+    assert.equal(response.status, 200);
+    const events = sseEvents(await response.text());
+    const readyIndexes = events
+      .map((event, index) => (event.event === 'table_records_ready' ? index : -1))
+      .filter((index) => index >= 0);
+    assert.equal(
+      readyIndexes.length,
+      1,
+      'pre-aborted provider /run must emit one authoritative table_records_ready',
+    );
+    const ready = events[readyIndexes[0]];
+    assert.deepEqual(ready.records, []);
+    const progressIndexes = events
+      .map((event, index) =>
+        event.event === 'table_records_progress' ? index : -1,
+      )
+      .filter((index) => index >= 0);
+    assert.ok(progressIndexes.length >= 1);
+    assert.ok(
+      readyIndexes[0] < progressIndexes[progressIndexes.length - 1],
+      'table_records_ready must precede final table_records_progress',
+    );
+    assert.ok(
+      events.some((event) => event.event === 'deep_research_failed'),
+      'pre-aborted provider /run must fail explicitly',
+    );
+    assert.deepEqual(await getRunRecords(runRow.id), []);
+    assert.equal((await getRun(runRow.id))?.status, 'failed');
+    assert.equal(provider.calls().orchestratorCalls, 0);
+    assert.equal(provider.calls().createCalls, 0);
+  } finally {
+    provider.restore();
+    if (savedParallelKey === undefined) delete process.env.PARALLEL_API_KEY;
+    else process.env.PARALLEL_API_KEY = savedParallelKey;
+  }
+}
+
 async function main(): Promise<void> {
   process.env.PGLITE_SOCKET_PORT = String(await freePort());
   try {
     await testRunRouteValidationLockAndPopulatedGuards();
+    await testLegacyRunCancelHoldsLockThroughAbortFinalization();
+    await testPreAbortedProviderRunFinalizesAuthoritativeSnapshots();
     await testEnrichRouteEndToEndAndRetryBaseSchema();
     await testBricksProgressPreservesProviderStateMetadata();
     await testRetriedPopulatedNewRunResumesTowardTarget();

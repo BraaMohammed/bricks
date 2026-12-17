@@ -676,23 +676,13 @@ export const useDeepResearchStore = create<DeepResearchState & DeepResearchActio
       activeAbortController = null;
       if (controller) controller.abort(new Error('Deep Research Run stopped by the user'));
 
-      const { phase, records, transcript, runMode } = get();
+      const { phase, records, transcript } = get();
       if (phase !== 'researching') return;
       const kept =
         records.length > 0
           ? ` ${records.length} record${records.length === 1 ? '' : 's'} collected before stopping were kept.`
           : '';
       const message = `Deep Research Run stopped by the user.${kept}`;
-      if (runMode !== 'new_run' && records.length > 0) {
-        set({
-          phase: 'results_review',
-          runStatus: 'completed',
-          totalRecords: records.length,
-          error: null,
-          transcript: appendStatusItem(transcript, ORCHESTRATOR_AGENT_ID, message),
-        });
-        return;
-      }
       set({
         phase: 'failed',
         runStatus: 'failed',

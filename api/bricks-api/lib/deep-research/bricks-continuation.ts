@@ -2,10 +2,10 @@
 
 import { getDeepResearchCaps } from './env';
 import {
+  combinedSignal,
   coverageInterruptionReason,
-  createDeadlineSignal,
   WALL_CLOCK_BEFORE_COVERAGE_REASON,
-} from './deadline-signal';
+} from './signals';
 import { emitRunEvent } from './event-bus';
 import {
   mergeTableRecords,
@@ -43,7 +43,7 @@ export async function runBricksContinuation(
 ): Promise<{ totalRecords: number }> {
   const caps = getDeepResearchCaps();
   const deadline = Date.now() + caps.maxWallClockMs;
-  const { signal, cleanup } = createDeadlineSignal(deadline, input.signal);
+  const { signal, cleanup } = combinedSignal(deadline, input.signal);
 
   try {
     let accepted = projectRecordsToSchema(

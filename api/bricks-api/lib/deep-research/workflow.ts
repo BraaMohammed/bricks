@@ -20,10 +20,6 @@ import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import { getDeepResearchCaps, getDeepResearchSignal } from './env';
 import { resolveRecordLimit } from './limits';
-import {
-  coverageInterruptionReason,
-  WALL_CLOCK_BEFORE_COVERAGE_REASON,
-} from './deadline-signal';
 import { emitRunEvent } from './event-bus';
 import { createRecordCheckpointer } from './record-checkpoint';
 import { streamOpeningBrief, planResearchSources } from './orchestrator';
@@ -38,7 +34,9 @@ import { buildTable } from './table-builder';
 import {
   abortReason,
   combinedSignal,
-  isWallClockCapAbort,
+  coverageInterruptionReason,
+  isWallClockAbort,
+  WALL_CLOCK_BEFORE_COVERAGE_REASON,
 } from './signals';
 import type { OutputSchema, ResearchRecord } from './types';
 
@@ -129,7 +127,7 @@ const planSourcesStep = createStep({
     const deadline = startedAt + caps.maxWallClockMs;
     const outputSchema = inputData.outputSchema as OutputSchema;
     const capReachedNow = (signal: AbortSignal) =>
-      isWallClockCapAbort(signal) || Date.now() >= deadline;
+      isWallClockAbort(signal) || Date.now() >= deadline;
     let capReached = false;
 
     const { signal, cleanup } = combinedSignal(deadline, clientSignal);
@@ -235,7 +233,7 @@ const researchRoundsStep = createStep({
     const outputSchema = inputData.outputSchema as OutputSchema;
     const maxRounds = caps.maxRespins + 1;
     const capReachedNow = (signal: AbortSignal) =>
-      isWallClockCapAbort(signal) || Date.now() >= inputData.deadline;
+      isWallClockAbort(signal) || Date.now() >= inputData.deadline;
 
     const collected: unknown[] = [];
     const recordLimit = resolveRecordLimit(caps.maxRecords, inputData.targetCount);
@@ -264,7 +262,7 @@ const researchRoundsStep = createStep({
     };
     const emitInterruptionFallback = (round: number): void => {
       const wallClock = Boolean(
-        clientSignal?.aborted && isWallClockCapAbort(clientSignal),
+        clientSignal?.aborted && isWallClockAbort(clientSignal),
       );
       if (clientSignal?.aborted || inputData.deadline - Date.now() < 5_000) {
         if (wallClock || !clientSignal?.aborted) capReached = true;
@@ -390,7 +388,7 @@ const researchRoundsStep = createStep({
         reviewDeadline.cleanup();
       }
       if (clientSignal?.aborted) {
-        if (isWallClockCapAbort(clientSignal)) capReached = true;
+        if (isWallClockAbort(clientSignal)) capReached = true;
         coverage = {
           decision: 'sufficient',
           reason: coverageInterruptionReason(clientSignal),

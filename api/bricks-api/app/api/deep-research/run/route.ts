@@ -385,7 +385,6 @@ async function runLegacyBrickExecution(
 
     cancel() {
       unregisterRunListener(runId);
-      releaseOnce();
       requestSignal?.removeEventListener('abort', onRequestAbort);
       abortController.abort(new Error(CLIENT_ABORT_MESSAGE));
     },

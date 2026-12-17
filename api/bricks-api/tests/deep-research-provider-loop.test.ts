@@ -20,6 +20,7 @@ import {
 import type { ProviderSearchOutcome } from '../lib/deep-research/provider-loop/types';
 import { stopLocalPgliteSocket } from '../lib/deep-research/storage';
 import type {
+  DeepResearchEvent,
   OutputSchema,
   ResearchRecord,
 } from '../lib/deep-research/types';
@@ -596,13 +597,15 @@ async function testRetriedProviderNewRunStopsAndContinuesContext(): Promise<void
     { company: 'Globex', website: 'https://globex.test' },
   ];
 
-  // Target already met on a retried new_run: no provider/LLM call is needed.
+  // Target already met on a retried new_run: no provider/LLM call is needed,
+  // but the authoritative table snapshot still finalizes.
   const noCall = installParallelFetch({
     records: [],
     status: 'completed',
     isActive: false,
   });
-  const noCallRunId = '00000000-0000-4000-8000-000000000001';
+  const noCallRun = await createRun('Find coffee roasters');
+  const noCallRunId = noCallRun.id;
   const noCallListener = await withEvents(noCallRunId);
   try {
     const result = await runProviderLoop({
@@ -631,6 +634,8 @@ async function testRetriedProviderNewRunStopsAndContinuesContext(): Promise<void
       /target was already met/i,
       'provider target-met early exit reports an accurate coverage reason',
     );
+    assertAuthoritativeFinalSnapshots(noCallListener.events, 2);
+    assert.deepEqual(await getRunRecords(noCallRunId), existing);
   } finally {
     noCallListener.stop();
     noCall.restore();
@@ -913,6 +918,186 @@ async function testFatalProviderErrorsFailImmediately(): Promise<void> {
   }
 }
 
+function assertAuthoritativeFinalSnapshots(
+  events: DeepResearchEvent[],
+  expectedCount: number,
+): void {
+  const readyEvents = events.filter(
+    (event) => event.event === 'table_records_ready',
+  );
+  assert.equal(
+    readyEvents.length,
+    1,
+    'provider loop must emit exactly one final table_records_ready',
+  );
+  const ready = readyEvents[0];
+  assert.equal(ready.records.length, expectedCount);
+  const progressEvents = events.filter(
+    (event) => event.event === 'table_records_progress',
+  );
+  assert.ok(
+    progressEvents.length >= 1,
+    'provider loop must emit a final table_records_progress snapshot',
+  );
+  const finalProgress = progressEvents[progressEvents.length - 1];
+  assert.ok(
+    events.indexOf(ready) < events.lastIndexOf(finalProgress),
+    'table_records_ready must precede the final table_records_progress',
+  );
+  assert.equal(finalProgress.count, expectedCount);
+  assert.equal(finalProgress.records.length, expectedCount);
+}
+
+async function testProviderLoopPreAbortedFinalizesEmptyTable(): Promise<void> {
+  const provider = installParallelFetch({
+    records: [],
+    status: 'completed',
+    isActive: false,
+  });
+  const run = await createRun('Find coffee roasters');
+  const listener = await withEvents(run.id);
+  const controller = new AbortController();
+  controller.abort(new Error('client stopped before start'));
+  try {
+    const result = await runProviderLoop({
+      runId: run.id,
+      goal: 'Find coffee roasters',
+      outputSchema: schema,
+      providerId: 'parallel',
+      providerLevel: 'base',
+      maxSearches: 2,
+      targetCount: 5,
+      mode: 'new_run',
+      signal: controller.signal,
+      model: 'deepseek-v4-pro',
+    });
+    assert.equal(result.abortedByClient, true);
+    assert.equal(result.totalRecords, 0);
+    assert.equal(provider.calls().orchestratorCalls, 0);
+    assert.equal(provider.calls().createCalls, 0);
+    assertAuthoritativeFinalSnapshots(listener.events, 0);
+    assert.deepEqual(await getRunRecords(run.id), []);
+    const stored = await getRun(run.id);
+    assert.equal(stored?.providerState?.provider, 'parallel');
+  } finally {
+    listener.stop();
+    provider.restore();
+  }
+}
+
+async function testProviderLoopFirstTurnAbortFinalizes(): Promise<void> {
+  const provider = installParallelFetch({
+    records: [],
+    status: 'completed',
+    isActive: false,
+    hangOrchestrator: true,
+  });
+  const run = await createRun('Find coffee roasters');
+  const listener = await withEvents(run.id);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('client stop')), 30);
+  try {
+    const result = await runProviderLoop({
+      runId: run.id,
+      goal: 'Find coffee roasters',
+      outputSchema: schema,
+      providerId: 'parallel',
+      providerLevel: 'base',
+      maxSearches: 2,
+      targetCount: 5,
+      mode: 'new_run',
+      signal: controller.signal,
+      model: 'deepseek-v4-pro',
+    });
+    assert.equal(result.abortedByClient, true);
+    assert.equal(result.totalRecords, 0);
+    assert.equal(provider.calls().orchestratorCalls, 1);
+    assert.equal(provider.calls().createCalls, 0);
+    assertAuthoritativeFinalSnapshots(listener.events, 0);
+    assert.deepEqual(await getRunRecords(run.id), []);
+  } finally {
+    clearTimeout(timer);
+    listener.stop();
+    provider.restore();
+  }
+}
+
+async function testProviderLoopOrchestratorFailureFinalizes(): Promise<void> {
+  const provider = installParallelFetch({
+    records: [],
+    status: 'completed',
+    isActive: false,
+    orchestratorStatus: 503,
+  });
+  const run = await createRun('Find coffee roasters');
+  const listener = await withEvents(run.id);
+  try {
+    const result = await runProviderLoop({
+      runId: run.id,
+      goal: 'Find coffee roasters',
+      outputSchema: schema,
+      providerId: 'parallel',
+      providerLevel: 'base',
+      maxSearches: 2,
+      targetCount: 5,
+      mode: 'new_run',
+      model: 'deepseek-v4-pro',
+    });
+    assert.equal(result.orchestratorFailed, true);
+    assert.equal(result.totalRecords, 0);
+    assert.equal(provider.calls().orchestratorCalls, 2);
+    assert.equal(provider.calls().createCalls, 0);
+    assertAuthoritativeFinalSnapshots(listener.events, 0);
+    assert.deepEqual(await getRunRecords(run.id), []);
+  } finally {
+    listener.stop();
+    provider.restore();
+  }
+}
+
+async function testDirectProviderLoopProgressRespectsMaxRecords(): Promise<void> {
+  const records = Array.from({ length: 300 }, (_unused, index) => ({
+    company: `Company ${index}`,
+    website: `https://company-${index}.test`,
+  }));
+  const provider = installParallelFetch({
+    records,
+    status: 'completed',
+    isActive: false,
+  });
+  const run = await createRun('Find coffee roasters');
+  const listener = await withEvents(run.id);
+  try {
+    const result = await runProviderLoop({
+      runId: run.id,
+      goal: 'Find coffee roasters',
+      outputSchema: schema,
+      providerId: 'parallel',
+      providerLevel: 'base',
+      maxSearches: 1,
+      targetCount: 5000,
+      mode: 'new_run',
+      model: 'deepseek-v4-pro',
+    });
+    assert.equal(result.totalRecords, 150);
+    assert.equal((await getRunRecords(run.id)).length, 150);
+    const progressEvents = listener.events.filter(
+      (event) => event.event === 'table_records_progress',
+    );
+    assert.ok(progressEvents.length >= 1);
+    for (const event of progressEvents) {
+      assert.ok(
+        event.records.length <= 150 && event.count <= 150,
+        `intermediate progress snapshot exceeded maxRecords: ${JSON.stringify({ count: event.count, records: event.records.length })}`,
+      );
+    }
+    assertAuthoritativeFinalSnapshots(listener.events, 150);
+  } finally {
+    listener.stop();
+    provider.restore();
+  }
+}
+
 async function main(): Promise<void> {
   process.env.PGLITE_SOCKET_PORT = String(await freePort());
   try {
@@ -922,6 +1107,10 @@ async function main(): Promise<void> {
     await testProviderOrchestratorWallClockAbort();
     await testProviderCallClientStopCoverageReason();
     await testProviderCallWallClockCoverageReason();
+    await testProviderLoopPreAbortedFinalizesEmptyTable();
+    await testProviderLoopFirstTurnAbortFinalizes();
+    await testProviderLoopOrchestratorFailureFinalizes();
+    await testDirectProviderLoopProgressRespectsMaxRecords();
     await testRepeatedInvalidEnrichmentRowIndexesStopsPromptly();
     await testRetriedProviderNewRunStopsAndContinuesContext();
     await testRetryableFailureCap();

@@ -7,7 +7,7 @@
     "build": "next build --turbopack",
     "start": "next start",
     "test:repros": "node ../../scripts/run-repros.mjs --backend-only",
-    "test:deep-research": "tsx tests/deep-research-output-schema.test.ts && tsx tests/deep-research-continuation.test.ts && tsx tests/deep-research-provider-http.test.ts && tsx tests/deep-research-routes.test.ts && tsx tests/deep-research-run-routes.test.ts && tsx tests/deep-research-provider-loop.test.ts && tsx tests/deep-research-provider-timeouts.test.ts && tsx tests/deep-research-provider-adapters.test.ts && tsx tests/deep-research-wall-clock.test.ts"
+    "test:deep-research": "tsx tests/deep-research-output-schema.test.ts && tsx tests/deep-research-signals.test.ts && tsx tests/deep-research-continuation.test.ts && tsx tests/deep-research-provider-http.test.ts && tsx tests/deep-research-routes.test.ts && tsx tests/deep-research-run-routes.test.ts && tsx tests/deep-research-provider-loop.test.ts && tsx tests/deep-research-provider-timeouts.test.ts && tsx tests/deep-research-provider-adapters.test.ts && tsx tests/deep-research-wall-clock.test.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.57",

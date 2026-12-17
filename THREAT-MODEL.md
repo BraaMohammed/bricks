@@ -307,13 +307,39 @@ Invariant:
   a mid-stream disconnect carries authoritative status/records but cannot
   restore those two hints.
 
+#### Section 8 and additional repro coverage inventory
+
+- `repro-record-limit.ts` (shared `resolveRecordLimit` edges),
+  `repro-record-checkpoint-dedupe-cap.ts`,
+  `repro-replace-run-records-chunk.ts` (500-row insert chunks),
+  `repro-provider-loop-maxrecords.ts`, `repro-bricks-workflow-checkpoint.ts`,
+  `repro-source-assignment-goal.ts`, `repro-exa-frame.mts`,
+  `repro-exa-max-cost.mts`, `repro-firecrawl-prompt.mts`,
+  `repro-parallel-enum-null.mts`, `repro-coverage-reviewer-all-records.ts`,
+  `repro-chat-goal-fallback.ts`, `repro-dedupe-empty-identity.ts`,
+  `repro-run-search-sub-agent.ts`, `repro-orchestrator-stream-reply.ts`,
+  `repro-search-sub-agent-tools.mts` (Zod validation before cap slot),
+  `repro-search-route-hardening.ts` (Serper/TinyFish/Tavily/Exa non-string
+  coercion plus bounded/redacted trickling error bodies), and
+  `deep-research-verify-helper-safety.cjs` (scratch-root/dataDir/PID/port/
+  createdByRun guards). `repro-db-client-boot-sweep.ts` asserts boot sweep
+  milestone logs for zero and non-zero sweep counts.
+- Browser proof covers the five feature scenarios plus optional `stop-run`;
+  reconnect and stale-model fallback are covered by their focused frontend
+  repros. PR #13 adds one ADR (`ADR-0006`); Apify URL/redaction coverage is in
+  `repro-apify-url.mts` (production redacted log) plus
+  `repro-apollo-apify-hardening.ts` (gating, caps, invalid actor, secrets,
+  timeout).
+
 ### 9. Conversational continuation, provider_state, and draft discard
 
 Invariant:
 
-- Continuation chat replies are exactly `clarification`, `output_schema_proposal`,
-  `more_records` or `enrich_records`; internal `new_run` creates a separate
-  draft run and returns its proposal with `chat_done.messages` (recent handoff
+- Continuation chat replies for an existing run are `clarification`,
+  `more_records` or `enrich_records`; `output_schema_proposal` is returned only
+  for a new-run split's proposal and never to replace an existing table's
+  schema. Internal `new_run` creates a separate draft run and returns its
+  proposal with `chat_done.messages` (recent handoff
   turns with consecutive assistants merged, trailing assistant dropped, plus one
   assistant reply) without modifying the original run. If proposal/persistence
   fails, the empty draft is discarded before `chat_failed`. The discard endpoint
@@ -384,14 +410,20 @@ Invariant:
   report that the target was already met. Provider Orchestrator turns retry
   once (not on abort/deadline) and return `orchestratorFailed: true` when the
   retry fails; Bricks has no retry-once policy. Client aborts finalize and emit
-  authoritative snapshots before failing explicitly.
+  authoritative snapshots, including zero-turn pre-aborted, first-turn-aborted,
+  orchestrator-failure-before-completed-turn and target-met-at-start exits;
+  every intermediate provider progress snapshot also obeys the shared record
+  limit.
 - Frontend snapshots are authoritative: `table_records_ready` and
   `table_records_progress` replace displayed Records (after display
   normalization), update the displayed total from the snapshot/event length,
   and never re-derive identity normalization, dedupe or enrichment joins.
   Terminal states ignore late/duplicate stream events until a new run starts or
   the conversation is reset; stop/reconnect notices are honest about kept
-  Records and backend status. PGlite-touching test suites allocate isolated
+  Records and backend status. Stopping any run (including a continuation) ends
+  in an explicit failed/stopped state with an honest notice keeping partial
+  Records; the UI never flips to results_review/completed while the backend
+  fails the client abort. PGlite-touching test suites allocate isolated
   temporary `PGLITE_DATA_DIR` directories and unique `PGLITE_SOCKET_PORT`s and
   remove them on cleanup.
 - **Coverage:** PR #14 backend suites `deep-research-continuation.test.ts`,
@@ -408,30 +440,6 @@ Invariant:
   multiple Node processes sharing one database are outside the process-local
   lock assumptions; prompt injection remains defense-in-depth.
 
-#### Section 8 and additional repro coverage inventory
-
-- `repro-record-limit.ts` (shared `resolveRecordLimit` edges),
-  `repro-record-checkpoint-dedupe-cap.ts`,
-  `repro-replace-run-records-chunk.ts` (500-row insert chunks),
-  `repro-provider-loop-maxrecords.ts`, `repro-bricks-workflow-checkpoint.ts`,
-  `repro-source-assignment-goal.ts`, `repro-exa-frame.mts`,
-  `repro-exa-max-cost.mts`, `repro-firecrawl-prompt.mts`,
-  `repro-parallel-enum-null.mts`, `repro-coverage-reviewer-all-records.ts`,
-  `repro-chat-goal-fallback.ts`, `repro-dedupe-empty-identity.ts`,
-  `repro-run-search-sub-agent.ts`, `repro-orchestrator-stream-reply.ts`,
-  `repro-search-sub-agent-tools.mts` (Zod validation before cap slot),
-  `repro-search-route-hardening.ts` (Serper/TinyFish/Tavily/Exa non-string
-  coercion plus bounded/redacted trickling error bodies), and
-  `deep-research-verify-helper-safety.cjs` (scratch-root/dataDir/PID/port/
-  createdByRun guards). `repro-db-client-boot-sweep.ts` asserts boot sweep
-  milestone logs for zero and non-zero sweep counts.
-- Browser proof covers the four feature scenarios plus optional `stop-run`;
-  reconnect and stale-model fallback are covered by their focused frontend
-  repros. PR #13 adds one ADR (`ADR-0006`); Apify URL/redaction coverage is in
-  `repro-apify-url.mts` (production redacted log) plus
-  `repro-apollo-apify-hardening.ts` (gating, caps, invalid actor, secrets,
-  timeout).
-
 #### Legacy internal-mock repro waiver
 
 All **31** backend repro scripts under `api/bricks-api/scripts/repro/` that mock
@@ -447,7 +455,9 @@ internal-mock scripts may be rewritten to boundary-only mocks later.
 PR #14's backend suites under `api/bricks-api/tests/deep-research-*.test.ts`
 and the project-local verification helpers/scenarios use production boundaries,
 isolated temporary PGlite directories/ports, and cleanup; no new internal-mock
-repro scripts were added.
+repro scripts were added. The provider-loop persistence helper isolates the
+legacy partial-repository mock fallback (`replaceRunRecords` only) in
+`provider-loop/persistence.ts`; production always uses `saveRunProgress`.
 Referenced from the [contract](docs/deep-research-contract.md) (Kept as-is /
 scoped decisions).
 

@@ -4,7 +4,6 @@ import {
   type OpenAiMessage,
   type StreamChatResult,
 } from '../llm';
-import type { ResearchRecord } from '../types';
 import { AGENTIC_SEARCH_TOOL } from './prompts';
 import type {
   ParsedToolCall,
@@ -79,18 +78,4 @@ export function evaluateTurnLimits(options: {
     invalidCallStreak = 0;
   }
   return { stop: false, budgetExhaustedTurns, invalidCallStreak };
-}
-
-export function emitTargetMetSnapshot(
-  runId: string,
-  records: ResearchRecord[],
-  searchCalls: number,
-): void {
-  if (searchCalls === 0 && records.length > 0) {
-    emitRunEvent(runId, {
-      event: 'table_records_progress',
-      count: records.length,
-      records,
-    });
-  }
 }
