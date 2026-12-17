@@ -7,7 +7,7 @@
  * plus the final authoritative `table_records_progress` snapshot.
  */
 
-import { dedupeRecords } from './output-schema';
+import { mergeTableRecords } from './output-schema';
 import { getDeepResearchCaps } from './env';
 import { resolveRecordLimit } from './limits';
 import { emitRunEvent } from './event-bus';
@@ -65,9 +65,14 @@ export async function buildTable(
   input: BuildTableInput,
 ): Promise<BuildTableResult> {
   const caps = getDeepResearchCaps();
-  const deduped = dedupeRecords(input.records, input.outputSchema);
   const limit = resolveRecordLimit(caps.maxRecords, input.targetCount);
-  const records = deduped.slice(0, limit);
+  const records = mergeTableRecords(
+    'new_run',
+    [],
+    input.records,
+    input.outputSchema,
+    limit,
+  );
 
   await persistFinalTable(input.runId, records);
   emitFinalTableSnapshots(input.runId, records);

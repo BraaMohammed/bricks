@@ -42,9 +42,13 @@ try {
   ]);
   assert.ok(Date.now() - started < 500);
   assert.equal(result.stopReason, 'stopped');
-  assert.ok(fetchSignal?.aborted, 'pre-aborted parent must abort the fetch controller');
+  assert.equal(
+    fetchCalled,
+    false,
+    'a pre-aborted parent must not start a paid Exa request',
+  );
   console.log(
-    `PASS: Exa pre-aborted parent signal settles as stopped (fetchCalled=${fetchCalled})`,
+    'PASS: Exa pre-aborted parent signal returns stopped without calling fetch',
   );
 } finally {
   globalThis.fetch = originalFetch;

@@ -29,6 +29,12 @@ import type {
   SearchProviderResult,
   SearchProviderRunParams,
 } from './contract';
+import {
+  asSearchProviderError,
+  buildParallelInput,
+  providerHttpError,
+  SearchProviderError,
+} from './continuation';
 
 import { abortableSleep, readResponseErrorSnippet } from '../../http/abortable';
 import { extractSseData } from '../../../app/api/ai/sse';
@@ -321,7 +327,7 @@ function findLongestDescription(root: unknown): Record<string, unknown> | null {
  */
 export function buildParallelOutputTaskSpec(
   schema: Record<string, unknown> | undefined,
-  input: string,
+  input: unknown,
 ): { taskSpec: Record<string, unknown>; withinLimit: boolean } {
   if (!schema) {
     return { taskSpec: { output_schema: { type: 'auto' } }, withinLimit: true };
@@ -333,8 +339,10 @@ export function buildParallelOutputTaskSpec(
   };
 
   const specLength = () => JSON.stringify(taskSpec).length;
+  const inputLength = JSON.stringify(input)?.length ?? 0;
   const withinBudget = () =>
-    specLength() <= TASK_SPEC_CHAR_LIMIT && specLength() + input.length <= TOTAL_CHAR_LIMIT;
+    specLength() <= TASK_SPEC_CHAR_LIMIT &&
+    specLength() + inputLength <= TOTAL_CHAR_LIMIT;
 
   let withinLimit = withinBudget();
   if (!withinLimit) {
@@ -462,12 +470,7 @@ async function openEventsStreamOnce(options: EventsStreamOptions): Promise<void>
           signal: options.signal,
         })
       : '';
-    throw Object.assign(
-      new Error(
-        `Parallel events stream returned HTTP ${res.status}: ${snippet}`,
-      ),
-      { httpStatus: res.status },
-    );
+    throw providerHttpError('Parallel events stream', res.status, snippet);
   }
 
   const reader = res.body.getReader();
@@ -569,12 +572,15 @@ async function fetchResultOutput(
 
 async function runSearch(params: SearchProviderRunParams): Promise<SearchProviderResult> {
   const apiKey = process.env.PARALLEL_API_KEY?.trim();
-  if (!apiKey) throw new Error('Parallel API key is not configured');
+  if (!apiKey) {
+    throw new SearchProviderError('Parallel API key is not configured', 'fatal');
+  }
 
   const levelId = LEVEL_IDS.has(params.level) ? params.level : 'base';
+  const taskInput = buildParallelInput(params.prompt, params.continuation);
   const { taskSpec, withinLimit } = buildParallelOutputTaskSpec(
     params.schema,
-    params.prompt,
+    taskInput,
   );
   if (!withinLimit) {
     throw new Error(
@@ -597,16 +603,20 @@ async function runSearch(params: SearchProviderRunParams): Promise<SearchProvide
   const emit = (event: SearchProviderEvent) => params.onEvent(event);
 
   let runId: string | undefined;
+  let interactionId: string | undefined;
   try {
     const createRes = await fetch(`${API_BASE}/v1/tasks/runs`, {
       method: 'POST',
       headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        input: params.prompt,
+        input: taskInput,
         processor: levelId,
         task_spec: taskSpec,
         enable_events: true,
         metadata: { bricks: 'deep_research' },
+        ...(params.continuation?.previousId
+          ? { previous_interaction_id: params.continuation.previousId }
+          : {}),
       }),
       signal: controller.signal,
     });
@@ -623,20 +633,26 @@ async function runSearch(params: SearchProviderRunParams): Promise<SearchProvide
       } catch {
         // Keep the bounded text snippet when the body is not JSON.
       }
-      throw new Error(
-        `Parallel task run creation failed (HTTP ${createRes.status}): ${describeErrorPayload(payload)}`,
+      throw providerHttpError(
+        'Parallel task run creation failed',
+        createRes.status,
+        describeErrorPayload(payload),
       );
     }
 
-    const created = (await createRes.json()) as { run_id?: string };
+    const created = (await createRes.json()) as {
+      run_id?: string;
+      interaction_id?: string;
+    };
     runId = created.run_id;
+    interactionId = created.interaction_id;
     if (!runId) throw new Error('Parallel task run creation returned no run_id');
   } catch (err) {
     detach();
     if (controller.signal.aborted) {
       return { stopReason: params.signal.aborted ? 'aborted' : 'max_wait_timeout' };
     }
-    throw err;
+    throw asSearchProviderError(err, 'Parallel');
   }
 
   const seen = new Set<string>();
@@ -717,8 +733,11 @@ async function runSearch(params: SearchProviderRunParams): Promise<SearchProvide
   detach();
 
   if (status === 'failed') {
-    throw new Error(
-      `Parallel task run failed: ${runErrorMessage ?? errorEventMessage ?? 'unknown error'}`,
+    throw asSearchProviderError(
+      new Error(
+        `Parallel task run failed: ${runErrorMessage ?? errorEventMessage ?? 'unknown error'}`,
+      ),
+      'Parallel',
     );
   }
 
@@ -759,6 +778,7 @@ async function runSearch(params: SearchProviderRunParams): Promise<SearchProvide
           ? 'action_required'
           : resultStopReason ??
             (params.signal.aborted ? 'aborted' : 'max_wait_timeout'),
+    ...(completed && interactionId ? { continuationId: interactionId } : {}),
   };
 }
 

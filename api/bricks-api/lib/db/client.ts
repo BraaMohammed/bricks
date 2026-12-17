@@ -26,7 +26,12 @@ export interface DbClient {
   db: Db;
 }
 
-const DATA_DIR = path.join(process.cwd(), '.pglite-data');
+function pgliteDataDir(): string {
+  const override = process.env.PGLITE_DATA_DIR?.trim();
+  return override
+    ? path.resolve(override)
+    : path.join(process.cwd(), '.pglite-data');
+}
 
 interface DbSingleton {
   pglite: PGlite;
@@ -41,7 +46,7 @@ const globalForDb = globalThis as unknown as { __bricksDb?: DbSingleton };
  */
 export async function getDbClient(): Promise<DbClient> {
   if (!globalForDb.__bricksDb) {
-    const pglite = new PGlite(DATA_DIR);
+    const pglite = new PGlite(pgliteDataDir());
     const db = drizzle(pglite, { schema });
     // Pass the booting client directly so the sweep cannot re-enter
     // getDbClient() and wait on its own ready promise.

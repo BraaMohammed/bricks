@@ -19,10 +19,14 @@ import type { MastraStorage } from '@mastra/core/storage';
 import { getDbClient } from '../db/client';
 
 const LOCAL_SOCKET_HOST = '127.0.0.1';
-const LOCAL_SOCKET_PORT = parsePgliteSocketPort(process.env.PGLITE_SOCKET_PORT);
-const LOCAL_SOCKET_USER = process.env.PGLITE_SOCKET_USER ?? 'postgres';
-const LOCAL_SOCKET_PASSWORD = process.env.PGLITE_SOCKET_PASSWORD ?? 'postgres';
-const LOCAL_SOCKET_DATABASE = process.env.PGLITE_SOCKET_DATABASE ?? 'postgres';
+const localSocketPort = (): number =>
+  parsePgliteSocketPort(process.env.PGLITE_SOCKET_PORT);
+const localSocketUser = (): string =>
+  process.env.PGLITE_SOCKET_USER ?? 'postgres';
+const localSocketPassword = (): string =>
+  process.env.PGLITE_SOCKET_PASSWORD ?? 'postgres';
+const localSocketDatabase = (): string =>
+  process.env.PGLITE_SOCKET_DATABASE ?? 'postgres';
 
 export function parsePgliteSocketPort(raw: string | undefined): number {
   const trimmed = raw?.trim();
@@ -65,8 +69,9 @@ export function remoteDatabaseUrl(): string | undefined {
 
 function localConnectionString(): string {
   const conn =
-    localSocket?.getServerConn() ?? `${LOCAL_SOCKET_HOST}:${LOCAL_SOCKET_PORT}`;
-  return `postgresql://${LOCAL_SOCKET_USER}:${LOCAL_SOCKET_PASSWORD}@${conn}/${LOCAL_SOCKET_DATABASE}`;
+    localSocket?.getServerConn() ??
+    `${LOCAL_SOCKET_HOST}:${localSocketPort()}`;
+  return `postgresql://${localSocketUser()}:${localSocketPassword()}@${conn}/${localSocketDatabase()}`;
 }
 
 /**
@@ -78,10 +83,11 @@ export async function startLocalPgliteSocket(): Promise<string> {
   if (localSocket) return localConnectionString();
 
   const { pglite } = await getDbClient();
+  const port = localSocketPort();
   const server = new PGLiteSocketServer({
     db: pglite,
     host: LOCAL_SOCKET_HOST,
-    port: LOCAL_SOCKET_PORT,
+    port,
     maxConnections: 5,
   });
 
@@ -90,11 +96,11 @@ export async function startLocalPgliteSocket(): Promise<string> {
   } catch (error) {
     if (isEaddrinuse(error)) {
       throw new Error(
-        `Port ${LOCAL_SOCKET_PORT} is already in use — set PGLITE_SOCKET_PORT to a free port.`,
+        `Port ${port} is already in use — set PGLITE_SOCKET_PORT to a free port.`,
       );
     }
     throw new Error(
-      `Failed to start the PGlite socket bridge on port ${LOCAL_SOCKET_PORT} — set PGLITE_SOCKET_PORT to a free port. (${
+      `Failed to start the PGlite socket bridge on port ${port} — set PGLITE_SOCKET_PORT to a free port. (${
         error instanceof Error ? error.message : String(error)
       })`,
     );

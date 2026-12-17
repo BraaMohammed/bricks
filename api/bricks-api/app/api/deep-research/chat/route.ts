@@ -1,32 +1,32 @@
-/**
- * POST /api/deep-research/chat
- *
- * The Clarify step of a Deep Research Run, streamed as SSE. The Orchestrator
- * either asks one clarifying question or proposes the Output Schema (with 3
- * fake sample rows and Identity Columns) for the user to approve. Visible text
- * arrives token-by-token as `clarifier_token_delta` events, then one terminal
- * `chat_done` (or `chat_failed`) event closes the stream.
- *
- * Body: { runId?: string|null, messages: {role:'user'|'assistant',content:string}[], model? }
- * Out:  data: {"event":"clarifier_token_delta","text":"..."}*
- *       data: {"event":"chat_done","runId":"...","reply":{kind:'clarification',text} |
- *                                            {kind:'output_schema_proposal',text,outputSchema}}
- *       data: {"event":"chat_failed","error":"..."}
- */
+/** POST /api/deep-research/chat — initial clarification or one continuation mode. */
 
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
+  proposeOrClarify,
+  streamContinuationTurn,
   streamProposeOrClarify,
   type ChatTurn,
 } from '../../../../lib/deep-research/orchestrator';
+import { createNewRunSplit } from '../../../../lib/deep-research/handoff';
+import {
+  firstUserMessageContent,
+  latestUserMessageContent,
+} from '../../../../lib/deep-research/chat-turn';
+import {
+  acquireRunExecution,
+  releaseRunExecution,
+} from '../../../../lib/deep-research/execution-lock';
 import {
   appendRunMessage,
   createRun,
+  deleteDraftRun,
   getRun,
+  getRunRecords,
   replaceRunMessages,
   updateRun,
 } from '../../../../lib/deep-research/repository';
+import { parseOutputSchema } from '../../../../lib/deep-research/output-schema';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -62,15 +62,16 @@ const chatBodySchema = z
     },
   );
 
+function jsonError(status: number, error: string): NextResponse {
+  return NextResponse.json({ error }, { status, headers: corsHeaders });
+}
+
 export async function POST(request: NextRequest): Promise<Response> {
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json(
-      { error: 'Invalid JSON body' },
-      { status: 400, headers: corsHeaders },
-    );
+    return jsonError(400, 'Invalid JSON body');
   }
 
   const parsed = chatBodySchema.safeParse(body);
@@ -95,25 +96,53 @@ export async function POST(request: NextRequest): Promise<Response> {
     role: message.role,
     content: message.content,
   }));
+  const latestUserMessage = latestUserMessageContent(messages);
+  const goal = firstUserMessageContent(messages).trim().slice(0, 2_000);
+  if (!goal) {
+    return jsonError(400, 'messages must include a non-empty user research goal');
+  }
+
+  const lockRunId = requestedRunId ?? null;
+  if (lockRunId && !acquireRunExecution(lockRunId)) {
+    return jsonError(409, 'This Deep Research Run is already executing.');
+  }
+  let keepLock = false;
 
   try {
-    const firstUserMessage =
-      messages.find((message) => message.role === 'user')?.content ?? '';
-    const goal = firstUserMessage.trim().slice(0, 2_000);
-    if (!goal) {
-      return NextResponse.json(
-        { error: 'messages must include a non-empty user research goal' },
-        { status: 400, headers: corsHeaders },
+    const existing = requestedRunId ? await getRun(requestedRunId) : null;
+    if (existing?.status === 'researching') {
+      return jsonError(
+        409,
+        'This Deep Research Run is still researching; stop it before continuing chat.',
       );
     }
-
-    const existing = requestedRunId ? await getRun(requestedRunId) : null;
+    const existingRecords = existing ? await getRunRecords(existing.id) : [];
+    const existingSchema = existing?.outputSchema
+      ? parseOutputSchema(existing.outputSchema)
+      : null;
+    if (
+      existing &&
+      !existingSchema &&
+      (existing.status === 'completed' || existingRecords.length > 0)
+    ) {
+      return jsonError(
+        409,
+        existing.status === 'completed'
+          ? 'This completed Deep Research Run has a missing or invalid Output Schema and cannot continue. Start a new run instead.'
+          : 'This Deep Research Run has Records but a missing or invalid Output Schema and cannot continue in chat. Start a new run instead.',
+      );
+    }
+    // Legacy completed runs may have Records with zero Identity Columns; they
+    // must continue on the continuation path instead of replacing the schema.
+    const continuation = Boolean(
+      existing &&
+        existingSchema &&
+        (existingRecords.length > 0 || existing.status === 'completed'),
+    );
     const run = existing ?? (await createRun(goal));
-    if (existing && !existing.goal.trim() && goal) {
+    if (existing && !continuation && !existing.goal.trim() && goal) {
       await updateRun(run.id, { goal });
     }
-
-    await replaceRunMessages(run.id, turns);
 
     const encoder = new TextEncoder();
     const abortController = new AbortController();
@@ -121,7 +150,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     const abortFromRequest = () => {
       if (!abortController.signal.aborted) {
         abortController.abort(
-          requestSignal?.reason ?? new Error('Deep Research chat stopped by the client'),
+          requestSignal?.reason ??
+            new Error('Deep Research chat stopped by the client'),
         );
       }
     };
@@ -149,6 +179,65 @@ export async function POST(request: NextRequest): Promise<Response> {
         };
 
         try {
+          if (!continuation) await replaceRunMessages(run.id, turns);
+
+          if (abortController.signal.aborted) return;
+
+          if (continuation && existingSchema) {
+            const result = await streamContinuationTurn({
+              messages: turns,
+              outputSchema: existingSchema,
+              records: existingRecords,
+              model,
+              abortSignal: abortController.signal,
+              onTextDelta: (text) =>
+                send({ event: 'clarifier_token_delta', text }),
+            });
+
+            if (abortController.signal.aborted) return;
+
+            if (result.reply.kind === 'new_run') {
+              const split = await createNewRunSplit(
+                {
+                  createRun: (splitGoal) => createRun(splitGoal),
+                  proposeOrClarify: (handoffTurns, splitModel) =>
+                    proposeOrClarify(handoffTurns, splitModel),
+                  updateRun: (id, patch) => updateRun(id, patch),
+                  replaceRunMessages: (id, splitTurns) =>
+                    replaceRunMessages(id, splitTurns),
+                  discardDraftRun: (id) => deleteDraftRun(id),
+                },
+                {
+                  priorGoal: run.goal,
+                  latestUserMessage,
+                  turns,
+                  model,
+                },
+              );
+              if (abortController.signal.aborted) return;
+              send({
+                event: 'chat_done',
+                runId: split.runId,
+                reply: split.reply,
+                messages: split.messages,
+              });
+              return;
+            }
+
+            await replaceRunMessages(run.id, turns);
+            if (abortController.signal.aborted) return;
+            await appendRunMessage(run.id, {
+              role: 'assistant',
+              content: result.reply.text,
+            });
+            if (abortController.signal.aborted) return;
+            // more_records and enrich_records keep the run's schema, status and
+            // Records untouched until the client auto-runs the approved mode.
+            // Clarification likewise never regresses a completed run.
+            send({ event: 'chat_done', runId: run.id, reply: result.reply });
+            return;
+          }
+
           const result = await streamProposeOrClarify(
             turns,
             model,
@@ -160,9 +249,18 @@ export async function POST(request: NextRequest): Promise<Response> {
 
           if (abortController.signal.aborted) return;
 
+          const completedRun = existing?.status === 'completed';
           await updateRun(run.id, {
-            status: result.proposed ? 'schema_proposed' : 'clarifying',
-            ...(result.reply.kind === 'output_schema_proposal'
+            ...(completedRun
+              ? {}
+              : {
+                  status: result.proposed
+                    ? ('schema_proposed' as const)
+                    : ('clarifying' as const),
+                }),
+            // A completed run's schema is immutable here, even if its stored
+            // value is missing or invalid; proposals never replace it.
+            ...(!completedRun && result.reply.kind === 'output_schema_proposal'
               ? { outputSchema: result.reply.outputSchema }
               : {}),
           });
@@ -192,6 +290,7 @@ export async function POST(request: NextRequest): Promise<Response> {
           } catch {
             // Already closed/cancelled by the client.
           }
+          if (lockRunId) releaseRunExecution(lockRunId);
         }
       },
 
@@ -202,7 +301,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       },
     });
 
-    return new Response(stream, {
+    const response = new Response(stream, {
       status: 200,
       headers: {
         ...corsHeaders,
@@ -211,15 +310,19 @@ export async function POST(request: NextRequest): Promise<Response> {
         'X-Accel-Buffering': 'no',
       },
     });
+    keepLock = true;
+    return response;
   } catch (err) {
     console.error('[deep-research] chat failed:', err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : String(err) },
       { status: 500, headers: corsHeaders },
     );
+  } finally {
+    if (lockRunId && !keepLock) releaseRunExecution(lockRunId);
   }
 }
 
-export async function OPTIONS(): Promise<Response> {
+export async function OPTIONS(): Promise<NextResponse> {
   return new NextResponse(null, { status: 200, headers: corsHeaders });
 }

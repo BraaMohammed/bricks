@@ -29,12 +29,14 @@ import {
   type CoverageReviewResult,
   type SourceDigest,
 } from './coverage-reviewer';
-import { runSearchSubAgent } from './search-sub-agent';
+import { runSearchSubAgentRound } from './search-round';
 import { buildTable } from './table-builder';
 import {
   abortReason,
   combinedSignal,
-  isWallClockCapAbort,
+  coverageInterruptionReason,
+  isWallClockAbort,
+  WALL_CLOCK_BEFORE_COVERAGE_REASON,
 } from './signals';
 import type { OutputSchema, ResearchRecord } from './types';
 
@@ -125,7 +127,7 @@ const planSourcesStep = createStep({
     const deadline = startedAt + caps.maxWallClockMs;
     const outputSchema = inputData.outputSchema as OutputSchema;
     const capReachedNow = (signal: AbortSignal) =>
-      isWallClockCapAbort(signal) || Date.now() >= deadline;
+      isWallClockAbort(signal) || Date.now() >= deadline;
     let capReached = false;
 
     const { signal, cleanup } = combinedSignal(deadline, clientSignal);
@@ -231,7 +233,7 @@ const researchRoundsStep = createStep({
     const outputSchema = inputData.outputSchema as OutputSchema;
     const maxRounds = caps.maxRespins + 1;
     const capReachedNow = (signal: AbortSignal) =>
-      isWallClockCapAbort(signal) || Date.now() >= inputData.deadline;
+      isWallClockAbort(signal) || Date.now() >= inputData.deadline;
 
     const collected: unknown[] = [];
     const recordLimit = resolveRecordLimit(caps.maxRecords, inputData.targetCount);
@@ -243,22 +245,52 @@ const researchRoundsStep = createStep({
     const digestsBySource = new Map<string, SourceDigest>();
 
     let capReached = Boolean(inputData.capReached);
-    let clientAborted = false;
     let coverage: CoverageReviewResult = {
       decision: 'sufficient',
-      reason: 'The wall-clock cap was reached before a coverage review.',
+      reason: WALL_CLOCK_BEFORE_COVERAGE_REASON,
       reSpinNumber: 0,
     };
-    let reviewCompleted = false;
+    let coverageEmitted = false;
+    const emitCoverage = (result: CoverageReviewResult): void => {
+      coverageEmitted = true;
+      emitRunEvent(inputData.runId, {
+        event: 'coverage_review_completed',
+        decision: result.decision,
+        reason: result.reason,
+        reSpinNumber: result.reSpinNumber,
+      });
+    };
+    const emitInterruptionFallback = (round: number): void => {
+      const wallClock = Boolean(
+        clientSignal?.aborted && isWallClockAbort(clientSignal),
+      );
+      if (clientSignal?.aborted || inputData.deadline - Date.now() < 5_000) {
+        if (wallClock || !clientSignal?.aborted) capReached = true;
+      }
+      coverage = {
+        decision: 'sufficient',
+        reason: clientSignal?.aborted
+          ? coverageInterruptionReason(clientSignal)
+          : WALL_CLOCK_BEFORE_COVERAGE_REASON,
+        reSpinNumber: round,
+      };
+      emitCoverage(coverage);
+    };
 
     for (let round = 0; round < maxRounds; round++) {
       if (clientSignal?.aborted) {
-        clientAborted = true;
+        emitInterruptionFallback(round);
         break;
       }
       const remaining = inputData.deadline - Date.now();
       if (remaining < 2_000) {
         capReached = true;
+        coverage = {
+          decision: 'sufficient',
+          reason: WALL_CLOCK_BEFORE_COVERAGE_REASON,
+          reSpinNumber: round,
+        };
+        emitCoverage(coverage);
         break;
       }
 
@@ -268,25 +300,20 @@ const researchRoundsStep = createStep({
         Math.ceil(inputData.targetCount / agentCount),
       );
 
-      const results = await Promise.all(
-        inputData.sources.map((assignment) =>
-          runSearchSubAgent({
-            runId: inputData.runId,
-            goal: inputData.goal,
-            outputSchema,
-            assignment,
-            recordTarget: perAgentTarget,
-            maxToolCalls: caps.maxToolCallsPerSubAgent,
-            round,
-            reSpinNumber: round,
-            coverageFeedback:
-              round === 0 ? undefined : coverage.reason,
-            deadline: inputData.deadline,
-            abortSignal: clientSignal,
-            model: inputData.model,
-          }),
-        ),
-      );
+      const results = await runSearchSubAgentRound({
+        runId: inputData.runId,
+        goal: inputData.goal,
+        outputSchema,
+        sources: inputData.sources,
+        recordTarget: perAgentTarget,
+        maxToolCalls: caps.maxToolCallsPerSubAgent,
+        round,
+        reSpinNumber: round,
+        coverageFeedback: round === 0 ? undefined : coverage.reason,
+        deadline: inputData.deadline,
+        model: inputData.model,
+        abortSignal: clientSignal,
+      });
 
       for (const result of results) {
         if (result.records.length > 0) {
@@ -310,18 +337,21 @@ const researchRoundsStep = createStep({
       }
 
       if (clientSignal?.aborted) {
-        clientAborted = true;
+        emitInterruptionFallback(round);
         break;
       }
       if (Date.now() >= inputData.deadline) {
         capReached = true;
+        coverage = {
+          decision: 'sufficient',
+          reason: WALL_CLOCK_BEFORE_COVERAGE_REASON,
+          reSpinNumber: round,
+        };
+        emitCoverage(coverage);
         break;
       }
 
-      const { signal: reviewSignal, cleanup: cleanupReview } = combinedSignal(
-        inputData.deadline,
-        clientSignal,
-      );
+      const reviewDeadline = combinedSignal(inputData.deadline, clientSignal);
       try {
         coverage = await reviewCoverage({
           goal: inputData.goal,
@@ -332,63 +362,52 @@ const researchRoundsStep = createStep({
           reSpinNumber: round,
           maxRespins: caps.maxRespins,
           model: inputData.model,
-          abortSignal: reviewSignal,
+          abortSignal: reviewDeadline.signal,
         });
-        if (capReachedNow(reviewSignal)) {
+        if (!clientSignal?.aborted && capReachedNow(reviewDeadline.signal)) {
           capReached = true;
         }
       } catch (err) {
         if (clientSignal?.aborted) {
-          clientAborted = true;
           coverage = {
             decision: 'sufficient',
-            reason: 'The run was stopped by the client before the Coverage Review completed.',
+            reason: coverageInterruptionReason(clientSignal),
             reSpinNumber: round,
           };
-          break;
-        }
-        if (capReachedNow(reviewSignal)) {
+        } else if (capReachedNow(reviewDeadline.signal)) {
           capReached = true;
           coverage = {
             decision: 'sufficient',
-            reason: 'The wall-clock cap was reached before the Coverage Review completed.',
+            reason: coverageInterruptionReason(reviewDeadline.signal),
             reSpinNumber: round,
           };
         } else {
           throw err;
         }
       } finally {
-        cleanupReview();
+        reviewDeadline.cleanup();
       }
       if (clientSignal?.aborted) {
-        clientAborted = true;
+        if (isWallClockAbort(clientSignal)) capReached = true;
+        coverage = {
+          decision: 'sufficient',
+          reason: coverageInterruptionReason(clientSignal),
+          reSpinNumber: round,
+        };
+        emitCoverage(coverage);
         break;
       }
-      reviewCompleted = true;
-
-      emitRunEvent(inputData.runId, {
-        event: 'coverage_review_completed',
-        decision: coverage.decision,
-        reason: coverage.reason,
-        reSpinNumber: coverage.reSpinNumber,
-      });
+      emitCoverage(coverage);
 
       if (coverage.decision === 'sufficient') break;
-      if (round >= maxRounds - 1) break;
-      if (inputData.deadline - Date.now() < 5_000) {
-        capReached = true;
+      if (clientSignal?.aborted || inputData.deadline - Date.now() < 5_000) {
+        emitInterruptionFallback(round + 1);
         break;
       }
+      if (round >= maxRounds - 1) break;
     }
 
-    if (!reviewCompleted && !clientAborted) {
-      emitRunEvent(inputData.runId, {
-        event: 'coverage_review_completed',
-        decision: coverage.decision,
-        reason: coverage.reason,
-        reSpinNumber: coverage.reSpinNumber,
-      });
-    }
+    if (!coverageEmitted) emitCoverage(coverage);
 
     return {
       runId: inputData.runId,

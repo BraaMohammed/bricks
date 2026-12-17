@@ -9,3 +9,4 @@ alternatives considered/rejected.
 - [ADR-0004](./0004-output-schema-drives-the-run.md) — user-approved Output Schema drives the run
 - [ADR-0005](./0005-llm-first-coverage-review.md) — LLM-first Coverage Reviewer
 - [ADR-0006](./0006-deep-research-run-lifecycle.md) — atomic claims, abort/cap semantics, boot sweep, provider-only retry
+- [ADR-0007](./0007-conversational-run-continuation.md) — conversational continuation, enrichment retries, provider partial stops and schema/provider-state compatibility

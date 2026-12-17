@@ -71,7 +71,9 @@ async function assertRepositoryOrdering(): Promise<void> {
     replaceRunMessages,
   } = await import('../../lib/deep-research/repository');
 
-  await applyMigrations(pglite, { throughFilename: '0004_message_order.sql' });
+  await applyMigrations(pglite, {
+    throughFilename: '0006_deep_research_provider_state.sql',
+  });
 
   const run = await createRun('order run');
 

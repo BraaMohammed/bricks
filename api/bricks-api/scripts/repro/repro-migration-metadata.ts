@@ -56,4 +56,18 @@ assert.ok(
   snapshots[5].tables['public.deep_research_records'].columns.record_order,
   '0005 snapshot must include record_order',
 );
-console.log('PASS: Drizzle journal and 0000-0005 snapshots are consistent with migration files');
+assert.ok(
+  snapshots[6].tables['public.deep_research_runs'].columns.provider_state,
+  '0006 snapshot must include provider_state',
+);
+assert.equal(
+  snapshots[6].tables['public.deep_research_records'].columns.position,
+  undefined,
+  '0006 snapshot must not add duplicate position columns',
+);
+assert.equal(
+  snapshots[6].tables['public.deep_research_records'].columns.record_order.type,
+  'bigint',
+  '0006 snapshot keeps the merged record_order type',
+);
+console.log('PASS: Drizzle journal and 0000-0006 snapshots are consistent with migration files');

@@ -12,8 +12,11 @@
  * records back, judges them against the goal, and iterates the prompt — until
  * the per-run max-searches budget (user-set) or the goal is satisfied.
  *
- * The Table Builder dedup (identity columns) still applies to returned records.
- * No provider fallback: provider errors fail the run explicitly.
+ * Deterministic dedup still applies to returned records (identity columns, or
+ * whole-record fallback for blank/zero-identity legacy Records). No provider
+ * fallback: fatal errors and three consecutive retryable failures fail the
+ * run explicitly; partial timeout/cap stop reasons keep their Records and
+ * complete the run.
  *
  * AUTH (env, api/bricks-api/.env.local):
  *   EXA_API_KEY        (already set — reused from search waterfall)
@@ -64,7 +67,27 @@ export interface SearchProviderResult {
   text?: string;
   usage?: { costUsd?: number; credits?: number };
   stopReason?: string;
+  /** Latest usable provider continuation ID from a completed call. */
+  continuationId?: string;
 }
+
+interface ProviderContinuationBase {
+  previousId?: string;
+}
+
+export type ProviderContinuation =
+  | (ProviderContinuationBase & {
+      mode: 'more_records';
+      /** Identity-only Records the provider should avoid returning again. */
+      exclusions: Record<string, string>[];
+      selectedRecords?: never;
+    })
+  | (ProviderContinuationBase & {
+      mode: 'enrich_records';
+      exclusions?: never;
+      /** Exact execution-local rows selected for one enrichment call. */
+      selectedRecords: { rowIndex: number; record: Record<string, string> }[];
+    });
 
 export interface SearchProviderRunParams {
   /** Orchestrator-authored natural-language prompt. NEVER the raw user goal. */
@@ -75,6 +98,7 @@ export interface SearchProviderRunParams {
   level: string;
   /** Hard wall-clock cap for this single provider call (ms). */
   maxWaitMs: number;
+  continuation?: ProviderContinuation;
   signal: AbortSignal;
   onEvent: (event: SearchProviderEvent) => void;
 }
