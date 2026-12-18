@@ -5,7 +5,7 @@
  * Handles API key management, request formatting, and response parsing.
  */
 
-import { STORAGE_KEYS, GEMINI_MODELS, type GeminiModel } from './constants/aiModels';
+import { STORAGE_KEYS, DEFAULT_GEMINI_MODEL, type GeminiModel } from './constants/aiModels';
 
 /**
  * Gemini API base configuration
@@ -74,7 +74,7 @@ export function hasGeminiApiKey(): boolean {
  * Check if a model is a Gemini model
  */
 export function isGeminiModel(model: string): model is GeminiModel {
-  return GEMINI_MODELS.includes(model as GeminiModel);
+  return /^(gemini-|gemma-)/.test(model);
 }
 
 /**
@@ -210,7 +210,7 @@ export async function testGeminiConnection(): Promise<{ success: boolean; messag
     }
 
     // Use the most cost-effective stable model for testing
-    const testModel: GeminiModel = 'gemini-2.5-flash-lite';
+    const testModel: GeminiModel = DEFAULT_GEMINI_MODEL;
     
     const testMessages = [
       { role: 'user', content: 'Reply with just the word "success" and nothing else.' }

@@ -42,6 +42,8 @@ export interface AIAgentsConfig {
   messageCreatorInstructions: string;
   leadRoleplayInstructions: string;
   maxIterations: number;
+  roleplayEnabled: boolean;
+  roleplayPromptEnabled: boolean;
 }
 
 /**
@@ -460,7 +462,7 @@ export const generateAIAgentsFormulaCode = (config: AIAgentsConfig): string => {
   const provider = config.creatorProvider;
   return `// @provider: ${provider}
 // @model: ${config.messageCreatorModel}
-// AI Copy Agents Formula
+// AI Writer Agent Formula
 const config = ${JSON.stringify(config, null, 2)};
 return await runAIAgents(config, row);`;
 };

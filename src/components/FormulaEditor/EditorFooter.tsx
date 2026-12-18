@@ -38,7 +38,7 @@ export const EditorFooter = ({
       case 'firecrawl':
         return 'Save Firecrawl Template';
       case 'ai-agents':
-        return 'Save AI Copy Agents';
+        return 'Save AI Writer Agent';
       case 'puppeteer':
         return 'Save Puppeteer Code';
       default:

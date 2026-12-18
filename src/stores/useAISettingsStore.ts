@@ -4,11 +4,15 @@ import {
   STORAGE_KEYS,
   AIProvider,
   DEFAULT_OPENAI_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GROQ_MODEL,
+  DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_OPENCODE_GO_MODEL,
   ModelDefinition,
   openAIModels,
   geminiModels,
   groqModels,
+  anthropicModels,
   openCodeGoModels,
   waterfallModels,
   CustomProvider
@@ -58,6 +62,12 @@ export const useAISettingsStore = create<AISettingsState>((set, get) => ({
     set({ aiProvider: provider });
     if (provider === 'openai') {
       set({ model: DEFAULT_OPENAI_MODEL });
+    } else if (provider === 'gemini') {
+      set({ model: DEFAULT_GEMINI_MODEL });
+    } else if (provider === 'groq') {
+      set({ model: DEFAULT_GROQ_MODEL });
+    } else if (provider === 'anthropic') {
+      set({ model: DEFAULT_ANTHROPIC_MODEL });
     } else if (provider === 'opencode-go') {
       set({ model: DEFAULT_OPENCODE_GO_MODEL });
     } else if (provider === 'waterfall') {
@@ -168,6 +178,8 @@ export const getAvailableModels = (
     return geminiModels;
   } else if (aiProvider === 'groq') {
     return groqModels;
+  } else if (aiProvider === 'anthropic') {
+    return anthropicModels;
   } else if (aiProvider === 'ollama') {
     return ollamaModels.map(modelName => ({
       id: modelName,

@@ -54,9 +54,13 @@ export const useFormulaMode = (initialMode: FormulaMode = 'code'): FormulaModeHo
       return 'agent';
     }
 
-    // Check for AI Copy Agents
-    if (formula.includes('AI Copy Agents') || formula.includes('runAIAgents')) {
-      console.log('🤖 Detected AI Agents mode from formula');
+    // Check for AI Writer Agent (also match legacy AI Copy Agents formulas)
+    if (
+      formula.includes('AI Writer Agent') ||
+      formula.includes('AI Copy Agents') ||
+      formula.includes('runAIAgents')
+    ) {
+      console.log('🤖 Detected AI Writer Agent mode from formula');
       return 'ai-agents';
     }
 

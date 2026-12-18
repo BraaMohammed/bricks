@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { AIProvider } from '@/lib/constants/aiModels';
+import { AIProvider, DEFAULT_OPENAI_MODEL } from '@/lib/constants/aiModels';
 
 interface AgentState {
   agentProvider: AIProvider;
@@ -19,7 +19,7 @@ interface AgentState {
 
 export const useAgentStore = create<AgentState>((set) => ({
   agentProvider: 'openai',
-  agentModel: 'gpt-4o-mini',
+  agentModel: DEFAULT_OPENAI_MODEL,
   agentMaxSteps: 10,
   agentTemperature: 0.7,
   agentThinkingMode: false,

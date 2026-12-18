@@ -12,6 +12,7 @@ Follow `docs/INSTALLATION.md` for installation and setup. This file intentionall
 - Start non-small tasks with a grilling session in rounds: ask all unblocked questions numbered, each with your recommended answer; look up facts yourself; stop only when no decisions remain and the developer confirms. Record settled decisions in the plan/ADR.
 - Work in parallel: run sub-agents concurrently and batch independent tool calls in one message.
 - Each session gets a fresh git worktree. Do not reinstall packages every time — link `node_modules` from the original checkout only when the lockfile matches it; if dependencies changed, install in the worktree instead.
+- `api/bricks-api/.env.local` is gitignored; fresh worktrees should copy it from the original checkout for local API and verification checks.
 - Watch the lead coding agent's context window. If it exceeds 500k tokens and it is safe to stop, tell the developer to start a new session with a handoff.
 
 ## Asking the developer questions

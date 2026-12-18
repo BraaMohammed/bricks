@@ -16,9 +16,6 @@ import {
   AIProvider,
   DEFAULT_OPENAI_MODEL,
   DEFAULT_OPENCODE_GO_MODEL,
-  GEMINI_MODELS,
-  GEMINI_MODEL_INFO,
-  groqModels,
   CustomProvider,
   ModelDefinition,
 } from '@/lib/constants/aiModels';
@@ -26,6 +23,7 @@ import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
 import { useStaleModelFallback } from '@/hooks/useStaleModelFallback';
 import { RetryNotice } from '@/components/deepResearch/RetryNotice';
 import { isModelListLoading } from '@/lib/providers/modelFallback';
+import { useProviderModels, isLiveProvider } from '@/hooks/useProviderModels';
 import { toast } from '@/hooks/use-toast';
 
 const MODEL_LABEL_STYLES: Record<string, { label: string; className: string }> = {
@@ -92,9 +90,13 @@ export const ModelSelector = ({
   const [fetchingModels, setFetchingModels] = useState(false);
   const [customModels, setCustomModels] = useState<string[]>([]);
   const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
+  const liveProvider = useProviderModels(provider);
   const isCustomProvider = provider.startsWith('custom:') && !!customProvider;
-  const providerModels =
-    provider === 'opencode-go' ? openCodeGo.models : availableModels;
+  const providerModels = isLiveProvider(provider)
+    ? liveProvider.models
+    : provider === 'opencode-go'
+      ? openCodeGo.models
+      : availableModels;
   const modelsLoading = isModelListLoading(provider, {
     backendChecking: provider === 'waterfall' ? ollamaStatus?.checking : undefined,
     ollamaChecking: provider === 'ollama' ? ollamaStatus?.checking : undefined,
@@ -134,15 +136,15 @@ export const ModelSelector = ({
     }
     
     if (provider === 'openai') {
-      return 'GPT-4 / GPT-5 models are more powerful. Mini models are faster and cheaper.';
+      return 'GPT-6.3 Astra is the flagship. GPT-6 Luna is faster and cheaper.';
     }
     
     if (provider === 'gemini') {
-      return 'Gemini 3 series are latest models. Gemini 2.5 Flash Lite offers best value.';
+      return 'Gemini 4 series are latest models. Gemini 3.5 Flash Lite offers best value.';
     }
     
     if (provider === 'groq') {
-      return 'Groq provides ultra-fast inference. Llama 3.3 70B recommended for best quality.';
+      return 'Groq provides ultra-fast inference. GPT OSS 120B is recommended for best quality.';
     }
     
     // Ollama provider
@@ -166,8 +168,8 @@ export const ModelSelector = ({
       return 'Enter model ID (e.g. meta-llama/llama-3-8b-instruct)';
     }
 
-    if (provider === 'openai') {
-      return 'Select a model';
+    if (isLiveProvider(provider)) {
+      return liveProvider.loading ? 'Loading live models...' : 'Select a model';
     }
     
     // Ollama provider
@@ -323,30 +325,27 @@ export const ModelSelector = ({
                     </SelectItem>
                   ))
                 ) : provider === 'openai' ? (
-                  availableModels.map((modelOption) => (
+                  providerModels.map((modelOption) => (
                     <SelectItem key={modelOption.id} value={modelOption.id}>
                       {modelOption.name}
                     </SelectItem>
                   ))
                 ) : provider === 'gemini' ? (
-                  GEMINI_MODELS.map((modelOption) => {
-                    const modelInfo = GEMINI_MODEL_INFO[modelOption];
-                    return (
-                      <SelectItem key={modelOption} value={modelOption}>
-                        <div className="flex items-center gap-2">
-                          <Sparks className="h-4 w-4" />
-                          <div>
-                            <div>{modelInfo.name}</div>
-                            <div className="text-xs text-muted-foreground">
-                              {modelInfo.description} • {modelInfo.pricing}
-                            </div>
+                  providerModels.map((modelDef) => (
+                    <SelectItem key={modelDef.id} value={modelDef.id}>
+                      <div className="flex items-center gap-2">
+                        <Sparks className="h-4 w-4" />
+                        <div>
+                          <div>{modelDef.name}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {modelDef.cost}
                           </div>
                         </div>
-                      </SelectItem>
-                    );
-                  })
+                      </div>
+                    </SelectItem>
+                  ))
                 ) : provider === 'groq' ? (
-                  groqModels.map((modelDef) => (
+                  providerModels.map((modelDef) => (
                     <SelectItem key={modelDef.id} value={modelDef.id}>
                       <div className="flex items-center justify-between w-full">
                         <span>{modelDef.name}</span>

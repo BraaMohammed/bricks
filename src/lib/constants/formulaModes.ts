@@ -41,9 +41,9 @@ export const MODES = [
   },
   {
     id: 'ai-agents',
-    name: 'AI Copy Agents',
+    name: 'AI Writer Agent',
     icon: Group,
-    description: 'Dual-agent system for creating and validating personalized messages',
+    description: 'Dual-agent system for drafting and pressure-testing personalized outreach messages',
     requiresApiKey: true,
   },
   {

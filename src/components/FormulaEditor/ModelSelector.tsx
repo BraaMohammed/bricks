@@ -9,6 +9,7 @@ import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
 import { useStaleModelFallback } from '@/hooks/useStaleModelFallback';
 import { RetryNotice } from '@/components/deepResearch/RetryNotice';
 import { isModelListLoading } from '@/lib/providers/modelFallback';
+import { useProviderModels, isLiveProvider } from '@/hooks/useProviderModels';
 import {
   DEFAULT_OPENAI_MODEL,
   DEFAULT_OPENCODE_GO_MODEL,
@@ -64,7 +65,12 @@ export const ModelSelector = ({
   compact = false
 }: ModelSelectorProps) => {
   const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
-  const models = provider === 'opencode-go' ? openCodeGo.models : availableModels;
+  const liveProvider = useProviderModels(provider);
+  const models = isLiveProvider(provider)
+    ? liveProvider.models
+    : provider === 'opencode-go'
+      ? openCodeGo.models
+      : availableModels;
   const selectedModelInfo = models.find(m => m.id === selectedModel);
   const isCustomProvider = provider.startsWith('custom:') && !!customProvider;
   useStaleModelFallback({
@@ -243,7 +249,7 @@ export const ModelSelector = ({
           <>
             💡 Cost: {selectedModelInfo?.cost || 'Select a model to see pricing'}
             <br />
-            Choose based on your needs: GPT-4o Mini for cost efficiency, GPT-4o for multimodal tasks, o1/o3 for complex reasoning, GPT-5 for cutting-edge performance.
+            Choose based on your needs: GPT-6 Luna for cost efficiency, GPT-6.3 Astra for flagship quality, GPT-6.1 Terra for balanced everyday use.
           </>
         ) : models.length > 0 && provider === 'ollama' ? (
           <>

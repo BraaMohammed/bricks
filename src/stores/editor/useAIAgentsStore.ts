@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import type { AIProvider } from '@/lib/constants/aiModels';
+import { DEFAULT_OPENAI_MODEL, type AIProvider } from '@/lib/constants/aiModels';
 
 interface AIAgentsState {
   creatorProvider: AIProvider;
@@ -12,6 +12,8 @@ interface AIAgentsState {
   messageCreatorInstructions: string;
   leadRoleplayInstructions: string;
   maxIterations: number;
+  roleplayEnabled: boolean;
+  roleplayPromptEnabled: boolean;
 
   setCreatorProvider: (provider: AIProvider) => void;
   setRoleplayProvider: (provider: AIProvider) => void;
@@ -22,18 +24,22 @@ interface AIAgentsState {
   setMessageCreatorInstructions: (instructions: string) => void;
   setLeadRoleplayInstructions: (instructions: string) => void;
   setMaxIterations: (iterations: number) => void;
+  setRoleplayEnabled: (enabled: boolean) => void;
+  setRoleplayPromptEnabled: (enabled: boolean) => void;
 }
 
 export const useAIAgentsStore = create<AIAgentsState>((set) => ({
   creatorProvider: 'openai',
   roleplayProvider: 'openai',
-  messageCreatorModel: 'gpt-4o-mini',
-  leadRoleplayModel: 'gpt-4o-mini',
+  messageCreatorModel: DEFAULT_OPENAI_MODEL,
+  leadRoleplayModel: DEFAULT_OPENAI_MODEL,
   messageCreatorThinking: false,
   leadRoleplayThinking: false,
   messageCreatorInstructions: '',
   leadRoleplayInstructions: '',
   maxIterations: 5,
+  roleplayEnabled: true,
+  roleplayPromptEnabled: false,
 
   setCreatorProvider: (provider) => set({ creatorProvider: provider }),
   setRoleplayProvider: (provider) => set({ roleplayProvider: provider }),
@@ -44,4 +50,6 @@ export const useAIAgentsStore = create<AIAgentsState>((set) => ({
   setMessageCreatorInstructions: (instructions) => set({ messageCreatorInstructions: instructions }),
   setLeadRoleplayInstructions: (instructions) => set({ leadRoleplayInstructions: instructions }),
   setMaxIterations: (iterations) => set({ maxIterations: iterations }),
+  setRoleplayEnabled: (enabled) => set({ roleplayEnabled: enabled }),
+  setRoleplayPromptEnabled: (enabled) => set({ roleplayPromptEnabled: enabled }),
 }));

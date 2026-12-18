@@ -19,6 +19,7 @@ interface ProviderSelectorProps {
   onRefreshBackend?: () => void;
   onBaseUrlChange?: (url: string) => void;
   compact?: boolean;
+  allowWriterAgentOnly?: boolean;
 }
 
 export const ProviderSelector = ({
@@ -33,10 +34,14 @@ export const ProviderSelector = ({
   onRefreshConnection,
   onRefreshBackend,
   onBaseUrlChange,
-  compact = false
+  compact = false,
+  allowWriterAgentOnly = false
 }: ProviderSelectorProps) => {
   const ollamaProvider = PROVIDERS.find(p => p.id === 'ollama');
   const ServerIcon = ollamaProvider?.icon;
+  const visibleProviders = PROVIDERS.filter(
+    (p) => allowWriterAgentOnly || (p as { writerAgentOnly?: boolean }).writerAgentOnly !== true
+  );
 
   return (
     <div className="space-y-4">
@@ -56,7 +61,7 @@ export const ProviderSelector = ({
             <SelectValue placeholder="Select AI provider" />
           </SelectTrigger>
           <SelectContent>
-            {PROVIDERS.map((prov) => {
+            {visibleProviders.map((prov) => {
               const Icon = prov.icon;
               return (
                 <SelectItem key={prov.id} value={prov.id}>

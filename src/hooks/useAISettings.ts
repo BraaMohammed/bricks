@@ -24,6 +24,7 @@ import {
   openAIModels,
   geminiModels,
   groqModels,
+  anthropicModels,
   openCodeGoModels,
   waterfallModels,
   ModelDefinition,
@@ -169,6 +170,8 @@ export const useAISettings = (
       return geminiModels;
     } else if (aiProvider === 'groq') {
       return groqModels;
+    } else if (aiProvider === 'anthropic') {
+      return anthropicModels;
     } else {
       // Ollama models
       return ollamaModels.map(modelName => ({

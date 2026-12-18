@@ -13,15 +13,24 @@ import { getOpenCodeGoBaseUrl, getOpenCodeGoHeaders } from './opencodeGo';
  * @returns true if the model is an Ollama model
  */
 export const isOllamaModel = (modelName: string): boolean => {
+  const lowerModel = modelName.toLowerCase();
+
+  // Namespaced cloud IDs (e.g. qwen/qwen3.8-27b, openai/gpt-oss-120b) are not local Ollama models
+  if (lowerModel.includes('/')) return false;
+
+  // Ollama tags include a colon (e.g. qwen3:8b, gemma:latest)
+  if (lowerModel.includes(':')) return !lowerModel.startsWith('gpt');
+
+  // Gemini API IDs (e.g. gemma-4-31b-it) are not Ollama models unless tagged with a colon
+  if (/^(gemini-|gemma-)/.test(lowerModel)) return false;
+
   const ollamaPatterns = [
     'llama', 'mistral', 'codellama', 'vicuna', 'alpaca', 'orca', 
     'phi', 'neural-chat', 'starling', 'openhermes', 'dolphin',
     'wizardlm', 'evo', 'gemma', 'qwen', 'mixtral'
   ];
-  
-  const lowerModel = modelName.toLowerCase();
-  return ollamaPatterns.some(pattern => lowerModel.includes(pattern)) ||
-         lowerModel.includes(':') && !lowerModel.startsWith('gpt');
+
+  return ollamaPatterns.some(pattern => lowerModel.includes(pattern));
 };
 
 /**
@@ -188,8 +197,8 @@ export const buildRequestBody = (
       }
       
       if (hasCustomMaxTokens && maxTokens !== undefined) {
-        // Newer models (GPT-5, o-series) use 'max_completion_tokens'
-        const useMaxCompletionTokens = model.startsWith('gpt-5') || model.startsWith('o');
+        // Newer models (GPT-5/6, o-series) use 'max_completion_tokens'
+        const useMaxCompletionTokens = model.startsWith('gpt-5') || model.startsWith('gpt-6') || model.startsWith('o');
         if (useMaxCompletionTokens) {
           requestBody.max_completion_tokens = maxTokens;
         } else {
