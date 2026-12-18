@@ -130,6 +130,10 @@ export const useFormulaValidation = (): FormulaValidationHook => {
         // No validation needed
         break;
 
+      case 'provider':
+        // Provider Mode validates its template config in the save handler
+        break;
+
       default:
         errors.push('Unknown formula mode.');
         break;

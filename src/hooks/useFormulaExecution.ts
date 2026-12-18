@@ -8,7 +8,15 @@ import { isAgentFormula, decodeAgentFormula } from '@/lib/agents/agentFormula';
 import { runSearchAgent } from '@/lib/agents/executor';
 import { isEmailFinderFormula, decodeEmailFinderFormula } from '@/lib/agents/emailFinderFormula';
 import { runEmailFinderAgent } from '@/lib/agents/emailFinderExecutor';
+import { isProviderFormula, decodeProviderFormula, executeProviderOption } from '@/lib/providers/providerMode';
 import { cellHasError, DEFAULT_ERROR_KEYWORDS } from '@/lib/utils/errorDetector';
+
+function cleanProviderError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const message = raw.replace(/\s+/g, ' ').trim();
+  if (!message) return 'Provider request failed';
+  return message.length > 240 ? `${message.slice(0, 237)}...` : message;
+}
 
 /**
  * Options that control which rows get processed during a column execution.
@@ -265,6 +273,56 @@ export const useFormulaExecution = (): UseFormulaExecutionReturn => {
         return;
       }
 
+      // ── Provider mode: direct provider route calls ────────────────────────
+      if (isProviderFormula(formula)) {
+        const providerConfig = decodeProviderFormula(formula);
+        if (!providerConfig) {
+          toast({ title: 'Invalid Provider Formula', variant: 'destructive' });
+          return;
+        }
+
+        const providerRateConfig = {
+          maxConcurrent: 2,
+          delayMs: 1000,
+          description: 'Provider mode: 2 concurrent, 1s spacing',
+        };
+
+        const targetIndices = resolveTargetIndices(column, options);
+        console.log(`🎯 Provider mode: executing ${targetIndices.length} of ${rows.length} rows (mode: ${options.mode})`);
+
+        const rowTasks = targetIndices.map((i) => async () => {
+          const row = rows[i];
+          try {
+            const result = await executeProviderOption(providerConfig, row as Record<string, unknown>);
+            updateCell(i, column, result);
+            return { success: true, rowIndex: i };
+          } catch (error) {
+            const message = cleanProviderError(error);
+            updateCell(i, column, `ERROR: ${message}`);
+            console.error(`❌ Provider row ${i + 1} failed:`, message);
+            return { success: false, rowIndex: i, error };
+          }
+        });
+
+        const results = await executeWithRateLimit(rowTasks, {
+          maxConcurrent: providerRateConfig.maxConcurrent,
+          delayMs: providerRateConfig.delayMs,
+          onProgress: (completed, total) => {
+            setExecutionProgress({ completed, total });
+          },
+        });
+
+        setExecutionProgress(null);
+        const successCount = results.filter(r => r.success).length;
+        const errorCount = results.filter(r => !r.success).length;
+        toast({
+          title: 'Provider Mode Complete',
+          description: `${successCount} rows completed${errorCount > 0 ? `, ${errorCount} errors` : ''}. ${providerRateConfig.description}`,
+          variant: errorCount === 0 ? 'default' : 'destructive',
+        });
+        return;
+      }
+
       // Extract provider and model from formula metadata (embedded in comments)
       // Falls back to localStorage for backward compatibility with old formulas
       const aiProvider = getFormulaProvider(formula, localStorage.getItem('ai_provider') || 'openai');
@@ -354,10 +412,10 @@ export const useFormulaExecution = (): UseFormulaExecutionReturn => {
     const cellKey = `${rowIndex}-${column}`;
     setExecutingCells(prev => new Set(prev).add(cellKey));
 
-    try {
-      const formula = getFormula(column);
-      const row = rows[rowIndex];
+    const formula = getFormula(column);
+    const row = rows[rowIndex];
 
+    try {
       // ── Agent mode: special handling for single cell ──────────────────────
       if (isAgentFormula(formula)) {
         const agentConfig = decodeAgentFormula(formula);
@@ -420,6 +478,22 @@ export const useFormulaExecution = (): UseFormulaExecutionReturn => {
         return;
       }
 
+      // ── Provider mode: single cell ───────────────────────────────────────
+      if (isProviderFormula(formula)) {
+        const providerConfig = decodeProviderFormula(formula);
+        if (!providerConfig) {
+          throw new Error('Invalid provider formula');
+        }
+
+        const result = await executeProviderOption(providerConfig, row as Record<string, unknown>);
+        updateCell(rowIndex, column, result);
+        toast({
+          title: "Cell Updated",
+          description: `Cell ${column} in row ${rowIndex + 1} has been updated.`,
+        });
+        return;
+      }
+
       // ── Regular formula: execute as JavaScript ─────────────────────────────
       await executeFormulaOnCell(rowIndex, column, { runAIAgents });
       toast({
@@ -428,10 +502,14 @@ export const useFormulaExecution = (): UseFormulaExecutionReturn => {
       });
     } catch (error) {
       console.error('Error executing cell formula:', error);
-      updateCell(rowIndex, column, 'ERROR');
+      const isProvider = isProviderFormula(formula ?? '');
+      const providerMessage = isProvider ? cleanProviderError(error) : '';
+      updateCell(rowIndex, column, isProvider ? `ERROR: ${providerMessage}` : 'ERROR');
       toast({
         title: "Execution Error",
-        description: error instanceof Error ? error.message : "Failed to execute formula on this cell.",
+        description: isProvider
+          ? providerMessage
+          : (error instanceof Error ? error.message : "Failed to execute formula on this cell."),
         variant: "destructive",
       });
     } finally {

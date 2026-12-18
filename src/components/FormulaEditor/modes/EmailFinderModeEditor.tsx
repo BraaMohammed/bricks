@@ -98,6 +98,15 @@ export const EmailFinderModeEditor = () => {
         </div>
       </Card>
 
+      {headers.length > 0 && (
+        <div className="space-y-2">
+          <ColumnBadges
+            headers={headers}
+            onColumnClick={insertColumnPlaceholder}
+          />
+        </div>
+      )}
+
       <Card className="p-3 bg-muted/10 border">
         <div className="flex items-center gap-1.5 mb-2">
           <InfoCircle className="h-3.5 w-3.5 text-muted-foreground" />
@@ -224,16 +233,6 @@ export const EmailFinderModeEditor = () => {
           The more context, the better and faster the agent will find the email.
         </p>
       </div>
-
-      {headers.length > 0 && (
-        <div className="space-y-2">
-          <Label className="text-sm font-medium text-muted-foreground">Insert column</Label>
-          <ColumnBadges
-            headers={headers}
-            onColumnClick={insertColumnPlaceholder}
-          />
-        </div>
-      )}
 
       {context && (
         <Card className="p-3 bg-muted/20">

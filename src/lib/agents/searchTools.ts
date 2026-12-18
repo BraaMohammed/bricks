@@ -11,6 +11,8 @@
 
 import { tool } from 'ai';
 import { z } from 'zod';
+import { DEFAULT_CAPABILITIES, type ProviderCapabilities } from '../providers/providerCapabilities';
+import { buildProviderTools } from '../providers/providerTools';
 
 const API_BASE = 'http://localhost:3000';
 
@@ -50,11 +52,13 @@ interface ParallelReadResult {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Build all search tools. Pass the returned object directly to generateText({ tools }).
- * No API key required — keys are managed server-side.
+ * Build all search tools plus enabled provider tools. Pass the returned object
+ * directly to generateText({ tools }). No API key required — keys are managed
+ * server-side.
  */
-export function buildSearchTools() {
+export function buildSearchTools(capabilities: ProviderCapabilities = DEFAULT_CAPABILITIES) {
     return {
+        ...buildProviderTools(capabilities),
 
         search_web: tool({
             description:

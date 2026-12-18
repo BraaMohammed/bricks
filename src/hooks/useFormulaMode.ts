@@ -8,8 +8,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { isAgentFormula } from '@/lib/agents/agentFormula';
 import { isEmailFinderFormula } from '@/lib/agents/emailFinderFormula';
+import { isProviderFormula } from '@/lib/providers/providerMode';
 
-export type FormulaMode = 'code' | 'ai' | 'firecrawl' | 'ai-agents' | 'puppeteer' | 'agent' | 'email-finder';
+export type FormulaMode = 'code' | 'ai' | 'firecrawl' | 'ai-agents' | 'puppeteer' | 'agent' | 'email-finder' | 'provider';
 
 export interface FormulaModeHook {
   mode: FormulaMode;
@@ -33,6 +34,12 @@ export const useFormulaMode = (initialMode: FormulaMode = 'code'): FormulaModeHo
   const detectModeFromFormula = useCallback((formula: string): FormulaMode => {
     if (!formula || !formula.trim()) {
       return 'code';
+    }
+
+    // Check for Provider Mode
+    if (isProviderFormula(formula)) {
+      console.log('🗄️ Detected Provider mode from formula');
+      return 'provider';
     }
 
     // Check for Email Finder (before other AI patterns)
@@ -135,6 +142,10 @@ export const useFormulaMode = (initialMode: FormulaMode = 'code'): FormulaModeHo
         if (!currentValues.emailFinderContext) {
           defaults.emailFinderContext = '';
         }
+        break;
+
+      case 'provider':
+        // Provider Mode state lives in useProviderModeStore
         break;
 
       case 'code':

@@ -1,24 +1,18 @@
 /**
  * Email Finder Tools for Vercel AI SDK
  *
- * Provides three tools to the email-finder agent:
+ * Provides the gated provider tools (validate_email, find_email, find_phone,
+ * find_people — only when the backend capability says they are enabled) plus
+ * the web search/read tools used in Phase 3.
  *
- *   1. validate_email  → POST /api/validate-email
- *      The agent calls this for every email candidate it wants to test.
- *      Returns a normalized status so the agent knows what to do next.
- *
- *   2. search_web      → POST /api/search   (reused from searchTools.ts)
- *      Used in Phase 3 when guessing and validation both fail.
- *
- *   3. read_url        → POST /api/reader   (reused from searchTools.ts)
- *      Used in Phase 3 to read pages that might contain the email.
- *
- * The validate_email tool description is written carefully to teach the
- * agent exactly what each status means so it can reason correctly.
+ * validate_email is gated by the verifyEmail capability so the agent never sees
+ * a tool for a route that is disabled or unconfigured.
  */
 
 import { tool } from 'ai';
 import { z } from 'zod';
+import { DEFAULT_CAPABILITIES, type ProviderCapabilities } from '../providers/providerCapabilities';
+import { buildProviderTools } from '../providers/providerTools';
 
 const API_BASE = 'http://localhost:3000';
 
@@ -31,18 +25,6 @@ async function apiFetch(path: string, body: Record<string, unknown>): Promise<Re
 }
 
 // ── Tool return types ─────────────────────────────────────────────────────────
-
-interface ValidateEmailResult {
-    email: string;
-    /** "valid" = confirmed deliverable — use this email
-     *  "invalid" = confirmed does NOT exist — stop trying this email
-     *  "catch_all" = domain accepts everything, uncertain but likely fine if pattern is normal (e.g. first.last@company.com)
-     *  "service_error" = our validation system is temporarily down — decide based on context */
-    status: 'valid' | 'invalid' | 'catch_all' | 'service_error';
-    service: string;
-    reason: string;
-    error: string | null;
-}
 
 interface SearchResult {
     title: string;
@@ -63,53 +45,9 @@ interface ReadUrlResult {
 
 // ── Tool definitions ──────────────────────────────────────────────────────────
 
-export function buildEmailFinderTools() {
+export function buildEmailFinderTools(capabilities: ProviderCapabilities = DEFAULT_CAPABILITIES) {
     return {
-
-        validate_email: tool({
-            description: `Verify whether an email address is deliverable.
-
-Status meanings — act on them exactly as described:
-- "valid"         → Confirmed deliverable. Return this email immediately. STOP searching.
-- "invalid"       → Confirmed does NOT exist. Do NOT try other validation services — try a different email pattern instead.
-- "catch_all"     → Domain accepts all emails, cannot confirm this specific address. Usually safe for cold outreach if the pattern follows normal naming conventions (first.last@company.com, f.last@company.com, etc.). Use your judgment — if you have no better option, return it with a note that it is catch-all.
-- "service_error" → Validation system is temporarily unavailable. Decide based on context:
-    • If you are still in early guessing phases (e.g. trying firstname@company.com which has high prior probability), you may continue trying other patterns — they might get a valid result when the service recovers.
-    • If you have exhausted most patterns, tell the user the email could not be confirmed due to a service issue and suggest retrying later.`,
-            inputSchema: z.object({
-                email: z.string().email().describe('The email address to validate.'),
-            }),
-            execute: async ({ email }): Promise<ValidateEmailResult> => {
-                try {
-                    const res = await apiFetch('/api/validate-email', { email });
-                    if (!res.ok) {
-                        return {
-                            email,
-                            status: 'service_error',
-                            service: 'route_error',
-                            reason: `HTTP ${res.status} ${res.statusText}`,
-                            error: `validate-email route returned ${res.status}`,
-                        };
-                    }
-                    const data = await res.json();
-                    return {
-                        email: data.email ?? email,
-                        status: data.status ?? 'service_error',
-                        service: data.service ?? 'unknown',
-                        reason: data.reason ?? '',
-                        error: data.error ?? null,
-                    };
-                } catch (err) {
-                    return {
-                        email,
-                        status: 'service_error',
-                        service: 'network_error',
-                        reason: 'Could not reach validate-email route',
-                        error: String(err),
-                    };
-                }
-            },
-        }),
+        ...buildProviderTools(capabilities),
 
         search_web: tool({
             description:

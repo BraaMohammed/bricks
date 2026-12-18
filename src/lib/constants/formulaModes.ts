@@ -12,7 +12,7 @@
  * 4. Add TabsContent in FormulaEditor.tsx
  */
 
-import { Code, Brain, MagicWand, Group, Binocular, Search, Mail } from 'iconoir-react';
+import { Code, Brain, MagicWand, Group, Binocular, Search, Mail, Database } from 'iconoir-react';
 
 /**
  * Formula editor modes configuration
@@ -66,6 +66,13 @@ export const MODES = [
     icon: Mail,
     description: 'AI agent that autonomously finds and validates email addresses for cold outreach',
     requiresApiKey: true,
+  },
+  {
+    id: 'provider',
+    name: 'Provider Mode',
+    icon: Database,
+    description: 'Call configured data providers to find people, find emails, find phone numbers, or verify emails',
+    requiresApiKey: false,
   },
 ] as const;
 

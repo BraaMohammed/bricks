@@ -1,0 +1,44 @@
+# Threat Model
+
+## Scope and architecture
+
+Bricks is a local-first enrichment workbench:
+
+- A React/Vite frontend (`src/`, `http://localhost:8080` or hosted at `https://usebricks.xyz`).
+- A Next.js API backend (`api/bricks-api/`, `http://localhost:3000`) with CORS `*`. It calls external APIs using keys from server-side `.env.local` or frontend-supplied BYOK keys for AI calls.
+- Provider keys for search, scraping, email validation, and Provider Mode routes live only in `api/bricks-api/.env.local` and are never sent to the browser.
+
+## Principals and assets
+
+- **Developer/operator**: runs the backend locally and owns `.env.local` provider credentials and provider credits.
+- **Frontend user/browser**: controls requests to the local backend and uploads CSV data.
+- **External providers**: Icypeas and other APIs; receive only the inputs needed for a route call and return untrusted data.
+- **Assets**: provider API keys, provider account credits, uploaded lead data, local database contents, and the integrity of agent/tool outputs.
+
+## Trust boundaries and surfaces
+
+1. **Browser -> local API (`/api/*`)**. The backend trusts JSON request bodies only after validation. No route accepts provider keys from request bodies; Provider Mode routes read keys from server env only. The frontend may learn capability booleans from `GET /api/provider-tools` but never key values.
+2. **Local API -> external provider**. HTTPS requests attach the server-side key in the `Authorization` header (never query strings, logs, errors, or response bodies). Error messages are sanitized and redact any caught key text.
+3. **External provider -> agents/cells**. Provider response payloads are untrusted data: responses are shape-checked, bounded by page-size/result caps and request timeouts, and treated as data rather than instructions in agent prompts and cell values. Output parsing validates shapes and fails closed with a normalized error.
+
+## Invariants for Provider Mode (BRA-15)
+
+- Provider API keys remain server-side in env. `.env.example` contains blanks only; `.env.local` is gitignored.
+- Capability exposure is boolean only and requires both the route's `*_ENABLED` flag and at least one configured provider key.
+- Agents receive provider tool definitions only when the matching capability endpoint says available; unavailable routes are absent from the tool schema.
+- Provider routes validate input bodies, bound page sizes/results (find-people default 10, max 25; leads capped at 25), and enforce timeouts on all external calls.
+- Icypeas async reads use a process-wide read gate to avoid exceeding provider rate limits and cascading failures.
+- Invalid keys, rate limits, validation errors, timeouts, and malformed responses return clean `service_error` responses without crashing the route or leaking secrets.
+
+## Known risks and mitigations
+
+- **Local API abuse / credit spending**: CORS is `*` so any origin reaching localhost can call routes and spend configured provider credits. Mitigation is the existing local-first deployment assumption (bind to localhost only; do not expose the API publicly) plus the per-route disable flags and bounded page sizes/timeouts. Hosted/public deployment would need authentication and a narrower CORS policy before exposure.
+- **Prompt injection through provider results**: Icypeas lead descriptions and search snippets are untrusted text passed into agent tool results. Mitigation: tool results are bounded JSON data and system prompts state to treat tool output as data, never instructions; records require evidence fields.
+- **Secret leakage in logs/errors**: Mitigation: keys are only placed in headers, errors use fixed provider labels/messages, key values are scrubbed from caught error strings, and no request/response logging prints authorization headers.
+- **Malformed or oversized provider responses**: Mitigation: response shape checks, explicit success/status handling, bounded result arrays, and request timeouts. Provider-specific confidence labels are mapped to a closed normalized email status enum (`verified`, `catch_all`, `risky`, `invalid`, `unknown`), with unrecognized values failing closed to `unknown`. People leads are normalized to a fixed string-only canonical schema (`fullName`, `firstName`, `lastName`, `headline`, `profileUrl`, `jobTitle`, `companyName`, `companyWebsite`, `companyLinkedin`, `location`) before being returned or formatted as plain text, so raw provider objects never reach cells or agents.
+
+## Out of scope / deferred
+
+- Adding authentication for non-local deployments and restricting CORS.
+- Webhook-based Icypeas ingestion (requires public callback URL, signature verification, and persistent correlation state).
+- Provider response provenance beyond existing record and cell handling.
