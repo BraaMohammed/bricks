@@ -24,17 +24,19 @@ export function sanitizeOllamaBaseUrlForError(baseUrl: string): string {
   let sanitized: string;
   try {
     const url = new URL(baseUrl);
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.host) {
+      throw new Error('not an http(s) URL');
+    }
     sanitized = `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}`;
   } catch {
     sanitized = baseUrl
       .replace(/(^|\/\/)[^/@\s]+@/g, '$1')
       .replace(/[?#][\s\S]*$/, '');
   }
+  const secrets =
+    sanitized === baseUrl ? [] : collectEnvSecrets(['OLLAMA_BASE_URL']);
   const redacted = stripControlChars(
-    redactErrorDetail(
-      sanitized,
-      collectEnvSecrets(['OLLAMA_BASE_URL']),
-    ),
+    redactErrorDetail(sanitized, secrets),
   );
   return redacted.length > MAX_BASE_URL_DISPLAY_CHARS
     ? `${redacted.slice(0, MAX_BASE_URL_DISPLAY_CHARS - 3)}...`

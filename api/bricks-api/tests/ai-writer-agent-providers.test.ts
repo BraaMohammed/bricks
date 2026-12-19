@@ -2315,6 +2315,39 @@ async function testOllamaErrorBaseUrlRedaction(): Promise<void> {
     assert.ok(!error.message.includes('query-secret-token'));
     assert.ok(error.message.includes('localhost:11434'));
   });
+
+  await withEnvAndFetch(
+    { OLLAMA_BASE_URL: 'http://localhost:11434' },
+    failFetch,
+    async () => {
+      const error = await captureAiProviderError(() =>
+        chatCompletion({
+          provider: 'ollama',
+          model: 'llama3.2:latest',
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+      );
+      assert.equal(error.status, 502);
+      assert.ok(error.message.includes('http://localhost:11434'));
+    },
+  );
+
+  await withEnvAndFetch(
+    { OLLAMA_BASE_URL: 'user:pass@host:11434' },
+    failFetch,
+    async () => {
+      const error = await captureAiProviderError(() =>
+        chatCompletion({
+          provider: 'ollama',
+          model: 'llama3.2:latest',
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+      );
+      assert.equal(error.status, 502);
+      assert.ok(!error.message.includes('pass@host'));
+      assert.ok(error.message.includes('host:11434'));
+    },
+  );
 }
 
 async function testWriterRouteBoundedBody(): Promise<void> {
