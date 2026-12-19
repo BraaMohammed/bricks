@@ -408,17 +408,7 @@ export const STORAGE_KEYS = {
  */
 
 /**
- * Legacy OpenAI models list (kept for backwards compatibility)
- */
-export const OPENAI_MODELS = [
-  'gpt-6.3-astra',
-  'gpt-6.2-sol',
-  'gpt-6.1-terra',
-  'gpt-6-luna'
-] as const;
-
-/**
- * Legacy Gemini models list (kept for backwards compatibility)
+ * Gemini models list (for validation and type safety)
  */
 export const GEMINI_MODELS = [
   'gemini-4-carbon',
@@ -443,25 +433,6 @@ export const GROQ_MODELS = [
   'llama-3.3-70b-versatile',
   'llama-3.1-8b-instant'
 ] as const;
-
-/**
- * Gemini model information with metadata
- */
-export const GEMINI_MODEL_INFO = Object.fromEntries(
-  geminiModels.map((model) => [
-    model.id,
-    {
-      name: model.name,
-      description: model.cost,
-      pricing: model.cost,
-    },
-  ])
-) as Record<string, { name: string; description: string; pricing: string }>;
-
-/**
- * OpenAI model type
- */
-export type OpenAIModel = typeof OPENAI_MODELS[number];
 
 /**
  * Gemini model type

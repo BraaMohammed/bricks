@@ -4,6 +4,7 @@
 
 import {
   CHAT_TIMEOUT_MS,
+  ENV_VARS,
   MODELS_TIMEOUT_MS,
   OPENAI_BASE_URL,
   requireEnv,
@@ -17,10 +18,10 @@ import type { ChatCompletionOptions } from '../types';
 export async function listOpenAiModels(
   signal?: AbortSignal,
 ): Promise<string[]> {
-  const key = requireEnv('openai', 'OPENAI_API_KEY');
+  const key = requireEnv('openai');
   const payload = await fetchProviderJson({
     provider: 'openai',
-    envVar: 'OPENAI_API_KEY',
+    envVar: ENV_VARS.openai,
     url: `${OPENAI_BASE_URL}/models`,
     method: 'GET',
     headers: { Authorization: `Bearer ${key}` },
@@ -33,10 +34,10 @@ export async function listOpenAiModels(
 export async function openAiChatCompletion(
   options: ChatCompletionOptions,
 ): Promise<string> {
-  const key = requireEnv('openai', 'OPENAI_API_KEY');
+  const key = requireEnv('openai');
   const payload = await fetchProviderJson({
     provider: 'openai',
-    envVar: 'OPENAI_API_KEY',
+    envVar: ENV_VARS.openai,
     url: `${OPENAI_BASE_URL}/chat/completions`,
     method: 'POST',
     headers: {

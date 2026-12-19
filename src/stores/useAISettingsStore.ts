@@ -8,16 +8,8 @@ import {
   DEFAULT_GROQ_MODEL,
   DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_OPENCODE_GO_MODEL,
-  ModelDefinition,
-  openAIModels,
-  geminiModels,
-  groqModels,
-  anthropicModels,
-  openCodeGoModels,
-  waterfallModels,
   CustomProvider
 } from '@/lib/constants/aiModels';
-import { detectThinkingSupport } from '@/lib/providers/modelCapabilities';
 
 interface AISettingsState {
   aiProvider: AIProvider;
@@ -163,31 +155,3 @@ export const useAISettingsStore = create<AISettingsState>((set, get) => ({
     });
   }
 }));
-
-export const getAvailableModels = (
-  aiProvider: AIProvider,
-  ollamaModels: string[] = [],
-  dynamicWaterfallModels: ModelDefinition[] = []
-): ModelDefinition[] => {
-  if (aiProvider === 'waterfall') {
-    return dynamicWaterfallModels.length > 0 ? dynamicWaterfallModels : waterfallModels;
-  } else if (aiProvider === 'opencode-go') {
-    return openCodeGoModels;
-  } else if (aiProvider === 'openai') {
-    return openAIModels;
-  } else if (aiProvider === 'gemini') {
-    return geminiModels;
-  } else if (aiProvider === 'groq') {
-    return groqModels;
-  } else if (aiProvider === 'anthropic') {
-    return anthropicModels;
-  } else if (aiProvider === 'ollama') {
-    return ollamaModels.map(modelName => ({
-      id: modelName,
-      name: modelName,
-      supportsThinking: detectThinkingSupport(modelName),
-      cost: 'Free (Local)'
-    }));
-  }
-  return [];
-};

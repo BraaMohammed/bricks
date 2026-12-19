@@ -33,14 +33,10 @@ export const AIAgentsModeEditor = () => {
     setRoleplayProvider: onRoleplayProviderChange,
     messageCreatorModel,
     setMessageCreatorModel: onMessageCreatorModelChange,
-    messageCreatorThinking,
-    setMessageCreatorThinking: onMessageCreatorThinkingChange,
     messageCreatorInstructions,
     setMessageCreatorInstructions: onMessageCreatorInstructionsChange,
     leadRoleplayModel,
     setLeadRoleplayModel: onLeadRoleplayModelChange,
-    leadRoleplayThinking,
-    setLeadRoleplayThinking: onLeadRoleplayThinkingChange,
     leadRoleplayInstructions,
     setLeadRoleplayInstructions: onLeadRoleplayInstructionsChange,
     maxIterations,
@@ -57,16 +53,14 @@ export const AIAgentsModeEditor = () => {
   const { setHasChanges } = useUIStore();
 
   const creatorModels = useProviderModelOptions(creatorProvider, {
+    modelSource: 'backend',
     backendModels: backend.models,
     backendChecking: backend.checking,
-    liveModelsFromBackend: true,
-    ollamaFromBackend: true,
   });
   const roleplayModels = useProviderModelOptions(roleplayProvider, {
+    modelSource: 'backend',
     backendModels: backend.models,
     backendChecking: backend.checking,
-    liveModelsFromBackend: true,
-    ollamaFromBackend: true,
   });
 
   const handleInputChange = () => {
@@ -102,9 +96,6 @@ export const AIAgentsModeEditor = () => {
   const availableRoleplayModels = roleplayModels.models;
   const creatorModelsLoading = creatorModels.staleFallbackBlocked;
   const roleplayModelsLoading = roleplayModels.staleFallbackBlocked;
-
-  const creatorModelInfo = availableCreatorModels.find(m => m.id === messageCreatorModel);
-  const roleplayModelInfo = availableRoleplayModels.find(m => m.id === leadRoleplayModel);
 
   const creatorConfigHint = getProviderConfigHint(creatorProvider);
   const roleplayConfigHint = getProviderConfigHint(roleplayProvider);
@@ -236,23 +227,6 @@ export const AIAgentsModeEditor = () => {
                 compact={true}
               />
 
-              {/* Thinking Mode Toggle */}
-              {creatorModelInfo?.supportsThinking && (
-                <div className="flex items-center justify-between">
-                  <div className="space-y-0.5">
-                    <Label className="text-sm font-medium">Thinking Mode</Label>
-                    <p className="text-xs text-muted-foreground">Enable advanced reasoning</p>
-                  </div>
-                  <Switch
-                    checked={messageCreatorThinking}
-                    onCheckedChange={(checked) => {
-                      onMessageCreatorThinkingChange(checked);
-                      handleInputChange();
-                    }}
-                  />
-                </div>
-              )}
-
               <div>
                 <Label className="text-sm font-medium">Custom Instructions & Context</Label>
                 <Textarea
@@ -312,23 +286,6 @@ export const AIAgentsModeEditor = () => {
                   onRetryModels={() => void roleplayModels.refresh()}
                   compact={true}
                 />
-
-                {/* Thinking Mode Toggle */}
-                {roleplayModelInfo?.supportsThinking && (
-                  <div className="flex items-center justify-between">
-                    <div className="space-y-0.5">
-                      <Label className="text-sm font-medium">Thinking Mode</Label>
-                      <p className="text-xs text-muted-foreground">Enable advanced reasoning</p>
-                    </div>
-                    <Switch
-                      checked={leadRoleplayThinking}
-                      onCheckedChange={(checked) => {
-                        onLeadRoleplayThinkingChange(checked);
-                        handleInputChange();
-                      }}
-                    />
-                  </div>
-                )}
 
                 <div className="flex items-center justify-between">
                   <div className="space-y-0.5">

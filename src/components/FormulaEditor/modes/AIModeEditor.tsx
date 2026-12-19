@@ -56,6 +56,7 @@ export const AIModeEditor = () => {
   const { showAdvancedSettings, setShowAdvancedSettings: onAdvancedSettingsChange, setHasChanges } = useUIStore();
 
   const providerModels = useProviderModelOptions(provider, {
+    modelSource: 'browser',
     ollamaModels,
     backendModels: backend.models,
     backendChecking: backend.checking,

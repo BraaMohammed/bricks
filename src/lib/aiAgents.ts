@@ -6,8 +6,6 @@ export interface AgentConfig {
   roleplayProvider: AIProvider;
   messageCreatorModel: string;
   leadRoleplayModel: string;
-  messageCreatorThinking: boolean;
-  leadRoleplayThinking: boolean;
   messageCreatorInstructions: string;
   leadRoleplayInstructions: string;
   maxIterations: number;
@@ -17,9 +15,8 @@ export interface AgentConfig {
 
 type RowData = Record<string, string | number | boolean | null | undefined>;
 
-/** Minimum/maximum accepted iteration count (matches the UI slider and server). */
-export const MIN_AGENT_MAX_ITERATIONS = 1;
-export const MAX_AGENT_MAX_ITERATIONS = 10;
+/** Maximum accepted iteration count (matches the UI slider and server). */
+const MAX_AGENT_MAX_ITERATIONS = 10;
 const DEFAULT_AGENT_MAX_ITERATIONS = 5;
 
 /**
@@ -261,13 +258,13 @@ export function decodeAIAgentsFormula(formula: string): AgentConfig | null {
 
   const maxIterations = normalizeAgentMaxIterations(parsed.maxIterations);
 
+  // Legacy formulas may still carry messageCreatorThinking/leadRoleplayThinking;
+  // those fields are intentionally ignored when decoding.
   const config: AgentConfig = {
     creatorProvider: normalizeProvider(parsed.creatorProvider),
     roleplayProvider: normalizeProvider(parsed.roleplayProvider),
     messageCreatorModel: normalizeString(parsed.messageCreatorModel),
     leadRoleplayModel: normalizeString(parsed.leadRoleplayModel),
-    messageCreatorThinking: parsed.messageCreatorThinking === true,
-    leadRoleplayThinking: parsed.leadRoleplayThinking === true,
     messageCreatorInstructions: normalizeString(parsed.messageCreatorInstructions),
     leadRoleplayInstructions: normalizeString(parsed.leadRoleplayInstructions),
     maxIterations,

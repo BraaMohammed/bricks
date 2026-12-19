@@ -27,31 +27,12 @@ import {
   type RowData,
 } from './prompts';
 
-export interface WriterAgentConfigInput {
-  creatorProvider: string;
-  roleplayProvider?: string;
-  messageCreatorModel: string;
-  leadRoleplayModel?: string;
-  messageCreatorThinking?: boolean;
-  leadRoleplayThinking?: boolean;
-  messageCreatorInstructions?: string;
-  leadRoleplayInstructions?: string;
-  maxIterations?: number;
-  roleplayEnabled?: boolean;
-  roleplayPromptEnabled?: boolean;
-}
-
-export interface WriterAgentRequestBody {
-  config: WriterAgentConfigInput;
-  row: RowData;
-}
-
-export interface WriterAgentRunOptions {
+interface WriterAgentRunOptions {
   signal?: AbortSignal;
   deadlineMs?: number;
 }
 
-export interface WriterAgentResult {
+interface WriterAgentResult {
   message: string;
   approved: boolean;
   iterations: number;
@@ -60,8 +41,6 @@ export interface WriterAgentResult {
 interface SharedWriterAgentConfig {
   creatorProvider: AIProviderId;
   messageCreatorModel: string;
-  messageCreatorThinking: boolean;
-  leadRoleplayThinking: boolean;
   messageCreatorInstructions: string;
   roleplayInstructions: string;
   maxIterations: number;
@@ -92,7 +71,7 @@ const MAX_ROW_STRING_CHARS = 10_000;
 const MAX_MODEL_CHARS = 200;
 const MAX_PROVIDER_ID_CHARS = 64;
 // Route maxDuration is 300s; leave a margin to return a clean error.
-export const WRITER_AGENT_DEADLINE_MS = 290_000;
+const WRITER_AGENT_DEADLINE_MS = 290_000;
 
 function invalid(message: string): never {
   throw new AiProviderError(message, 400, 'invalid_request_error');
@@ -263,8 +242,6 @@ function parseConfig(
   const shared = {
     creatorProvider,
     messageCreatorModel,
-    messageCreatorThinking: raw.messageCreatorThinking === true,
-    leadRoleplayThinking: raw.leadRoleplayThinking === true,
     messageCreatorInstructions: resolvedCreatorInstructions.trim()
       ? resolvedCreatorInstructions
       : 'No additional instructions.',
@@ -319,7 +296,7 @@ export function prepareWriterAgentRequest(body: unknown): {
 const WRITER_AGENT_REASONING_MAX_TOKENS = 25_000;
 const WRITER_AGENT_DEFAULT_MAX_TOKENS = 4_096;
 
-export function maxTokensForModel(model: string): number {
+function maxTokensForModel(model: string): number {
   return isReasoningModelId(model)
     ? WRITER_AGENT_REASONING_MAX_TOKENS
     : WRITER_AGENT_DEFAULT_MAX_TOKENS;
@@ -416,7 +393,6 @@ async function callWriter(
     model: config.messageCreatorModel,
     messages: [{ role: 'user', content: prompt }],
     maxTokens: maxTokensForModel(config.messageCreatorModel),
-    thinking: config.messageCreatorThinking,
     responseSchema: WRITER_RESPONSE_SCHEMA,
     signal,
     ...(temperature !== undefined ? { temperature } : {}),
@@ -436,7 +412,6 @@ async function callReviewer(
     model: config.leadRoleplayModel,
     messages: [{ role: 'user', content: prompt }],
     maxTokens: maxTokensForModel(config.leadRoleplayModel),
-    thinking: config.leadRoleplayThinking,
     responseSchema: ROLEPLAY_RESPONSE_SCHEMA,
     signal,
     ...(temperature !== undefined ? { temperature } : {}),

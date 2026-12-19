@@ -71,7 +71,7 @@ PowerShell quirks:
 
 Direct API checks (supporting contract evidence only; never a substitute for UI scenarios 1–4):
 - `GET /api/ai/providers/status` and `GET /api/ai/providers/opencode-go/models` (save raw JSON under `$Evidence\api`).
-- `POST /api/ai/writer-agent/run` with JSON body `{ "config": <AgentConfig>, "row": <row object> }`; expect 200 JSON `{ "message": string, "approved": boolean, "iterations": integer }`. `AgentConfig` fields: `creatorProvider`, `roleplayProvider`, `messageCreatorModel`, `leadRoleplayModel`, `messageCreatorThinking`, `leadRoleplayThinking`, `messageCreatorInstructions`, `leadRoleplayInstructions`, `maxIterations`, plus optional `roleplayEnabled`, `roleplayPromptEnabled`.
+- `POST /api/ai/writer-agent/run` with JSON body `{ "config": <AgentConfig>, "row": <row object> }`; expect 200 JSON `{ "message": string, "approved": boolean, "iterations": integer }`. `AgentConfig` fields: `creatorProvider`, `roleplayProvider`, `messageCreatorModel`, `leadRoleplayModel`, `messageCreatorInstructions`, `leadRoleplayInstructions`, `maxIterations`, plus optional `roleplayEnabled`, `roleplayPromptEnabled` (legacy `messageCreatorThinking`/`leadRoleplayThinking` fields are tolerated and ignored).
 
 ## Scenarios and pass criteria
 
@@ -86,7 +86,7 @@ Capture named evidence for every scenario; details in `features/ai-writer-agent.
    // @provider: opencode-go
    // @model: opencode-go/deepseek-v4.1-flash
    // AI Copy Agents Formula
-   const config = {'creatorProvider':'opencode-go','roleplayProvider':'opencode-go','messageCreatorModel':'opencode-go/deepseek-v4.1-flash','leadRoleplayModel':'opencode-go/deepseek-v4.1-flash','messageCreatorThinking':false,'leadRoleplayThinking':false,'messageCreatorInstructions':'write an outreach email to {FirstName} at {Company} about our offer. Only use these facts: {Role}; {Notes}','leadRoleplayInstructions':'','maxIterations':2};
+   const config = {'creatorProvider':'opencode-go','roleplayProvider':'opencode-go','messageCreatorModel':'opencode-go/deepseek-v4.1-flash','leadRoleplayModel':'opencode-go/deepseek-v4.1-flash','messageCreatorInstructions':'write an outreach email to {FirstName} at {Company} about our offer. Only use these facts: {Role}; {Notes}','leadRoleplayInstructions':'','maxIterations':2};
    return await runAIAgents(config, row);
    ```
    Evidence: `05-legacy-message.txt`, `05-legacy-log.txt`, `screens/05-legacy-cell.png`. PASS: message is generated through the backend (server log shows the writer-agent run). Then stop only the API process tree, confirm `GET /api/ai/v1/models` refuses connections, re-run the cell/column, and capture `screens/05-offline-cell.png` + `05-offline-message.txt`; PASS: cell shows a readable `Error: ...` message (no blank cell, hang, or page crash) and the UI stays usable. Restart the API with the Launch command and record its new PID.

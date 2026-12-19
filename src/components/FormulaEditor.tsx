@@ -105,8 +105,6 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
     roleplayProvider,
     messageCreatorModel,
     leadRoleplayModel,
-    messageCreatorThinking,
-    leadRoleplayThinking,
     messageCreatorInstructions,
     leadRoleplayInstructions,
     maxIterations,
@@ -116,8 +114,6 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
     setRoleplayProvider,
     setMessageCreatorModel,
     setLeadRoleplayModel,
-    setMessageCreatorThinking,
-    setLeadRoleplayThinking,
     setMessageCreatorInstructions,
     setLeadRoleplayInstructions,
     setMaxIterations,
@@ -221,8 +217,6 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
           setRoleplayProvider(agentsConfig.roleplayProvider as AIProvider);
           setMessageCreatorModel(agentsConfig.messageCreatorModel);
           setLeadRoleplayModel(agentsConfig.leadRoleplayModel);
-          setMessageCreatorThinking(agentsConfig.messageCreatorThinking);
-          setLeadRoleplayThinking(agentsConfig.leadRoleplayThinking);
           setMessageCreatorInstructions(agentsConfig.messageCreatorInstructions);
           setLeadRoleplayInstructions(agentsConfig.leadRoleplayInstructions);
           setMaxIterations(agentsConfig.maxIterations);
@@ -335,8 +329,6 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
             roleplayProvider,
             messageCreatorModel,
             leadRoleplayModel,
-            messageCreatorThinking,
-            leadRoleplayThinking,
             messageCreatorInstructions,
             leadRoleplayInstructions: roleplayEnabled && roleplayPromptEnabled ? leadRoleplayInstructions : '',
             maxIterations,

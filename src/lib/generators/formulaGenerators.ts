@@ -36,8 +36,6 @@ export interface AIAgentsConfig {
   roleplayProvider: 'openai' | 'ollama' | 'gemini' | 'groq' | string;
   messageCreatorModel: string;
   leadRoleplayModel: string;
-  messageCreatorThinking: boolean;
-  leadRoleplayThinking: boolean;
   messageCreatorInstructions: string;
   leadRoleplayInstructions: string;
   maxIterations: number;

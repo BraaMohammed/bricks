@@ -6,7 +6,7 @@
  * tags stay literal. Row values and instructions are never logged.
  */
 
-export type RowValue = string | number | boolean | null | undefined;
+type RowValue = string | number | boolean | null | undefined;
 export type RowData = Record<string, RowValue>;
 
 export interface FeedbackRound {
@@ -66,7 +66,7 @@ export function formatFeedbackHistory(
     .join('\n\n');
 }
 
-export const WRITER_PROMPT_RULES = `You are an expert copywriter writing a personalized outreach message.
+const WRITER_PROMPT_RULES = `You are an expert copywriter writing a personalized outreach message.
 
 OUTPUT
 Respond with ONLY a valid JSON object and no markdown, code fences, explanations, or extra text. Use exactly this shape: {"message":"..."}

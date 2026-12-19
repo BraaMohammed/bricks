@@ -27,8 +27,6 @@ export interface ChatCompletionOptions {
   messages: ChatMessage[];
   maxTokens?: number;
   temperature?: number;
-  /** Accepted for callers that toggle reasoning UI; providers use native defaults. */
-  thinking?: boolean;
   /** Requests JSON output and gives schema-aware providers a shape to enforce. */
   responseSchema?: Record<string, unknown>;
   /** Requests JSON output without a schema (OpenAI response_format json_object). */
@@ -50,7 +48,7 @@ export interface ProviderAdapter {
   chatCompletion(options: ChatCompletionOptions): Promise<string>;
 }
 
-export type AiProviderErrorType =
+type AiProviderErrorType =
   | 'invalid_request_error'
   | 'configuration_error'
   | 'not_supported_error'

@@ -2,9 +2,10 @@
  * OpenCode Go adapter (via the backend's own proxy route).
  */
 
-import { getSelfBaseUrl } from '../../deep-research/env';
+import { getSelfBaseUrl } from '../../selfUrl';
 import {
   CHAT_TIMEOUT_MS,
+  ENV_VARS,
   MODELS_TIMEOUT_MS,
   OPENCODE_GO_SESSION_ID,
   requireEnv,
@@ -17,10 +18,10 @@ import type { ChatCompletionOptions } from '../types';
 export async function listOpenCodeGoModels(
   signal?: AbortSignal,
 ): Promise<string[]> {
-  requireEnv('opencode-go', 'OPENCODE_GO_API_KEY');
+  requireEnv('opencode-go');
   const payload = await fetchProviderJson({
     provider: 'opencode-go',
-    envVar: 'OPENCODE_GO_API_KEY',
+    envVar: ENV_VARS['opencode-go'],
     url: `${getSelfBaseUrl()}/api/ai/opencode-go/v1/models`,
     method: 'GET',
     headers: {
@@ -42,10 +43,10 @@ export async function listOpenCodeGoModels(
 export async function openCodeGoChatCompletion(
   options: ChatCompletionOptions,
 ): Promise<string> {
-  const key = requireEnv('opencode-go', 'OPENCODE_GO_API_KEY');
+  const key = requireEnv('opencode-go');
   const payload = await fetchProviderJson({
     provider: 'opencode-go',
-    envVar: 'OPENCODE_GO_API_KEY',
+    envVar: ENV_VARS['opencode-go'],
     url: `${getSelfBaseUrl()}/api/ai/opencode-go/v1/chat/completions`,
     method: 'POST',
     headers: {

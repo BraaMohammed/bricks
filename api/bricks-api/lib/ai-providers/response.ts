@@ -9,7 +9,7 @@ import { redactErrorDetail } from '../redact';
 import { extractErrorMessage } from './http';
 import { AiProviderError, type AIProviderId } from './types';
 
-export function getModelList(payload: unknown): unknown[] {
+function getModelList(payload: unknown): unknown[] {
   if (Array.isArray(payload)) return payload;
   if (!payload || typeof payload !== 'object') return [];
   const record = payload as Record<string, unknown>;

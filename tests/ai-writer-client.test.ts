@@ -33,6 +33,8 @@ import {
   getPreferredDefaultModel,
   isLiveProvider,
   resolveDefaultModel,
+  resolveProviderModelOptions,
+  usesBackendLiveModels,
 } from '../src/hooks/useProviderModels';
 import {
   DEFAULT_ANTHROPIC_MODEL,
@@ -42,6 +44,10 @@ import {
   DEFAULT_OPENCODE_GO_MODEL,
   getProviderModels,
 } from '../src/lib/constants/aiModels';
+import {
+  buildLiveModels,
+  extractModelIds,
+} from '../src/lib/providers/providerModelsCache';
 import { generateAIAgentsFormulaCode } from '../src/lib/generators/formulaGenerators';
 
 function testDecodeCurrentFormulaAndClamp(): void {
@@ -50,14 +56,13 @@ function testDecodeCurrentFormulaAndClamp(): void {
     roleplayProvider: 'anthropic',
     messageCreatorModel: 'gpt-6-luna',
     leadRoleplayModel: 'claude-sonnet-5-5',
-    messageCreatorThinking: true,
-    leadRoleplayThinking: false,
     messageCreatorInstructions: 'Write to {First Name}',
     leadRoleplayInstructions: 'Review as {Job Title}',
     maxIterations: 50,
     roleplayEnabled: true,
     roleplayPromptEnabled: true,
   });
+  assert.ok(!formula.includes('Thinking'), 'new formulas must not emit removed writing thinking flags');
 
   const decoded = decodeAIAgentsFormula(formula);
   assert.ok(decoded, 'current JSON formula must decode');
@@ -65,8 +70,8 @@ function testDecodeCurrentFormulaAndClamp(): void {
   assert.equal(decoded.roleplayProvider, 'anthropic');
   assert.equal(decoded.messageCreatorModel, 'gpt-6-luna');
   assert.equal(decoded.leadRoleplayModel, 'claude-sonnet-5-5');
-  assert.equal(decoded.messageCreatorThinking, true);
-  assert.equal(decoded.leadRoleplayThinking, false);
+  assert.ok(!('messageCreatorThinking' in decoded), 'thinking flag must not be decoded');
+  assert.ok(!('leadRoleplayThinking' in decoded), 'roleplay thinking flag must not be decoded');
   assert.equal(decoded.messageCreatorInstructions, 'Write to {First Name}');
   assert.equal(decoded.leadRoleplayInstructions, 'Review as {Job Title}');
   assert.equal(decoded.maxIterations, 10, 'decoded maxIterations must clamp 50 -> 10');
@@ -79,8 +84,6 @@ function testDecodeCurrentFormulaAndClamp(): void {
       roleplayProvider: 'openai',
       messageCreatorModel: 'gpt-6-luna',
       leadRoleplayModel: 'gpt-6-luna',
-      messageCreatorThinking: false,
-      leadRoleplayThinking: false,
       messageCreatorInstructions: 'Write',
       leadRoleplayInstructions: '',
       maxIterations: 3,
@@ -116,8 +119,10 @@ return await runAIAgents(config, row);`;
   assert.equal(decoded.roleplayProvider, 'ollama');
   assert.equal(decoded.messageCreatorModel, 'gpt-4o-mini');
   assert.equal(decoded.leadRoleplayModel, 'llama3:8b');
-  assert.equal(decoded.messageCreatorThinking, true);
-  assert.equal(decoded.leadRoleplayThinking, false);
+  assert.ok(
+    !('messageCreatorThinking' in decoded) && !('leadRoleplayThinking' in decoded),
+    'legacy thinking fields must be ignored without failing decode',
+  );
   assert.equal(decoded.messageCreatorInstructions, 'Write to {First Name}');
   assert.equal(decoded.leadRoleplayInstructions, 'Review as {Job Title}');
   assert.equal(decoded.maxIterations, 10, 'legacy maxIterations must clamp 50 -> 10');
@@ -212,6 +217,203 @@ function testPreferredDefaults(): void {
   assert.equal(isLiveProvider('openai'), true);
   assert.equal(isLiveProvider('ollama'), true);
   assert.equal(isLiveProvider('waterfall'), false);
+}
+
+function testCanonicalProviderModels(): void {
+  assert.deepEqual(
+    getProviderModels('openai').map((model) => model.id),
+    ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'],
+  );
+  assert.ok(getProviderModels('opencode-go').every((model) => model.id.startsWith('opencode-go/')));
+  assert.ok(getProviderModels('anthropic').some((model) => model.id === 'claude-sonnet-5-5'));
+  assert.ok(getProviderModels('gemini').some((model) => model.id === 'gemini-3.5-flash-lite'));
+  assert.ok(getProviderModels('groq').some((model) => model.id === 'openai/gpt-oss-120b'));
+
+  const ollama = getProviderModels('ollama', ['deepseek-r1:8b', 'llama3:8b']);
+  assert.deepEqual(
+    ollama.map((model) => ({ id: model.id, name: model.name, cost: model.cost, supportsThinking: model.supportsThinking })),
+    [
+      { id: 'deepseek-r1:8b', name: 'deepseek-r1:8b', cost: 'Free (Local)', supportsThinking: true },
+      { id: 'llama3:8b', name: 'llama3:8b', cost: 'Free (Local)', supportsThinking: false },
+    ],
+  );
+
+  const staticWaterfall = getProviderModels('waterfall');
+  assert.ok(staticWaterfall.some((model) => model.id === 'deepseek-v4.1-flash'));
+  const dynamicWaterfall = [
+    { id: 'live-waterfall-model', name: 'Live Waterfall', supportsThinking: false, cost: 'Free' },
+  ];
+  assert.equal(
+    getProviderModels('waterfall', [], dynamicWaterfall),
+    dynamicWaterfall,
+    'non-empty dynamic waterfall list must replace the static catalog',
+  );
+  assert.deepEqual(getProviderModels('custom:local', ['llama3:8b']), []);
+}
+
+function testProviderModelSourcePolicy(): void {
+  assert.equal(usesBackendLiveModels('openai', 'backend'), true);
+  assert.equal(usesBackendLiveModels('ollama', 'backend'), true);
+  assert.equal(usesBackendLiveModels('anthropic', 'backend'), true);
+  assert.equal(usesBackendLiveModels('waterfall', 'backend'), false);
+  assert.equal(usesBackendLiveModels('opencode-go', 'backend'), false);
+  assert.equal(usesBackendLiveModels('custom:local', 'backend'), false);
+  assert.equal(usesBackendLiveModels('openai', 'browser'), false);
+  assert.equal(usesBackendLiveModels('ollama', 'browser'), false);
+
+  const noopRefresh = async (): Promise<void> => {};
+  const liveModels = [
+    { id: 'live-openai', name: 'Live OpenAI', supportsThinking: false, cost: 'Live' },
+  ];
+  const liveState = {
+    models: liveModels,
+    loading: false,
+    error: null,
+    refresh: noopRefresh,
+  };
+  const goModels = [
+    { id: 'opencode-go/live', name: 'Live Go', supportsThinking: false, cost: 'Go plan' },
+  ];
+  const goState = {
+    models: goModels,
+    loading: false,
+    error: null,
+    refresh: noopRefresh,
+  };
+
+  const browserOpenAi = resolveProviderModelOptions({
+    provider: 'openai',
+    modelSource: 'browser',
+    live: { ...liveState, loading: true, error: 'ignored' },
+    openCodeGo: goState,
+  });
+  assert.ok(browserOpenAi.models.some((model) => model.id === 'gpt-6.3-astra'));
+  assert.equal(browserOpenAi.error, null);
+  assert.equal(browserOpenAi.loading, false);
+  assert.equal(browserOpenAi.staleFallbackBlocked, false);
+
+  const backendOpenAi = resolveProviderModelOptions({
+    provider: 'openai',
+    modelSource: 'backend',
+    live: { ...liveState, loading: true, error: 'backend down' },
+    openCodeGo: goState,
+  });
+  assert.equal(backendOpenAi.models, liveModels);
+  assert.equal(backendOpenAi.loading, true);
+  assert.equal(backendOpenAi.error, 'backend down');
+  assert.equal(backendOpenAi.refresh, noopRefresh);
+  assert.equal(backendOpenAi.staleFallbackBlocked, true);
+
+  const backendOllama = resolveProviderModelOptions({
+    provider: 'ollama',
+    modelSource: 'backend',
+    ollamaModels: ['llama3:8b'],
+    live: liveState,
+    openCodeGo: goState,
+  });
+  assert.equal(backendOllama.models, liveModels, 'backend Ollama must use live backend models');
+  assert.equal(backendOllama.staleFallbackBlocked, false);
+
+  const browserOllama = resolveProviderModelOptions({
+    provider: 'ollama',
+    modelSource: 'browser',
+    ollamaModels: ['deepseek-r1:8b', 'llama3:8b'],
+    ollamaChecking: true,
+    live: { ...liveState, loading: true },
+    openCodeGo: goState,
+  });
+  assert.deepEqual(
+    browserOllama.models.map((model) => [model.id, model.supportsThinking]),
+    [['deepseek-r1:8b', true], ['llama3:8b', false]],
+  );
+  assert.equal(browserOllama.loading, true);
+  assert.equal(browserOllama.staleFallbackBlocked, true);
+
+  const dynamicWaterfall = [
+    { id: 'live-waterfall-model', name: 'Live Waterfall', supportsThinking: false, cost: 'Free' },
+  ];
+  const browserWaterfall = resolveProviderModelOptions({
+    provider: 'waterfall',
+    modelSource: 'browser',
+    backendModels: dynamicWaterfall,
+    backendChecking: true,
+    live: liveState,
+    openCodeGo: goState,
+  });
+  assert.equal(browserWaterfall.models, dynamicWaterfall);
+  assert.equal(browserWaterfall.loading, true);
+  assert.equal(browserWaterfall.staleFallbackBlocked, true);
+
+  const backendWaterfall = resolveProviderModelOptions({
+    provider: 'waterfall',
+    modelSource: 'backend',
+    backendModels: dynamicWaterfall,
+    backendChecking: false,
+    live: { ...liveState, error: 'ignored' },
+    openCodeGo: goState,
+  });
+  assert.equal(backendWaterfall.models, dynamicWaterfall);
+  assert.equal(backendWaterfall.error, null);
+  assert.equal(backendWaterfall.staleFallbackBlocked, false);
+
+  const openCodeGo = resolveProviderModelOptions({
+    provider: 'opencode-go',
+    modelSource: 'browser',
+    backendChecking: true,
+    live: liveState,
+    openCodeGo: { ...goState, error: 'Go offline' },
+  });
+  assert.equal(openCodeGo.models, goModels);
+  assert.equal(openCodeGo.error, 'Go offline');
+  assert.equal(openCodeGo.refresh, noopRefresh);
+  assert.equal(openCodeGo.staleFallbackBlocked, true, 'OpenCode Go errors must keep stale fallback blocked');
+
+  const staticOverride = [
+    { id: 'static-override', name: 'Static Override', supportsThinking: false, cost: '' },
+  ];
+  const overridden = resolveProviderModelOptions({
+    provider: 'openai',
+    modelSource: 'browser',
+    staticModels: staticOverride,
+    live: liveState,
+    openCodeGo: goState,
+  });
+  assert.equal(overridden.models, staticOverride);
+  assert.equal(typeof overridden.refresh, 'function');
+
+  const customProvider = resolveProviderModelOptions({
+    provider: 'custom:local',
+    modelSource: 'browser',
+    ollamaModels: ['llama3:8b'],
+    live: liveState,
+    openCodeGo: goState,
+  });
+  assert.deepEqual(customProvider.models, []);
+}
+
+function testLiveModelHelpers(): void {
+  assert.deepEqual(
+    extractModelIds({
+      data: ['plain-id', { id: ' object-id ' }, { id: 42 }, { missing: true }, '   ', null],
+    }),
+    ['plain-id', ' object-id '],
+  );
+  assert.deepEqual(extractModelIds({ data: 'not-an-array' }), []);
+  assert.deepEqual(extractModelIds(null), []);
+
+  const openAi = buildLiveModels('openai', ['gpt-6-luna', 'gpt-6-luna', 'gpt-7-preview']);
+  assert.deepEqual(
+    openAi.map((model) => ({ id: model.id, name: model.name, cost: model.cost })),
+    [
+      { id: 'gpt-6-luna', name: 'GPT-6 Luna (Fast & Cheap)', cost: '$0.10/$0.50 per 1M tokens' },
+      { id: 'gpt-7-preview', name: 'Gpt 7 Preview', cost: 'Live' },
+    ],
+  );
+  const ollama = buildLiveModels('ollama', ['deepseek-r1:8b']);
+  assert.deepEqual(
+    { id: ollama[0].id, name: ollama[0].name, cost: ollama[0].cost, supportsThinking: ollama[0].supportsThinking },
+    { id: 'deepseek-r1:8b', name: 'deepseek-r1:8b', cost: 'Free (Local)', supportsThinking: true },
+  );
 }
 
 function testModelCapabilities(): void {
@@ -396,8 +598,6 @@ async function testRunAIAgentsWrapper(): Promise<void> {
       roleplayProvider: 'anthropic',
       messageCreatorModel: 'gpt-6-luna',
       leadRoleplayModel: 'claude-sonnet-5-5',
-      messageCreatorThinking: true,
-      leadRoleplayThinking: false,
       messageCreatorInstructions: 'Write to {First Name}',
       leadRoleplayInstructions: 'Review as a lead',
       maxIterations: 3,
@@ -665,6 +865,9 @@ async function main(): Promise<void> {
   testDecodeLegacySingleQuotedFormula();
   testDecodeClampValidation();
   testPreferredDefaults();
+  testCanonicalProviderModels();
+  testProviderModelSourcePolicy();
+  testLiveModelHelpers();
   testModelCapabilities();
   testPreviewTagResolution();
   await testRunAIAgentsWrapper();

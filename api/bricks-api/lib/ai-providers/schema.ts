@@ -2,6 +2,23 @@
  * JSON Schema helpers for providers with structured output enforcement.
  */
 
+import { AiProviderError } from './types';
+
+const MAX_GEMINI_SCHEMA_NODES = 10_000;
+const GEMINI_SCHEMA_TOO_COMPLEX_MESSAGE =
+  'response_format schema is too complex for Gemini responseSchema conversion.';
+
+interface CachedGeminiSchema {
+  schema: Record<string, unknown>;
+  expandedNodes: number;
+}
+
+interface GeminiConversionState {
+  nodes: number;
+  unresolvedRefs: number;
+  cache: Map<string, CachedGeminiSchema>;
+}
+
 const LITERAL_SCHEMA_KEYWORDS = new Set([
   'const',
   'default',
@@ -163,25 +180,68 @@ function resolveLocalRef(
 export function toGeminiResponseSchema(
   schema: Record<string, unknown>,
 ): Record<string, unknown> {
-  return convertGeminiSchema(schema, schema, new Set<string>());
+  const state: GeminiConversionState = {
+    nodes: 0,
+    unresolvedRefs: 0,
+    cache: new Map(),
+  };
+  return convertGeminiSchema(schema, schema, new Set<string>(), state);
+}
+
+function chargeGeminiNodes(
+  state: GeminiConversionState,
+  count = 1,
+): void {
+  state.nodes += count;
+  if (state.nodes > MAX_GEMINI_SCHEMA_NODES) {
+    throw new AiProviderError(
+      GEMINI_SCHEMA_TOO_COMPLEX_MESSAGE,
+      400,
+      'invalid_request_error',
+      'gemini',
+    );
+  }
 }
 
 function convertGeminiSchema(
   value: unknown,
   root: Record<string, unknown>,
   refStack: ReadonlySet<string>,
+  state: GeminiConversionState,
 ): Record<string, unknown> {
+  chargeGeminiNodes(state);
   if (!isRecord(value)) return {};
   const out: Record<string, unknown> = {};
   let source: Record<string, unknown> = value;
 
   if (typeof source.$ref === 'string') {
     const ref = source.$ref;
-    const target = refStack.has(ref) ? undefined : resolveLocalRef(ref, root);
-    if (isRecord(target)) {
-      const nextStack = new Set(refStack);
-      nextStack.add(ref);
-      Object.assign(out, convertGeminiSchema(target, root, nextStack));
+    if (refStack.has(ref)) {
+      state.unresolvedRefs += 1;
+    } else {
+      const cached = state.cache.get(ref);
+      if (cached) {
+        chargeGeminiNodes(state, cached.expandedNodes);
+        Object.assign(out, cached.schema);
+      } else {
+        const target = resolveLocalRef(ref, root);
+        if (isRecord(target)) {
+          const nodesBefore = state.nodes;
+          const unresolvedBefore = state.unresolvedRefs;
+          const nextStack = new Set(refStack);
+          nextStack.add(ref);
+          const converted = convertGeminiSchema(target, root, nextStack, state);
+          if (state.unresolvedRefs === unresolvedBefore) {
+            state.cache.set(ref, {
+              schema: converted,
+              expandedNodes: state.nodes - nodesBefore,
+            });
+          }
+          Object.assign(out, converted);
+        } else {
+          state.unresolvedRefs += 1;
+        }
+      }
     }
     const { $ref: _ref, ...rest } = source;
     source = rest;
@@ -266,7 +326,12 @@ function convertGeminiSchema(
   if (isRecord(source.properties)) {
     const properties: Record<string, unknown> = {};
     for (const [name, propertySchema] of Object.entries(source.properties)) {
-      properties[name] = convertGeminiSchema(propertySchema, root, refStack);
+      properties[name] = convertGeminiSchema(
+        propertySchema,
+        root,
+        refStack,
+        state,
+      );
     }
     out.properties = properties;
     if (out.type === undefined && typeAnyOf.length === 0) {
@@ -285,15 +350,15 @@ function convertGeminiSchema(
     if (Array.isArray(source.items)) {
       const first = source.items.find((entry) => isRecord(entry));
       if (first !== undefined) {
-        out.items = convertGeminiSchema(first, root, refStack);
+        out.items = convertGeminiSchema(first, root, refStack, state);
       }
     } else if (isRecord(source.items)) {
-      out.items = convertGeminiSchema(source.items, root, refStack);
+      out.items = convertGeminiSchema(source.items, root, refStack, state);
     }
   } else if (Array.isArray(source.prefixItems)) {
     const first = source.prefixItems.find((entry) => isRecord(entry));
     if (first !== undefined) {
-      out.items = convertGeminiSchema(first, root, refStack);
+      out.items = convertGeminiSchema(first, root, refStack, state);
     }
   }
 
@@ -311,7 +376,7 @@ function convertGeminiSchema(
   ];
   const allOfBranches = Array.isArray(source.allOf) ? source.allOf : [];
   const convertedAllOf = allOfBranches.map((branch) =>
-    convertGeminiSchema(branch, root, refStack),
+    convertGeminiSchema(branch, root, refStack, state),
   );
   const allOfIsObjectMerge =
     convertedAllOf.length > 0 &&
@@ -352,7 +417,7 @@ function convertGeminiSchema(
   }
 
   for (const branch of branchesToAnyOf) {
-    anyOf.push(convertGeminiSchema(branch, root, refStack));
+    anyOf.push(convertGeminiSchema(branch, root, refStack, state));
   }
   if (anyOf.length > 0) out.anyOf = anyOf;
 

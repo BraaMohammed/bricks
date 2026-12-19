@@ -5,18 +5,10 @@
 import {
   SORTED_PROVIDERS,
   isProviderConfigured as isWaterfallProviderConfigured,
-} from '../../../app/api/ai/providers.config';
-import { isWaterfallError, runWaterfall } from '../../../app/api/ai/waterfall';
+} from '../../ai-waterfall/providers.config';
+import { isWaterfallError, runWaterfall } from '../../ai-waterfall/waterfall';
 import { collectEnvSecrets, redactErrorDetail } from '../../redact';
-import {
-  DEFAULT_NON_REASONING_MAX_TOKENS,
-  DEFAULT_REASONING_MAX_TOKENS,
-} from '../config';
-import {
-  isReasoningModelId,
-  toOpenAiMessage,
-  usesMaxCompletionTokensField,
-} from '../request';
+import { buildOpenAiCompatibleBody } from '../request';
 import { extractOpenAiChatText } from '../response';
 import {
   AiProviderError,
@@ -41,26 +33,9 @@ export async function waterfallChatCompletion(
     );
   }
 
-  const reasoning = isReasoningModelId(options.model);
-  const maxTokens =
-    options.maxTokens ??
-    (reasoning
-      ? DEFAULT_REASONING_MAX_TOKENS
-      : DEFAULT_NON_REASONING_MAX_TOKENS);
-  const body = {
-    model: options.model,
-    messages: options.messages.map(toOpenAiMessage),
-    ...(usesMaxCompletionTokensField(options.model)
-      ? { max_completion_tokens: maxTokens }
-      : { max_tokens: maxTokens }),
-    ...(typeof options.temperature === 'number' &&
-    Number.isFinite(options.temperature)
-      ? { temperature: options.temperature }
-      : {}),
-    ...(options.responseSchema || options.jsonMode
-      ? { response_format: { type: 'json_object' } }
-      : {}),
-  };
+  const body = buildOpenAiCompatibleBody(options, options.model, undefined, {
+    responseFormatMode: 'plain_json_object',
+  });
 
   const secrets = collectEnvSecrets(
     SORTED_PROVIDERS.map((provider) => provider.apiKeyEnvVar),

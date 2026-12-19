@@ -8,7 +8,7 @@
 
 import { AiProviderError } from '../ai-providers/types';
 
-export interface RoleplayFeedback {
+interface RoleplayFeedback {
   approved: boolean;
   score: number;
   feedback: string;
@@ -66,7 +66,7 @@ function parseBalancedAt(
   return null;
 }
 
-export function extractJsonObject(raw: string): Record<string, unknown> | null {
+function extractJsonObject(raw: string): Record<string, unknown> | null {
   const text = stripThinkBlocks(raw);
   if (!text) return null;
 

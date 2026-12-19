@@ -9,7 +9,7 @@
     "test": "node --import tsx --test tests/*.test.ts",
     "test:repros": "node ../../scripts/run-repros.mjs --backend-only",
     "test:deep-research": "tsx tests/deep-research-output-schema.test.ts && tsx tests/deep-research-signals.test.ts && tsx tests/deep-research-continuation.test.ts && tsx tests/deep-research-continuation-wall-clock.test.ts && tsx tests/deep-research-new-run-handoff.test.ts && tsx tests/deep-research-provider-http.test.ts && tsx tests/deep-research-routes.test.ts && tsx tests/deep-research-run-routes.test.ts && tsx tests/deep-research-provider-loop.test.ts && tsx tests/deep-research-provider-loop-aborts.test.ts && tsx tests/deep-research-provider-loop-finalization.test.ts && tsx tests/deep-research-provider-timeouts.test.ts && tsx tests/deep-research-provider-adapters.test.ts && tsx tests/deep-research-wall-clock.test.ts",
-    "test:ai-writer-agent": "tsx tests/ai-writer-agent.test.ts && tsx tests/ai-writer-agent-providers.test.ts"
+    "test:ai-writer-agent": "tsx tests/ai-writer-agent.test.ts && tsx tests/ai-writer-agent-filters-schema.test.ts && tsx tests/ai-writer-agent-adapters.test.ts && tsx tests/ai-writer-agent-redaction.test.ts && tsx tests/ai-writer-agent-routes.test.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.57",

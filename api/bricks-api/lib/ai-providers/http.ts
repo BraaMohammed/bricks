@@ -9,8 +9,6 @@
 import { collectProviderSecrets, redactErrorDetail } from '../redact';
 import { AiProviderError, type AIProviderId } from './types';
 
-export { redactErrorDetail } from '../redact';
-
 const MAX_DETAIL_CHARS = 300;
 
 function readErrorField(value: unknown): string | null {
@@ -49,9 +47,11 @@ export function extractErrorMessage(
   return finish(text.trim());
 }
 
-export interface ProviderFetchOptions {
+interface ProviderFetchOptions {
   provider: AIProviderId;
   envVar?: string | null;
+  /** Additional secret variants (e.g. decomposed URL userinfo/query values). */
+  secrets?: readonly string[];
   url: string;
   method: 'GET' | 'POST';
   headers: Record<string, string>;
@@ -103,7 +103,12 @@ export async function fetchProviderJson(
     timeoutMs,
     signal: callerSignal,
   } = options;
-  const secrets = collectProviderSecrets(headers, envVar);
+  const secrets = [
+    ...new Set([
+      ...collectProviderSecrets(headers, envVar),
+      ...(options.secrets ?? []),
+    ]),
+  ];
   if (callerSignal?.aborted) throw callerAbortError(provider);
 
   const timeoutSignal = AbortSignal.timeout(timeoutMs);

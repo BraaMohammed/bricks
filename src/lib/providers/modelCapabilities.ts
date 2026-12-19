@@ -6,8 +6,8 @@
  * backend's `lib/ai-providers/request.ts` model-family rules.
  */
 
-/** Lowercases a model id and strips any `provider/` prefix. */
-export function normalizeModelIdForFamily(model: string): string {
+/** Internal helper: strips any `provider/` prefix and lowercases the id. */
+function normalizeModelIdForFamily(model: string): string {
   const normalized = model.trim().toLowerCase();
   const slash = normalized.lastIndexOf('/');
   return slash === -1 ? normalized : normalized.slice(slash + 1);

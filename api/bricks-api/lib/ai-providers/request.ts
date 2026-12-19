@@ -8,7 +8,7 @@ import {
 } from './config';
 import type { ChatCompletionOptions, ChatMessage } from './types';
 
-export function normalizeModelIdForFamily(model: string): string {
+function normalizeModelIdForFamily(model: string): string {
   const normalized = model.trim().toLowerCase();
   const slash = normalized.lastIndexOf('/');
   return slash === -1 ? normalized : normalized.slice(slash + 1);
@@ -41,17 +41,33 @@ export function isReasoningModelId(model: string): boolean {
   return /(^|[-_.:])(reasoning|thinking|reasoner|qwq|r1)([-_.:]|$)/.test(id);
 }
 
-export function toOpenAiMessage(message: ChatMessage): {
+function toOpenAiMessage(message: ChatMessage): {
   role: ChatMessage['role'];
   content: string;
 } {
   return { role: message.role, content: message.content };
 }
 
-export interface OpenAiCompatibleBodyOptions {
+interface OpenAiCompatibleBodyOptions {
   /** Provider accepts `response_format: { type: 'json_schema', ... }`. */
   supportsJsonSchema?: boolean;
+  /**
+   * `plain_json_object` asks for `json_object` without adding a JSON-only
+   * instruction to the messages. Default mode adds that instruction when
+   * falling back to `json_object`.
+   */
+  responseFormatMode?: 'default' | 'plain_json_object';
 }
+
+type OpenAiCompatibleBody = {
+  model: string;
+  messages: Array<{ role: ChatMessage['role']; content: string }>;
+  max_tokens?: number;
+  max_completion_tokens?: number;
+  temperature?: number;
+  response_format?: Record<string, unknown>;
+  [key: string]: unknown;
+};
 
 const JSON_ONLY_INSTRUCTION =
   'Respond with only a valid JSON object and no extra text.';
@@ -87,20 +103,18 @@ export function buildOpenAiCompatibleBody(
   modelForFamily: string,
   defaultMaxTokens: number = DEFAULT_NON_REASONING_MAX_TOKENS,
   bodyOptions: OpenAiCompatibleBodyOptions = {},
-): Record<string, unknown> {
+): OpenAiCompatibleBody {
   const reasoning = isReasoningModelId(modelForFamily);
   const maxTokens =
     options.maxTokens ??
     (reasoning ? DEFAULT_REASONING_MAX_TOKENS : defaultMaxTokens);
 
-  const tokenField = usesMaxCompletionTokensField(modelForFamily)
-    ? 'max_completion_tokens'
-    : 'max_tokens';
-
   let messages = options.messages.map(toOpenAiMessage);
   let responseFormat: Record<string, unknown> | undefined;
   if (options.responseSchema || options.jsonMode) {
-    if (options.responseSchema && bodyOptions.supportsJsonSchema) {
+    if (bodyOptions.responseFormatMode === 'plain_json_object') {
+      responseFormat = { type: 'json_object' };
+    } else if (options.responseSchema && bodyOptions.supportsJsonSchema) {
       responseFormat = {
         type: 'json_schema',
         json_schema: {
@@ -114,11 +128,15 @@ export function buildOpenAiCompatibleBody(
     }
   }
 
-  const body: Record<string, unknown> = {
+  const body: OpenAiCompatibleBody = {
     model: options.model,
     messages,
-    [tokenField]: maxTokens,
   };
+  if (usesMaxCompletionTokensField(modelForFamily)) {
+    body.max_completion_tokens = maxTokens;
+  } else {
+    body.max_tokens = maxTokens;
+  }
   if (
     typeof options.temperature === 'number' &&
     Number.isFinite(options.temperature)

@@ -12,7 +12,7 @@ import { ModelSelector } from '../ModelSelector';
 
 import { useDataStore } from '@/stores/useDataStore';
 import { useEmailFinderStore } from '@/stores/editor/useEmailFinderStore';
-import { useAISettingsStore, getAvailableModels } from '@/stores/useAISettingsStore';
+import { useAISettingsStore } from '@/stores/useAISettingsStore';
 import { useOllamaConnection } from '@/hooks/useOllamaConnection';
 import { useBackendStatus } from '@/hooks/useBackendStatus';
 import {
@@ -20,7 +20,7 @@ import {
   useProviderModelOptions,
 } from '@/hooks/useProviderModels';
 import { useUIStore } from '@/stores/editor/useUIStore';
-import type { AIProvider } from '@/lib/constants/aiModels';
+import { getProviderModels, type AIProvider } from '@/lib/constants/aiModels';
 
 export const EmailFinderModeEditor = () => {
   const { headers, rows } = useDataStore();
@@ -55,6 +55,7 @@ export const EmailFinderModeEditor = () => {
   };
 
   const providerModels = useProviderModelOptions(provider, {
+    modelSource: 'browser',
     ollamaModels: ollamaModels || [],
     backendModels: backend.models,
     backendChecking: backend.checking,
@@ -66,7 +67,7 @@ export const EmailFinderModeEditor = () => {
   const handleProviderChange = (newProvider: string) => {
     const providerId = newProvider as AIProvider;
     onProviderChange(providerId);
-    const nextModels = getAvailableModels(providerId, ollamaModels || [], backend.models);
+    const nextModels = getProviderModels(providerId, ollamaModels || [], backend.models);
     const nextModel = resolveDefaultModel(providerId, nextModels);
     // Keep the previous selection while the new list is empty/unavailable;
     // the selector will fall back once models resolve.

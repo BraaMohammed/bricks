@@ -1,12 +1,12 @@
 /**
  * AI Writer Agent unit tests: prompt construction, row-tag resolution,
- * response parsing, and request config normalization.
+ * response parsing, request config normalization, and the mocked-fetch
+ * roleplay loop.
  *
  * Run with: npx tsx tests/ai-writer-agent.test.ts
  */
 
 import assert from 'node:assert/strict';
-import { AiProviderError } from '../lib/ai-providers';
 import {
   buildRoleplayPrompt,
   buildWriterPrompt,
@@ -20,42 +20,10 @@ import {
   WRITER_RESPONSE_SCHEMA,
   type FeedbackRound,
 } from '../lib/writer-agent';
-
-async function captureAiProviderError(
-  fn: () => unknown | Promise<unknown>,
-): Promise<AiProviderError> {
-  try {
-    await fn();
-  } catch (error) {
-    if (error instanceof AiProviderError) return error;
-    throw error;
-  }
-  throw new Error('Expected AiProviderError, but call succeeded');
-}
-
-async function withEnvAndFetch(
-  env: Record<string, string | undefined>,
-  fetchMock: typeof fetch,
-  fn: () => Promise<void>,
-): Promise<void> {
-  const savedFetch = globalThis.fetch;
-  const savedEnv = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries(env)) {
-    savedEnv.set(key, process.env[key]);
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  globalThis.fetch = fetchMock;
-  try {
-    await fn();
-  } finally {
-    globalThis.fetch = savedFetch;
-    for (const [key, value] of savedEnv) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}
+import {
+  captureAiProviderError,
+  withEnvAndFetch,
+} from './helpers/ai-writer-test-helpers';
 
 function testResolveRowTagsSinglePass(): void {
   assert.equal(
@@ -390,6 +358,8 @@ async function testConfigNormalization(): Promise<void> {
       roleplayProvider: 'gemini',
       messageCreatorModel: 'gpt-5',
       leadRoleplayModel: 'gemini-2.5-pro',
+      messageCreatorThinking: true,
+      leadRoleplayThinking: true,
       messageCreatorInstructions: 'Write to {Name} at {Company}.',
       leadRoleplayInstructions: 'You are {Name}, {Role} at {Company}.',
     },
@@ -404,8 +374,8 @@ async function testConfigNormalization(): Promise<void> {
     legacy.config.roleplayInstructions,
     'You are Pat, VP at Acme.',
   );
-  assert.equal(legacy.config.messageCreatorThinking, false);
-  assert.equal(legacy.config.leadRoleplayThinking, false);
+  assert.equal('messageCreatorThinking' in legacy.config, false);
+  assert.equal('leadRoleplayThinking' in legacy.config, false);
   assert.equal('roleplayPromptEnabled' in legacy.config, false);
 
   const legacyEmptyPrompt = prepareWriterAgentRequest({
@@ -812,6 +782,80 @@ async function testRunWriterAgentAbortAndDeadline(): Promise<void> {
   }
 }
 
+async function testRunWriterAgentLoopWithMockedFetch(): Promise<void> {
+  const writerPrompts: string[] = [];
+  const responses = [
+    JSON.stringify({ message: 'First draft' }),
+    JSON.stringify({
+      approved: false,
+      score: 7,
+      feedback: 'Add a concrete proof point.',
+    }),
+    JSON.stringify({ message: 'Second draft' }),
+    JSON.stringify({ approved: true, score: 9, feedback: 'Looks good.' }),
+  ];
+  let index = 0;
+  const mockFetch = (async (
+    _url: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      messages?: Array<{ content?: string }>;
+    };
+    const prompt = body.messages?.[0]?.content ?? '';
+    if (index % 2 === 0) writerPrompts.push(prompt);
+    const content = responses[index];
+    index += 1;
+    return new Response(
+      JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { content } }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const originalLog = console.log;
+  console.log = () => {};
+  try {
+    await withEnvAndFetch(
+      { OPENAI_API_KEY: 'sk-test-loop-key-abcdef' },
+      mockFetch,
+      async () => {
+        const result = await runWriterAgent({
+          config: {
+            creatorProvider: 'openai',
+            roleplayProvider: 'openai',
+            messageCreatorModel: 'gpt-5',
+            leadRoleplayModel: 'gpt-5',
+            messageCreatorInstructions: 'Write to {Name}.',
+            leadRoleplayInstructions: 'You are {Name}.',
+            maxIterations: 3,
+            roleplayEnabled: true,
+            roleplayPromptEnabled: true,
+          },
+          row: { Name: 'Pat' },
+        });
+        assert.deepEqual(result, {
+          message: 'Second draft',
+          approved: true,
+          iterations: 2,
+        });
+      },
+    );
+  } finally {
+    console.log = originalLog;
+  }
+
+  assert.equal(index, 4);
+  assert.equal(writerPrompts.length, 2);
+  assert.match(writerPrompts[0], /Write to Pat\./);
+  assert.doesNotMatch(writerPrompts[0], /Round 1:/);
+  assert.match(writerPrompts[1], /Round 1:/);
+  assert.match(writerPrompts[1], /Previous message: First draft/);
+  assert.match(writerPrompts[1], /Score: 7\/10/);
+  assert.match(writerPrompts[1], /Feedback: Add a concrete proof point\./);
+}
+
 async function main(): Promise<void> {
   testResolveRowTagsSinglePass();
   testWriterPromptPrecedenceRulesAndHistory();
@@ -820,6 +864,7 @@ async function main(): Promise<void> {
   testParseRoleplayFeedback();
   await testConfigNormalization();
   await testRunWriterAgentAbortAndDeadline();
+  await testRunWriterAgentLoopWithMockedFetch();
   console.log('ai-writer-agent tests passed');
 }
 

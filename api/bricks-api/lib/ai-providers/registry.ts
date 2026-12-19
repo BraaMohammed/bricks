@@ -9,7 +9,7 @@
  */
 
 import { stripControlChars } from '../redact';
-import { ENV_VARS, readEnv } from './config';
+import { ENV_VARS, isEnvConfigured } from './config';
 import { listOpenAiModels, openAiChatCompletion } from './adapters/openai';
 import { listGeminiModels, geminiChatCompletion } from './adapters/gemini';
 import { listGroqModels, groqChatCompletion } from './adapters/groq';
@@ -37,7 +37,6 @@ import {
   type ProviderAdapter,
 } from './types';
 
-export { getOllamaBaseUrl } from './config';
 export { isReasoningModelId, usesMaxCompletionTokensField } from './request';
 
 const MAX_PROVIDER_ID_ECHO_CHARS = 64;
@@ -46,7 +45,7 @@ const MAX_PROVIDER_ID_ECHO_CHARS = 64;
  * Normalizes an untrusted provider id before echoing it in an error message:
  * strips control characters, collapses whitespace, and bounds length.
  */
-export function sanitizeProviderIdForError(value: unknown): string {
+function sanitizeProviderIdForError(value: unknown): string {
   if (typeof value !== 'string') return '';
   const cleaned = stripControlChars(value)
     .replace(/\s+/g, ' ')
@@ -57,66 +56,62 @@ export function sanitizeProviderIdForError(value: unknown): string {
 
 // ── Adapter registry ─────────────────────────────────────────────────────────
 
+function createAdapter(
+  id: AIProviderId,
+  implementation: Pick<ProviderAdapter, 'listModels' | 'chatCompletion'>,
+  isConfigured: () => boolean = () => isEnvConfigured(id),
+): ProviderAdapter {
+  return {
+    id,
+    envVar: ENV_VARS[id],
+    isConfigured,
+    ...implementation,
+  };
+}
+
 const adapters: Record<AIProviderId, ProviderAdapter> = {
-  openai: {
-    id: 'openai',
-    envVar: ENV_VARS.openai,
-    isConfigured: () => Boolean(readEnv('OPENAI_API_KEY')),
+  openai: createAdapter('openai', {
     listModels: listOpenAiModels,
     chatCompletion: openAiChatCompletion,
-  },
-  gemini: {
-    id: 'gemini',
-    envVar: ENV_VARS.gemini,
-    isConfigured: () => Boolean(readEnv('GOOGLE_AI_STUDIO_API_KEY')),
+  }),
+  gemini: createAdapter('gemini', {
     listModels: listGeminiModels,
     chatCompletion: geminiChatCompletion,
-  },
-  groq: {
-    id: 'groq',
-    envVar: ENV_VARS.groq,
-    isConfigured: () => Boolean(readEnv('GROQ_API_KEY')),
+  }),
+  groq: createAdapter('groq', {
     listModels: listGroqModels,
     chatCompletion: groqChatCompletion,
-  },
-  anthropic: {
-    id: 'anthropic',
-    envVar: ENV_VARS.anthropic,
-    isConfigured: () => Boolean(readEnv('ANTHROPIC_API_KEY')),
+  }),
+  anthropic: createAdapter('anthropic', {
     listModels: listAnthropicModels,
     chatCompletion: anthropicChatCompletion,
-  },
-  'opencode-go': {
-    id: 'opencode-go',
-    envVar: ENV_VARS['opencode-go'],
-    isConfigured: () => Boolean(readEnv('OPENCODE_GO_API_KEY')),
+  }),
+  'opencode-go': createAdapter('opencode-go', {
     listModels: listOpenCodeGoModels,
     chatCompletion: openCodeGoChatCompletion,
-  },
-  waterfall: {
-    id: 'waterfall',
-    envVar: ENV_VARS.waterfall,
-    isConfigured: isWaterfallConfigured,
-    listModels: async () => {
-      throw new AiProviderError(
-        'Model listing for waterfall is not supported on this endpoint. Use GET /api/ai/v1/models instead.',
-        400,
-        'not_supported_error',
-        'waterfall',
-      );
+  }),
+  waterfall: createAdapter(
+    'waterfall',
+    {
+      listModels: async () => {
+        throw new AiProviderError(
+          'Model listing for waterfall is not supported on this endpoint. Use GET /api/ai/v1/models instead.',
+          400,
+          'not_supported_error',
+          'waterfall',
+        );
+      },
+      chatCompletion: waterfallChatCompletion,
     },
-    chatCompletion: waterfallChatCompletion,
-  },
-  ollama: {
-    id: 'ollama',
-    envVar: ENV_VARS.ollama,
-    isConfigured: () => true,
+    isWaterfallConfigured,
+  ),
+  ollama: createAdapter('ollama', {
     listModels: listOllamaModels,
     chatCompletion: ollamaChatCompletion,
-  },
+  }),
 };
 
-export const AI_PROVIDERS: readonly ProviderAdapter[] = AI_PROVIDER_IDS.map(
+const AI_PROVIDERS: readonly ProviderAdapter[] = AI_PROVIDER_IDS.map(
   (id) => adapters[id],
 );
 
@@ -160,7 +155,7 @@ export async function listModels(
 }
 
 function assertChatRequest(
-  request: ChatCompletionRequest,
+  request: Pick<ChatCompletionRequest, 'model' | 'messages'>,
   provider: AIProviderId,
 ): void {
   if (typeof request.model !== 'string' || !request.model.trim()) {
@@ -184,26 +179,8 @@ function assertChatRequest(
 export async function chatCompletion(
   request: ChatCompletionRequest,
 ): Promise<string> {
-  const provider = getProvider(request.provider);
-  assertChatRequest(request, provider.id);
-  const {
-    model,
-    messages,
-    maxTokens,
-    temperature,
-    thinking,
-    responseSchema,
-    jsonMode,
-    signal,
-  } = request;
-  return provider.chatCompletion({
-    model,
-    messages,
-    ...(maxTokens !== undefined ? { maxTokens } : {}),
-    ...(temperature !== undefined ? { temperature } : {}),
-    ...(thinking !== undefined ? { thinking } : {}),
-    ...(responseSchema !== undefined ? { responseSchema } : {}),
-    ...(jsonMode !== undefined ? { jsonMode } : {}),
-    ...(signal !== undefined ? { signal } : {}),
-  });
+  const { provider: requestedProvider, ...options } = request;
+  const provider = getProvider(requestedProvider);
+  assertChatRequest(options, provider.id);
+  return provider.chatCompletion(options);
 }

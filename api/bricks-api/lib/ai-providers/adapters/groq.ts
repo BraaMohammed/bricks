@@ -4,6 +4,7 @@
 
 import {
   CHAT_TIMEOUT_MS,
+  ENV_VARS,
   GROQ_BASE_URL,
   MODELS_TIMEOUT_MS,
   requireEnv,
@@ -15,10 +16,10 @@ import { extractDataModelIds, extractOpenAiChatText } from '../response';
 import type { ChatCompletionOptions } from '../types';
 
 export async function listGroqModels(signal?: AbortSignal): Promise<string[]> {
-  const key = requireEnv('groq', 'GROQ_API_KEY');
+  const key = requireEnv('groq');
   const payload = await fetchProviderJson({
     provider: 'groq',
-    envVar: 'GROQ_API_KEY',
+    envVar: ENV_VARS.groq,
     url: `${GROQ_BASE_URL}/models`,
     method: 'GET',
     headers: { Authorization: `Bearer ${key}` },
@@ -31,10 +32,10 @@ export async function listGroqModels(signal?: AbortSignal): Promise<string[]> {
 export async function groqChatCompletion(
   options: ChatCompletionOptions,
 ): Promise<string> {
-  const key = requireEnv('groq', 'GROQ_API_KEY');
+  const key = requireEnv('groq');
   const payload = await fetchProviderJson({
     provider: 'groq',
-    envVar: 'GROQ_API_KEY',
+    envVar: ENV_VARS.groq,
     url: `${GROQ_BASE_URL}/chat/completions`,
     method: 'POST',
     headers: {

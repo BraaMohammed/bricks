@@ -7,6 +7,7 @@ import {
   ANTHROPIC_VERSION,
   CHAT_TIMEOUT_MS,
   DEFAULT_ANTHROPIC_MAX_TOKENS,
+  ENV_VARS,
   MODELS_TIMEOUT_MS,
   requireEnv,
 } from '../config';
@@ -23,7 +24,7 @@ import {
 export async function listAnthropicModels(
   signal?: AbortSignal,
 ): Promise<string[]> {
-  const key = requireEnv('anthropic', 'ANTHROPIC_API_KEY');
+  const key = requireEnv('anthropic');
   const entries: unknown[] = [];
   let afterId: string | undefined;
 
@@ -32,7 +33,7 @@ export async function listAnthropicModels(
     if (afterId) params.set('after_id', afterId);
     const payload = await fetchProviderJson({
       provider: 'anthropic',
-      envVar: 'ANTHROPIC_API_KEY',
+      envVar: ENV_VARS.anthropic,
       url: `${ANTHROPIC_BASE_URL}/v1/models?${params.toString()}`,
       method: 'GET',
       headers: {
@@ -78,7 +79,7 @@ function normalizeAnthropicMessages(
 export async function anthropicChatCompletion(
   options: ChatCompletionOptions,
 ): Promise<string> {
-  const key = requireEnv('anthropic', 'ANTHROPIC_API_KEY');
+  const key = requireEnv('anthropic');
 
   const system = options.messages
     .filter((message) => message.role === 'system')
@@ -124,7 +125,7 @@ export async function anthropicChatCompletion(
   // they are intentionally omitted here.
   const payload = await fetchProviderJson({
     provider: 'anthropic',
-    envVar: 'ANTHROPIC_API_KEY',
+    envVar: ENV_VARS.anthropic,
     url: `${ANTHROPIC_BASE_URL}/v1/messages`,
     method: 'POST',
     headers: {

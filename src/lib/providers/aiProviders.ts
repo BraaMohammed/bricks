@@ -14,32 +14,6 @@ import {
 export { detectThinkingSupport, usesMaxCompletionTokensField };
 
 /**
- * Detects if a model name belongs to Ollama
- * @param modelName - The name of the model to check
- * @returns true if the model is an Ollama model
- */
-export const isOllamaModel = (modelName: string): boolean => {
-  const lowerModel = modelName.toLowerCase();
-
-  // Namespaced cloud IDs (e.g. qwen/qwen3.8-27b, openai/gpt-oss-120b) are not local Ollama models
-  if (lowerModel.includes('/')) return false;
-
-  // Ollama tags include a colon (e.g. qwen3:8b, gemma:latest)
-  if (lowerModel.includes(':')) return !lowerModel.startsWith('gpt');
-
-  // Gemini API IDs (e.g. gemma-4-31b-it) are not Ollama models unless tagged with a colon
-  if (/^(gemini-|gemma-)/.test(lowerModel)) return false;
-
-  const ollamaPatterns = [
-    'llama', 'mistral', 'codellama', 'vicuna', 'alpaca', 'orca', 
-    'phi', 'neural-chat', 'starling', 'openhermes', 'dolphin',
-    'wizardlm', 'evo', 'gemma', 'qwen', 'mixtral'
-  ];
-
-  return ollamaPatterns.some(pattern => lowerModel.includes(pattern));
-};
-
-/**
  * Gets the API endpoint for a given provider and model
  * @param provider - The AI provider ('openai', 'ollama', 'gemini', or 'groq')
  * @param model - The model name

@@ -537,7 +537,8 @@ Invariant:
   string/number/boolean/null/undefined. `roleplayEnabled` and
   `roleplayPromptEnabled` must be strict booleans when present (legacy omitted
   values default to enabled roleplay / prompt enabled only when resolved
-  reviewer instructions are non-empty); thinking flags require `=== true`.
+  reviewer instructions are non-empty); legacy `messageCreatorThinking` /
+  `leadRoleplayThinking` fields are tolerated and ignored.
   `maxIterations` defaults to 5 when missing or `null`; when present and
   non-null it is validated unconditionally as an integer `1..10`. Values above
   10, non-integers, non-numbers, `0` and negatives are rejected with 400 even
@@ -562,6 +563,11 @@ Invariant:
   object properties, nullable/multi-type values mapped, and unsupported keys
   such as `additionalProperties`, `$schema`, `$id`, `$defs`/`definitions`,
   `default`, `examples` and `exclusiveMinimum`/`exclusiveMaximum` stripped).
+  Gemini conversion is bounded by memoized `$ref` expansion and a total
+  node/ref-expansion budget, so the request size/depth caps also bound
+  effective computation; overly complex schemas (including doubling `$defs`
+  chains) are rejected with 400 `invalid_request_error` (`response_format
+  schema is too complex`).
 - Provider fetches in `lib/ai-providers/http.ts` use `cache: 'no-store'` and
   per-call timeouts (20s model listing, 120s chat) covering both response and
   body-read phases. Fetches combine the caller abort signal with the per-call
@@ -583,8 +589,13 @@ Invariant:
   auth/token patterns are redacted and error detail is bounded (300 characters
   for error detail, 200 for diagnostic metadata) before return. Gemini
   thought-only responses are rejected as empty-response errors rather than
-  surfacing hidden reasoning text, and Ollama error hints strip URL
-  credentials/query/fragment before redaction. Waterfall logs
+  surfacing hidden reasoning text. Ollama error handling strips/sanitizes
+  embedded URLs (userinfo/query/fragment) in both the appended hint and the
+  wrapped upstream error message, redacts `OLLAMA_BASE_URL` (including URL
+  userinfo/query components) and auth/token patterns via `redactErrorDetail`,
+  and caps the wrapped error detail at 300 characters; `OLLAMA_BASE_URL`
+  userinfo/query secrets are also included in provider fetch redaction.
+  Waterfall logs
   and errors (`app/api/ai/waterfall.ts`, `lib/ai-providers/adapters/waterfall.ts`)
   also redact via `lib/redact.ts` and bound detail (default 300-character cap,
   200-character model display); `runWaterfall` accepts injectable
@@ -622,7 +633,8 @@ Invariant:
   image/embedding/audio exclusions and Ollama embedding/audio/image filtering),
   Gemini request roles/systemInstruction/schema conversion to the
   OpenAPI-subset `responseSchema` (local `$ref` inlining, enum/nullable/anyOf
-  mapping, unsupported key stripping), Anthropic and Groq request shapes,
+  mapping, unsupported key stripping, bounded `$ref` expansion rejecting a
+  doubling `$defs` chain with 400 `invalid_request_error`), Anthropic and Groq request shapes,
   `withAdditionalPropertiesFalse` schema-node-only annotation (preserving
   property maps and literal values without mutating input), writer/reviewer
   JSON parsing, prompt rules wording (vague-verb ban, rapport priority) and
@@ -633,7 +645,8 @@ Invariant:
   message/content limits, integer token and temperature ranges, object-schema
   size/depth caps), token-field/reasoning helpers, missing-key and
   empty-response errors, redaction of non-OK/HTTP-200 error payloads and network
-  error reasons (bounded to 300 chars), waterfall log/error redaction and caps
+  error reasons (bounded to 300 chars), sanitization of wrapped Ollama fetch
+  errors containing URL credentials/query tokens, waterfall log/error redaction and caps
   (raw/URL-encoded keys, bearer tokens, model display, configurable detail cap),
   body timeout/abort handling and abort-vs-timeout distinction, writer-loop
   abort/deadline handling, and the mocked writer loop. Root client tests in

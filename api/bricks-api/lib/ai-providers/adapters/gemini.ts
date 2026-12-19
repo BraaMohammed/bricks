@@ -5,6 +5,7 @@
 import {
   CHAT_TIMEOUT_MS,
   DEFAULT_GEMINI_MAX_TOKENS,
+  ENV_VARS,
   GEMINI_BASE_URL,
   MODELS_TIMEOUT_MS,
   requireEnv,
@@ -22,7 +23,7 @@ import {
 export async function listGeminiModels(
   signal?: AbortSignal,
 ): Promise<string[]> {
-  const key = requireEnv('gemini', 'GOOGLE_AI_STUDIO_API_KEY');
+  const key = requireEnv('gemini');
   const entries: unknown[] = [];
   let pageToken: string | undefined;
 
@@ -32,7 +33,7 @@ export async function listGeminiModels(
       : `${GEMINI_BASE_URL}/models`;
     const payload = await fetchProviderJson({
       provider: 'gemini',
-      envVar: 'GOOGLE_AI_STUDIO_API_KEY',
+      envVar: ENV_VARS.gemini,
       url,
       method: 'GET',
       headers: { 'x-goog-api-key': key },
@@ -75,7 +76,7 @@ function buildGeminiContents(messages: ChatMessage[]): GeminiContent[] {
 export async function geminiChatCompletion(
   options: ChatCompletionOptions,
 ): Promise<string> {
-  const key = requireEnv('gemini', 'GOOGLE_AI_STUDIO_API_KEY');
+  const key = requireEnv('gemini');
   const model = options.model.trim().replace(/^models\//, '');
   const wantsJson = Boolean(options.responseSchema || options.jsonMode);
 
@@ -126,7 +127,7 @@ export async function geminiChatCompletion(
 
   const payload = await fetchProviderJson({
     provider: 'gemini',
-    envVar: 'GOOGLE_AI_STUDIO_API_KEY',
+    envVar: ENV_VARS.gemini,
     url: `${GEMINI_BASE_URL}/models/${encodeURIComponent(model)}:generateContent`,
     method: 'POST',
     headers: {

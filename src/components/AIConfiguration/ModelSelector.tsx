@@ -93,6 +93,7 @@ export const ModelSelector = ({
   // Global AI settings are legacy browser-key modes: use the client-side model
   // catalog/waterfall list/client Ollama list (OpenCode Go remains live).
   const providerModels = useProviderModelOptions(provider, {
+    modelSource: 'browser',
     staticModels: availableModels,
     backendChecking: provider === 'waterfall' ? ollamaStatus?.checking : undefined,
     ollamaChecking: provider === 'ollama' ? ollamaStatus?.checking : undefined,
