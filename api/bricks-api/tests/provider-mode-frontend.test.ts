@@ -9,7 +9,6 @@ import {
     formatProviderResponse,
     executeProviderOption,
     validateProviderConfig,
-    createDefaultProviderConfig,
     type ProviderConfig,
     type FindPeopleConfig,
     type FindEmailConfig,
@@ -21,9 +20,15 @@ import {
     normalizeProviderCapabilities,
     fetchProviderCapabilities,
 } from '../../../src/lib/providers/providerCapabilities';
-import { buildProviderTools } from '../../../src/lib/providers/providerTools';
+import {
+    buildProviderTools,
+    getAvailableProviderToolNames,
+    PROVIDER_TOOL_GUIDANCE,
+} from '../../../src/lib/providers/providerTools';
 import { buildSearchTools } from '../../../src/lib/agents/searchTools';
 import { buildEmailFinderTools } from '../../../src/lib/agents/emailFinderTools';
+import { resolveSearchAgentTools, resolveEmailFinderTools } from '../../../src/lib/agents/providerTooling';
+import { buildEmailFinderSystemPrompt } from '../../../src/lib/agents/emailFinderPrompt';
 
 // ── Formula encode / decode / detect ──────────────────────────────────────────
 
@@ -111,27 +116,6 @@ test('interpolateTemplate replaces columns, trims values, and treats missing as 
     assert.equal(interpolateTemplate('{Missing}', {}), '');
     assert.equal(interpolateTemplate('a{First}{Missing}b', { First: ' x ' }), 'axb');
     assert.equal(interpolateTemplate('  {First}  ', { First: 'Ada' }), 'Ada');
-});
-
-test('createDefaultProviderConfig returns valid defaults per option', () => {
-    assert.deepEqual(createDefaultProviderConfig('find-people'), {
-        option: 'find-people',
-        jobTitle: '',
-        company: '',
-        companyDomain: '',
-        companyLinkedinId: '',
-        location: '',
-        keyword: '',
-        advancedQuery: '',
-    });
-    assert.deepEqual(createDefaultProviderConfig('find-email'), {
-        option: 'find-email',
-        firstname: '',
-        lastname: '',
-        domainOrCompany: '',
-    });
-    assert.deepEqual(createDefaultProviderConfig('find-phone'), { option: 'find-phone', lookup: '' });
-    assert.deepEqual(createDefaultProviderConfig('verify-email'), { option: 'verify-email', email: '' });
 });
 
 test('validateProviderConfig catches app-level errors before saving templates', () => {
@@ -372,6 +356,15 @@ test('find-email formats found candidates with normalized status, not_found, and
     );
 });
 
+test('find-email formats found status with no usable candidates as not found', () => {
+    assert.equal(formatProviderResponse('find-email', { status: 'found', emails: [] }), 'not found');
+    assert.equal(formatProviderResponse('find-email', { status: 'found' }), 'not found');
+    assert.equal(
+        formatProviderResponse('find-email', { status: 'found', emails: [{}, { email: '   ' }] }),
+        'not found',
+    );
+});
+
 test('find-phone formats found phones, not_found, and service_error', () => {
     assert.equal(
         formatProviderResponse('find-phone', { status: 'found', phones: ['+15551234', '+15555678'] }),
@@ -381,6 +374,15 @@ test('find-phone formats found phones, not_found, and service_error', () => {
     assert.throws(
         () => formatProviderResponse('find-phone', { status: 'service_error', error: 'Down' }),
         /Down/,
+    );
+});
+
+test('find-phone formats found status with no non-empty phones as not found', () => {
+    assert.equal(formatProviderResponse('find-phone', { status: 'found', phones: [] }), 'not found');
+    assert.equal(formatProviderResponse('find-phone', { status: 'found' }), 'not found');
+    assert.equal(
+        formatProviderResponse('find-phone', { status: 'found', phones: ['', '   '] }),
+        'not found',
     );
 });
 
@@ -676,4 +678,251 @@ test('buildEmailFinderTools gates validate_email and provider tools behind capab
         })).sort(),
         ['find_email', 'find_people', 'find_phone', 'read_url', 'search_web', 'validate_email'],
     );
+});
+
+test('provider tool metadata lists enabled names and guidance for every tool', () => {
+    const allEnabled = {
+        findPeople: true,
+        findEmail: true,
+        findPhone: true,
+        verifyEmail: true,
+    };
+    assert.deepEqual(getAvailableProviderToolNames(DEFAULT_CAPABILITIES), []);
+    assert.deepEqual(getAvailableProviderToolNames(allEnabled), [
+        'validate_email',
+        'find_email',
+        'find_phone',
+        'find_people',
+    ]);
+    assert.deepEqual(
+        getAvailableProviderToolNames({ ...DEFAULT_CAPABILITIES, findEmail: true, findPhone: true }),
+        ['find_email', 'find_phone'],
+    );
+    assert.deepEqual(Object.keys(PROVIDER_TOOL_GUIDANCE).sort(), [
+        'find_email',
+        'find_people',
+        'find_phone',
+        'validate_email',
+    ]);
+    for (const name of getAvailableProviderToolNames(allEnabled)) {
+        assert.equal(PROVIDER_TOOL_GUIDANCE[name].startsWith(`${name} — `), true);
+    }
+});
+
+type ToolInputSchema = {
+    safeParse: (input: unknown) => { success: boolean; data?: unknown };
+};
+
+function allProviderToolSchemas() {
+    const tools = buildProviderTools({
+        findPeople: true,
+        findEmail: true,
+        findPhone: true,
+        verifyEmail: true,
+    }) as unknown as Record<string, { inputSchema: ToolInputSchema }>;
+    return {
+        findEmail: tools.find_email.inputSchema,
+        findPhone: tools.find_phone.inputSchema,
+        findPeople: tools.find_people.inputSchema,
+    };
+}
+
+test('find_email tool schema requires domainOrCompany and at least one name without altering valid input', () => {
+    const { findEmail } = allProviderToolSchemas();
+    const valid = { firstname: 'Ada', lastname: 'Lovelace', domainOrCompany: 'acme.com' };
+    const parsed = findEmail.safeParse(valid);
+    assert.equal(parsed.success, true);
+    assert.deepEqual(parsed.data, valid);
+
+    const withSpacing = { domainOrCompany: ' acme.com ', lastname: 'Lovelace' };
+    const parsedSpacing = findEmail.safeParse(withSpacing);
+    assert.equal(parsedSpacing.success, true);
+    assert.deepEqual(parsedSpacing.data, withSpacing);
+
+    assert.equal(findEmail.safeParse({ firstname: 'Ada', domainOrCompany: '' }).success, false);
+    assert.equal(findEmail.safeParse({ firstname: 'Ada', domainOrCompany: '   ' }).success, false);
+    assert.equal(findEmail.safeParse({ domainOrCompany: 'acme.com' }).success, false);
+    assert.equal(
+        findEmail.safeParse({ firstname: '  ', lastname: '', domainOrCompany: 'acme.com' }).success,
+        false,
+    );
+});
+
+test('find_phone tool schema requires exactly one non-empty email or profileUrl', () => {
+    const { findPhone } = allProviderToolSchemas();
+    const byEmail = { email: 'ada@acme.com' };
+    const parsedEmail = findPhone.safeParse(byEmail);
+    assert.equal(parsedEmail.success, true);
+    assert.deepEqual(parsedEmail.data, byEmail);
+
+    const byProfile = { profileUrl: 'https://www.linkedin.com/in/ada' };
+    const parsedProfile = findPhone.safeParse(byProfile);
+    assert.equal(parsedProfile.success, true);
+    assert.deepEqual(parsedProfile.data, byProfile);
+
+    assert.equal(findPhone.safeParse({}).success, false);
+    assert.equal(findPhone.safeParse({ email: '' }).success, false);
+    assert.equal(findPhone.safeParse({ email: '   ' }).success, false);
+    assert.equal(findPhone.safeParse({ profileUrl: '   ' }).success, false);
+    assert.equal(findPhone.safeParse({ email: 'not-an-email' }).success, false);
+    assert.equal(
+        findPhone.safeParse({ email: 'ada@acme.com', profileUrl: 'https://www.linkedin.com/in/ada' }).success,
+        false,
+    );
+});
+
+test('find_people tool schema requires a non-empty query object and keeps pagination', () => {
+    const { findPeople } = allProviderToolSchemas();
+    const valid = {
+        query: { currentCompanyName: { include: ['Acme'] } },
+        pagination: { size: 25, token: 'next-page' },
+    };
+    const parsed = findPeople.safeParse(valid);
+    assert.equal(parsed.success, true);
+    assert.deepEqual(parsed.data, valid);
+
+    assert.equal(findPeople.safeParse({}).success, false);
+    assert.equal(findPeople.safeParse({ query: {} }).success, false);
+    assert.equal(findPeople.safeParse({ query: [] }).success, false);
+    assert.equal(findPeople.safeParse({ query: { currentCompanyName: { include: ['Acme'] } }, pagination: { size: 0 } }).success, false);
+    assert.equal(findPeople.safeParse({ query: { currentCompanyName: { include: ['Acme'] } }, pagination: { size: 26 } }).success, false);
+});
+
+test('resolveSearchAgentTools fetches capabilities once and gates provider tools', async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+        let calls: string[] = [];
+        globalThis.fetch = (async (url: string | URL | Request) => {
+            calls.push(String(url));
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ ...DEFAULT_CAPABILITIES }),
+            } as unknown as Response;
+        }) as typeof fetch;
+
+        const disabled = await resolveSearchAgentTools('http://backend.test/');
+        assert.deepEqual(calls, ['http://backend.test/api/provider-tools']);
+        assert.deepEqual(disabled.capabilities, DEFAULT_CAPABILITIES);
+        assert.deepEqual(disabled.providerToolNames, []);
+        assert.deepEqual(Object.keys(disabled.tools).sort(), ['parallel_read_url', 'read_url', 'search_web']);
+
+        calls = [];
+        globalThis.fetch = (async (url: string | URL | Request) => {
+            calls.push(String(url));
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ findPeople: true, findEmail: true, findPhone: true, verifyEmail: true }),
+            } as unknown as Response;
+        }) as typeof fetch;
+
+        const enabled = await resolveSearchAgentTools('http://backend.test');
+        assert.equal(calls.length, 1);
+        assert.deepEqual(enabled.capabilities, {
+            findPeople: true,
+            findEmail: true,
+            findPhone: true,
+            verifyEmail: true,
+        });
+        assert.deepEqual(enabled.providerToolNames, [
+            'validate_email',
+            'find_email',
+            'find_phone',
+            'find_people',
+        ]);
+        assert.deepEqual(Object.keys(enabled.tools).sort(), [
+            'find_email',
+            'find_people',
+            'find_phone',
+            'parallel_read_url',
+            'read_url',
+            'search_web',
+            'validate_email',
+        ]);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('resolveEmailFinderTools gates validate_email and provider tools by capability', async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+        let calls: string[] = [];
+        globalThis.fetch = (async (url: string | URL | Request) => {
+            calls.push(String(url));
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ findPeople: false, findEmail: true, findPhone: false, verifyEmail: false }),
+            } as unknown as Response;
+        }) as typeof fetch;
+
+        const withoutValidation = await resolveEmailFinderTools('http://backend.test');
+        assert.deepEqual(calls, ['http://backend.test/api/provider-tools']);
+        assert.deepEqual(withoutValidation.providerToolNames, ['find_email']);
+        assert.deepEqual(Object.keys(withoutValidation.tools).sort(), ['find_email', 'read_url', 'search_web']);
+        assert.equal(Object.hasOwn(withoutValidation.tools, 'validate_email'), false);
+
+        calls = [];
+        globalThis.fetch = (async (url: string | URL | Request) => {
+            calls.push(String(url));
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ findPeople: true, findEmail: true, findPhone: true, verifyEmail: true }),
+            } as unknown as Response;
+        }) as typeof fetch;
+
+        const withValidation = await resolveEmailFinderTools('http://backend.test');
+        assert.equal(calls.length, 1);
+        assert.deepEqual(withValidation.providerToolNames, [
+            'validate_email',
+            'find_email',
+            'find_phone',
+            'find_people',
+        ]);
+        assert.deepEqual(Object.keys(withValidation.tools).sort(), [
+            'find_email',
+            'find_people',
+            'find_phone',
+            'read_url',
+            'search_web',
+            'validate_email',
+        ]);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('buildEmailFinderSystemPrompt omits validation tool guidance when verifyEmail is disabled', () => {
+    const withoutValidation = buildEmailFinderSystemPrompt(15, {
+        findPeople: false,
+        findEmail: true,
+        findPhone: false,
+        verifyEmail: false,
+    });
+    assert.match(withoutValidation, /Email validation is NOT available/);
+    assert.match(withoutValidation, /Available tools: search_web, read_url, find_email\./);
+    assert.equal(withoutValidation.includes('validate_email'), false);
+    assert.equal(withoutValidation.includes('call validate_email'), false);
+    assert.match(withoutValidation, /find_email — find a person's professional email/);
+    assert.match(withoutValidation, /couldnt find : exhausted all patterns/);
+
+    const withValidation = buildEmailFinderSystemPrompt(15, {
+        findPeople: true,
+        findEmail: true,
+        findPhone: true,
+        verifyEmail: true,
+    });
+    assert.equal(withValidation.includes('Email validation is NOT available'), false);
+    assert.match(withValidation, /call validate_email/);
+    assert.match(
+        withValidation,
+        /PROVIDER TOOLS AVAILABLE IN THIS RUN: validate_email, find_email, find_phone, find_people/,
+    );
+    assert.match(withValidation, /validate_email — verify whether an email address is deliverable\./);
+    assert.match(withValidation, /find_people — search people by structured filters/);
+    assert.match(withValidation, /STEP BUDGET RULES \(CRITICAL\)/);
+    assert.match(withValidation, /couldnt find : exhausted all patterns/);
 });

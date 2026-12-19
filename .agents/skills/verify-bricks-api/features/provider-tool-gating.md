@@ -21,7 +21,7 @@ Preconditions: backend running.
 - Capability check: `curl.exe -s http://localhost:3000/api/provider-tools` and verify four booleans; no key values appear.
 - UI badge: in Provider Mode editor, after selecting an action, the badge reads `Available` when true or `Unavailable` with the warning card when false.
 - Deterministic tests: from `api/bricks-api`, `cmd /c npm test` covers flag combinations, no-key 503s, invalid-input 400s, key redaction, and `buildProviderTools`/`buildSearchTools`/`buildEmailFinderTools` key sets for capability booleans.
-- Agent tool proof: with capabilities all false, `buildSearchTools()` returns only `search_web`, `read_url`, `parallel_read_url`; `buildEmailFinderTools()` returns only `search_web`, `read_url`. With `verifyEmail:true`, `validate_email` is present.
+- Agent tool proof: with capabilities all false, `resolveSearchAgentTools()` returns only `search_web`, `read_url`, `parallel_read_url` and `resolveEmailFinderTools()` returns only `search_web`, `read_url`; both fetch `/api/provider-tools` once and pass the flags to their builders. With `verifyEmail:true`, `validate_email` is present.
 
 ## Gotchas
 

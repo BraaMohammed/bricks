@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   createIcypeasClient,
   createRateGate,
+  getDefaultIcypeasReadGate,
   ICYPEAS_API_BASE_URL,
   type IcypeasClientDeps,
 } from '../lib/provider-tools/icypeas-client';
@@ -405,6 +406,10 @@ describe('Icypeas polling', () => {
     assert.equal(waits.length, 2);
     assert.deepEqual(waits, [2100, 2100]);
   });
+
+  it('returns a stable default read gate singleton across calls', () => {
+    assert.equal(getDefaultIcypeasReadGate(), getDefaultIcypeasReadGate());
+  });
 });
 
 describe('Icypeas email search', () => {
@@ -445,6 +450,28 @@ describe('Icypeas email search', () => {
       const client = createIcypeasClient(fastDeps(fetchFn));
       await assert.rejects(() => client.findEmail({ domainOrCompany: 'acme.com' }), new RegExp(status));
     }
+  });
+
+  it('caps returned email candidates at 25', async () => {
+    const entries = Array.from({ length: 30 }, (_, index) => ({
+      email: `ada${index}@acme.com`,
+      certainty: 'ultra_sure',
+    }));
+    const { fetchFn } = scriptedFetch([
+      () => json({ success: true, item: { _id: 'many', status: 'NONE' } }),
+      () => json({ success: true, items: [{ status: 'FOUND', results: { emails: entries } }] }),
+    ]);
+    const client = createIcypeasClient(fastDeps(fetchFn));
+
+    const result = await client.findEmail({ domainOrCompany: 'acme.com' });
+
+    assert.equal(result.status, 'found');
+    assert.equal(result.reason, 'found');
+    assert.equal(result.emails.length, 25);
+    assert.deepEqual(
+      result.emails.map((candidate) => candidate.email),
+      entries.slice(0, 25).map((entry) => entry.email),
+    );
   });
 });
 
@@ -562,6 +589,39 @@ describe('Icypeas phone search', () => {
 
     assert.deepEqual(result, { phones: [], status: 'not_found', reason: 'not_found' });
     assert.deepEqual(requests[0].body, { profileUrl: 'https://linkedin.com/in/ada' });
+  });
+
+  it('returns not_found when FOUND has no usable phones after filtering', async () => {
+    const { fetchFn } = scriptedFetch([
+      () =>
+        json({
+          success: true,
+          status: 'FOUND',
+          phones: ['', '   ', 123, null],
+          searchId: 'phone-empty-found',
+        }),
+    ]);
+    const client = createIcypeasClient(fastDeps(fetchFn));
+
+    assert.deepEqual(await client.findPhone({ email: 'ada@acme.com' }), {
+      phones: [],
+      status: 'not_found',
+      reason: 'not_found',
+    });
+  });
+
+  it('caps returned phones at 25', async () => {
+    const phones = Array.from({ length: 30 }, (_, index) => `+1555000${String(index).padStart(4, '0')}`);
+    const { fetchFn } = scriptedFetch([
+      () => json({ success: true, status: 'FOUND', phones, searchId: 'phone-many' }),
+    ]);
+    const client = createIcypeasClient(fastDeps(fetchFn));
+
+    assert.deepEqual(await client.findPhone({ email: 'ada@acme.com' }), {
+      phones: phones.slice(0, 25),
+      status: 'found',
+      reason: 'found',
+    });
   });
 
   it('throws a formatted validation error for success:false with validationErrors', async () => {

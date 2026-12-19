@@ -1,7 +1,6 @@
-import { errorMessage, redactEnvSecrets } from '../env';
+import { errorMessage, isEnvFlagEnabled, redactEnvSecrets, ROUTE_FLAG_NAMES } from '../env';
 import { createIcypeasFindPhoneProvider } from '../icypeas-providers';
 import { defaultCorsHeaders, jsonResponse, parseJsonBody } from '../http';
-import { evaluateRouteAvailability } from '../registry';
 import type {
     Env,
     FindPhoneInput,
@@ -63,10 +62,9 @@ export function createFindPhoneHandler(deps: FindPhoneHandlerDeps = {}) {
             }
             const input = validation.input;
             const providers = deps.providers ?? [createIcypeasFindPhoneProvider()];
-            const availability = evaluateRouteAvailability('find-phone', providers, env);
 
-            if (!availability.available) {
-                const reason = availability.reason;
+            if (!isEnvFlagEnabled(env[ROUTE_FLAG_NAMES['find-phone']])) {
+                const reason = 'route_disabled';
                 const unavailableResponse: FindPhoneResponse = {
                     phones: [],
                     status: 'service_error',

@@ -1,7 +1,6 @@
-import { errorMessage, redactEnvSecrets } from '../env';
+import { errorMessage, isEnvFlagEnabled, redactEnvSecrets, ROUTE_FLAG_NAMES } from '../env';
 import { createIcypeasFindEmailProvider } from '../icypeas-providers';
 import { defaultCorsHeaders, jsonResponse, parseJsonBody } from '../http';
-import { evaluateRouteAvailability } from '../registry';
 import type {
     Env,
     FindEmailInput,
@@ -61,10 +60,9 @@ export function createFindEmailHandler(deps: FindEmailHandlerDeps = {}) {
             }
             const input = validation.input;
             const providers = deps.providers ?? [createIcypeasFindEmailProvider()];
-            const availability = evaluateRouteAvailability('find-email', providers, env);
 
-            if (!availability.available) {
-                const reason = availability.reason;
+            if (!isEnvFlagEnabled(env[ROUTE_FLAG_NAMES['find-email']])) {
+                const reason = 'route_disabled';
                 const unavailableResponse: FindEmailResponse = {
                     emails: [],
                     status: 'service_error',

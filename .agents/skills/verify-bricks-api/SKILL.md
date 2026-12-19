@@ -18,7 +18,8 @@ Run two processes from the repo root (or current worktree):
 
 2. Frontend UI (`http://127.0.0.1:8080`):
    ```powershell
-   cmd /c npm install
+   # Reuse/link node_modules when the lockfile matches the original checkout;
+   # run npm install only when dependencies or the lockfile changed/missing.
    cmd /c npm run dev -- --host 127.0.0.1 --port 8080
    ```
    Ready when `http://127.0.0.1:8080/app` returns 200.
@@ -61,8 +62,8 @@ cmd /c node tests/e2e/provider-mode.e2e.mjs
 
 ## Evidence
 
-- `tests/e2e/provider-mode.e2e.mjs` writes `result.json`, `provider-mode-input.csv`, per-action configured screenshots, and `provider-mode-final.png` (or `provider-mode-failure.png`) to `EVIDENCE_DIR`, default `%TEMP%\bricks-verify-provider-mode\<timestamp>`.
-- Proof must show the real browser flow and resulting cell values (Find Email normalized `email + verified|catch_all|risky|invalid|unknown`, phone or `not found`, normalized plain-text people lead lines, verify status), plus `GET /api/provider-tools` before the run. Do not log API keys or print `.env.local` contents.
+- `tests/e2e/provider-mode.e2e.mjs` writes `result.json`, `provider-mode-input.csv`, per-action configured screenshots, and `provider-mode-final.png` (or `provider-mode-failure.png`) to `EVIDENCE_DIR`, default `%TEMP%\bricks-verify-provider-mode\<timestamp>`. Phone assertions require either `not found` or a phone-shaped value (digits/`+`), and the helper refuses to report PASS when `SKIP_ACTIONS` leaves zero executed checks.
+- Proof must show the real browser flow and resulting cell values (Find Email normalized `email + verified|catch_all|risky|invalid|unknown`, phone or `not found`, normalized plain-text people lead lines, verify status), plus `GET /api/provider-tools` before the run. `SKIP_ACTIONS` skips expensive actions; the helper refuses to report PASS when no action executed. Do not log API keys or print `.env.local` contents.
 - Backend tests also prove 400 validation, 503 disabled/unconfigured behavior, 200 `all_failed` service errors, capability false cases, and key redaction without live calls.
 
 ## Cleanup

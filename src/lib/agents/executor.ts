@@ -16,9 +16,9 @@
  */
 
 import { generateText, stepCountIs } from 'ai';
-import { buildSearchTools } from './searchTools';
 import { getAgentModel, readAgentKeysFromStorage } from './providerRouter';
-import { fetchProviderCapabilities, type ProviderCapabilities } from '../providers/providerCapabilities';
+import { resolveSearchAgentTools } from './providerTooling';
+import { PROVIDER_TOOL_GUIDANCE, type ProviderToolName } from '../providers/providerTools';
 
 export interface AgentRunOptions {
   /** Natural language instruction, may contain {ColumnName} placeholders. */
@@ -54,25 +54,9 @@ function interpolate(instruction: string, rowData: Record<string, string>): stri
   });
 }
 
-function getProviderToolNames(capabilities: ProviderCapabilities): string[] {
-  const names: string[] = [];
-  if (capabilities.verifyEmail) names.push('validate_email');
-  if (capabilities.findEmail) names.push('find_email');
-  if (capabilities.findPhone) names.push('find_phone');
-  if (capabilities.findPeople) names.push('find_people');
-  return names;
-}
-
-const PROVIDER_TOOL_GUIDANCE: Record<string, string> = {
-  validate_email: 'validate_email — verify whether an email address is deliverable.',
-  find_email: "find_email — find a person's professional email from their name and company/domain.",
-  find_phone: 'find_phone — find phone numbers from a work email or public profile URL.',
-  find_people: 'find_people — search people by structured filters (job title, company, location, keyword).',
-};
-
-function buildSystemPrompt(maxSteps: number, providerToolNames: string[] = []): string {
+function buildSystemPrompt(maxSteps: number, providerToolNames: ProviderToolName[] = []): string {
   const providerGuide = providerToolNames
-    .map((name) => `- ${PROVIDER_TOOL_GUIDANCE[name] ?? name}`)
+    .map((name) => `- ${PROVIDER_TOOL_GUIDANCE[name]}`)
     .join('\n');
   const providerSection =
     providerToolNames.length > 0
@@ -154,12 +138,8 @@ export async function runSearchAgent(options: AgentRunOptions): Promise<AgentRun
   // Resolve AI provider keys
   const storedKeys = readAgentKeysFromStorage();
 
-  // Fetch capability flags so provider tools are only exposed when enabled
-  const capabilities = await fetchProviderCapabilities();
-  const providerToolNames = getProviderToolNames(capabilities);
-
-  // Build tools (keys are server-side, no key needed here)
-  const tools = buildSearchTools(capabilities);
+  // Fetch capability flags once and build only enabled provider tools
+  const { providerToolNames, tools } = await resolveSearchAgentTools();
 
   // Resolve model instance
   let aiModel;

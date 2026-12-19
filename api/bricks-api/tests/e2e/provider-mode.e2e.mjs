@@ -284,7 +284,9 @@ async function main() {
       results.checks.emailFound = /@.+\+\s*(verified|catch_all|risky|invalid|unknown)/.test(email);
     }
     if (phone !== undefined) {
-      results.checks.phoneNoError = !/^ERROR:/i.test(phone);
+      const text = phone.trim();
+      results.checks.phoneNoError = text === 'not found'
+        || /^\+?[0-9][0-9\s\-().]{6,}$/.test(text);
     }
     if (people !== undefined) {
       const text = people.trim();
@@ -299,6 +301,9 @@ async function main() {
       results.checks.verifyStatus = ['valid', 'invalid', 'catch_all', 'service_error'].includes(verify);
     }
 
+    if (Object.keys(results.checks).length === 0) {
+      throw new Error('No actions executed; refusing to report PASS');
+    }
     const failed = Object.entries(results.checks).filter(([, ok]) => !ok);
     if (failed.length > 0) {
       throw new Error(`Verification checks failed: ${failed.map(([name]) => name).join(', ')}`);

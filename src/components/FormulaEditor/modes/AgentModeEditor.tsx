@@ -98,21 +98,11 @@ export const AgentModeEditor = () => {
       </Card>
 
       {headers.length > 0 && (
-        <div className="space-y-2">
-          <Label className="text-sm font-medium text-muted-foreground">Insert column</Label>
-          <div className="flex flex-wrap gap-1.5">
-            {headers.map((col) => (
-              <Badge
-                key={col}
-                variant="outline"
-                className="cursor-pointer hover:bg-primary hover:text-primary-foreground transition-colors"
-                onClick={() => insertColumnPlaceholder(col)}
-              >
-                {col}
-              </Badge>
-            ))}
-          </div>
-        </div>
+        <ColumnBadges
+          headers={headers}
+          onColumnClick={insertColumnPlaceholder}
+          helpText="Click a column to insert it into your research instruction:"
+        />
       )}
 
       <div className="grid grid-cols-2 gap-4">

@@ -1,7 +1,6 @@
-import { errorMessage, redactEnvSecrets } from '../env';
+import { errorMessage, isEnvFlagEnabled, redactEnvSecrets, ROUTE_FLAG_NAMES } from '../env';
 import { createIcypeasFindPeopleProvider } from '../icypeas-providers';
 import { defaultCorsHeaders, jsonResponse, parseJsonBody } from '../http';
-import { evaluateRouteAvailability } from '../registry';
 import type {
     Env,
     FindPeopleInput,
@@ -80,10 +79,9 @@ export function createFindPeopleHandler(deps: FindPeopleHandlerDeps = {}) {
             }
             const input = validation.input;
             const providers = deps.providers ?? [createIcypeasFindPeopleProvider()];
-            const availability = evaluateRouteAvailability('find-people', providers, env);
 
-            if (!availability.available) {
-                const reason = availability.reason;
+            if (!isEnvFlagEnabled(env[ROUTE_FLAG_NAMES['find-people']])) {
+                const reason = 'route_disabled';
                 console.warn(`⚠️ find-people unavailable: ${reason}`);
                 const unavailableResponse: FindPeopleResponse = {
                     leads: [],

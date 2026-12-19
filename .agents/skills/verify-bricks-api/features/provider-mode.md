@@ -9,7 +9,7 @@ Provider Mode is the eighth Formula Editor tab. It lets a column call a configur
 - `PM-find-people`: runs a people query from Job title, Company, Company domain (`currentCompanyWebsite`), Company LinkedIn / ID (`currentCompanyId`), Location, Keyword, and/or Advanced Query JSON; always requests one result (`size: 1`) and writes normalized plain-text lines (`Name — Headline`, `Company: Name (website)`, `Location: ...`, `LinkedIn: ...`), never JSON.
 - `PM-verify-email`: verifies an email template and writes `valid`/`invalid`/`catch_all`/`service_error`.
 - `PM-capability-warning`: the editor shows Available/Unavailable from `GET /api/provider-tools` and warns when the selected action has no configured provider or is disabled.
-- Available Columns sits directly under each mode's feature description card (at the top when a mode has no feature card), above its inputs.
+- Available Columns sits directly under each mode's feature description card (at the top when a mode has no feature card), above its inputs; Agent Mode, Email Finder, Provider Mode, and Puppeteer Mode all use the shared `ColumnBadges` component.
 
 ## How to get to it (user POV)
 

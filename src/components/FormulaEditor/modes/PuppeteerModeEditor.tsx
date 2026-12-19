@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { useState } from 'react';
 import { PuppeteerDocsDialog } from './PuppeteerDocsDialog';
 import { PuppeteerTemplatesDialog } from './PuppeteerTemplatesDialog';
+import { ColumnBadges } from '@/components/FormulaEditor/ColumnBadges';
 
 import { useDataStore } from '@/stores/useDataStore';
 import { usePuppeteerStore } from '@/stores/editor/usePuppeteerStore';
@@ -45,6 +46,13 @@ export const PuppeteerModeEditor = () => {
     onCodeChange(templateCode);
     handleInputChange();
     setTemplatesDialogOpen(false);
+  };
+
+  const insertColumnReference = (columnName: string) => {
+    const escapedName = columnName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const separator = code && !code.endsWith('\n') ? '\n' : '';
+    onCodeChange(`${code}${separator}rowData['${escapedName}']`);
+    handleInputChange();
   };
 
   return (
@@ -86,7 +94,15 @@ export const PuppeteerModeEditor = () => {
           </Badge>
         </div>
       </div>
-        
+
+      {headers.length > 0 && (
+        <ColumnBadges
+          headers={headers}
+          onColumnClick={insertColumnReference}
+          helpText="Click a column to insert a rowData reference into your Puppeteer code:"
+        />
+      )}
+
         {/* Puppeteer Configuration */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>

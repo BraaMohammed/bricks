@@ -412,10 +412,14 @@ export const useFormulaExecution = (): UseFormulaExecutionReturn => {
     const cellKey = `${rowIndex}-${column}`;
     setExecutingCells(prev => new Set(prev).add(cellKey));
 
-    const formula = getFormula(column);
-    const row = rows[rowIndex];
+    let formula = '';
+    let row: Record<string, string> | undefined;
 
     try {
+      formula = getFormula(column);
+      row = rows[rowIndex] as Record<string, string> | undefined;
+      if (!row) throw new Error(`Row ${rowIndex + 1} does not exist`);
+
       // ── Agent mode: special handling for single cell ──────────────────────
       if (isAgentFormula(formula)) {
         const agentConfig = decodeAgentFormula(formula);
@@ -502,7 +506,7 @@ export const useFormulaExecution = (): UseFormulaExecutionReturn => {
       });
     } catch (error) {
       console.error('Error executing cell formula:', error);
-      const isProvider = isProviderFormula(formula ?? '');
+      const isProvider = isProviderFormula(formula);
       const providerMessage = isProvider ? cleanProviderError(error) : '';
       updateCell(rowIndex, column, isProvider ? `ERROR: ${providerMessage}` : 'ERROR');
       toast({

@@ -42,88 +42,68 @@ function sanitizeProviderError(error: unknown, apiKey: string): Error {
     return new Error(redactSecret(errorMessage(error) || 'Icypeas request failed', apiKey));
 }
 
-export function createIcypeasVerifyEmailProvider(
-    deps: IcypeasProviderDeps = {},
-): RouteProvider<string, ValidateEmailResponse> {
+function createIcypeasProvider<TInput, TResult>(
+    deps: IcypeasProviderDeps,
+    invoke: (client: IcypeasClient, input: TInput) => Promise<TResult>,
+): RouteProvider<TInput, TResult> {
     return {
         name: ICYPEAS_PROVIDER_NAME,
         isConfigured: (env) => isIcypeasConfigured(env),
-        run: async (email, env) => {
+        run: async (input, env) => {
             const apiKey = requireIcypeasApiKey(env);
             const client = resolveClient(apiKey, deps);
             try {
-                const result = await client.verifyEmail(email);
-                return {
-                    email,
-                    status: result.status,
-                    service: ICYPEAS_PROVIDER_NAME,
-                    reason: result.reason,
-                    error: null,
-                };
+                return await invoke(client, input);
             } catch (error) {
                 throw sanitizeProviderError(error, apiKey);
             }
         },
     };
+}
+
+export function createIcypeasVerifyEmailProvider(
+    deps: IcypeasProviderDeps = {},
+): RouteProvider<string, ValidateEmailResponse> {
+    return createIcypeasProvider<string, ValidateEmailResponse>(deps, async (client, email) => {
+        const result = await client.verifyEmail(email);
+        return {
+            email,
+            status: result.status,
+            service: ICYPEAS_PROVIDER_NAME,
+            reason: result.reason,
+            error: null,
+        };
+    });
 }
 
 export function createIcypeasFindEmailProvider(
     deps: IcypeasProviderDeps = {},
 ): RouteProvider<FindEmailInput, FindEmailOutcome> {
-    return {
-        name: ICYPEAS_PROVIDER_NAME,
-        isConfigured: (env) => isIcypeasConfigured(env),
-        run: async (input, env) => {
-            const apiKey = requireIcypeasApiKey(env);
-            const client = resolveClient(apiKey, deps);
-            try {
-                return await client.findEmail({
-                    firstname: input.firstname,
-                    lastname: input.lastname,
-                    domainOrCompany: input.domainOrCompany,
-                });
-            } catch (error) {
-                throw sanitizeProviderError(error, apiKey);
-            }
-        },
-    };
+    return createIcypeasProvider<FindEmailInput, FindEmailOutcome>(deps, (client, input) =>
+        client.findEmail({
+            firstname: input.firstname,
+            lastname: input.lastname,
+            domainOrCompany: input.domainOrCompany,
+        }),
+    );
 }
 
 export function createIcypeasFindPhoneProvider(
     deps: IcypeasProviderDeps = {},
 ): RouteProvider<FindPhoneInput, FindPhoneOutcome> {
-    return {
-        name: ICYPEAS_PROVIDER_NAME,
-        isConfigured: (env) => isIcypeasConfigured(env),
-        run: async (input, env) => {
-            const apiKey = requireIcypeasApiKey(env);
-            const client = resolveClient(apiKey, deps);
-            try {
-                return await client.findPhone(input);
-            } catch (error) {
-                throw sanitizeProviderError(error, apiKey);
-            }
-        },
-    };
+    return createIcypeasProvider<FindPhoneInput, FindPhoneOutcome>(
+        deps,
+        (client, input) => client.findPhone(input),
+    );
 }
 
 export function createIcypeasFindPeopleProvider(
     deps: IcypeasProviderDeps = {},
 ): RouteProvider<FindPeopleInput, FindPeopleOutcome> {
-    return {
-        name: ICYPEAS_PROVIDER_NAME,
-        isConfigured: (env) => isIcypeasConfigured(env),
-        run: async (input, env) => {
-            const apiKey = requireIcypeasApiKey(env);
-            const client = resolveClient(apiKey, deps);
-            try {
-                return await client.findPeople({
-                    query: input.query,
-                    pagination: input.pagination,
-                });
-            } catch (error) {
-                throw sanitizeProviderError(error, apiKey);
-            }
-        },
-    };
+    return createIcypeasProvider<FindPeopleInput, FindPeopleOutcome>(deps, (client, input) =>
+        client.findPeople({
+            query: input.query,
+            pagination: input.pagination,
+        }),
+    );
 }

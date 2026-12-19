@@ -1,8 +1,7 @@
 import { promises as dns } from 'dns';
 
-import { errorMessage, isEnvFlagEnabled, redactEnvSecrets } from '../env';
+import { errorMessage, isEnvFlagEnabled, redactEnvSecrets, ROUTE_FLAG_NAMES } from '../env';
 import { defaultCorsHeaders, jsonResponse, parseJsonBody } from '../http';
-import { evaluateRouteAvailability } from '../registry';
 import type { Env, ValidateEmailResponse } from '../types';
 import { EMAIL_PATTERN, isPlainObject } from '../validation';
 import {
@@ -100,7 +99,7 @@ export function createValidateEmailHandler(deps: ValidateEmailHandlerDeps = {}) 
                 );
             }
 
-            if (!isEnvFlagEnabled(env.VERIFY_EMAIL_ENABLED)) {
+            if (!isEnvFlagEnabled(env[ROUTE_FLAG_NAMES['verify-email']])) {
                 console.warn('⚠️ verify-email route disabled');
                 return routeDisabledResponse(email);
             }
@@ -131,16 +130,6 @@ export function createValidateEmailHandler(deps: ValidateEmailHandlerDeps = {}) 
 
             // ── Paid waterfall ────────────────────────────────────────────────
             const providers = createVerificationProviders(deps);
-            const availability = evaluateRouteAvailability('verify-email', providers, env);
-
-            if (!availability.available) {
-                if (availability.reason === 'route_disabled') {
-                    return routeDisabledResponse(email);
-                }
-                console.warn('  ⚠️ No email validation services configured (no API keys in env)');
-                return noServicesConfiguredResponse(email);
-            }
-
             const sleep = deps.sleep ?? defaultSleep;
             const random = deps.random ?? Math.random;
             const outcome = await runProviderWaterfall(providers, email, env, {
@@ -162,6 +151,7 @@ export function createValidateEmailHandler(deps: ValidateEmailHandlerDeps = {}) 
             }
 
             if (outcome.kind === 'no_providers') {
+                console.warn('  ⚠️ No email validation services configured (no API keys in env)');
                 return noServicesConfiguredResponse(email);
             }
 

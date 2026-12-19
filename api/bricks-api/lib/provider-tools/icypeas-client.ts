@@ -22,6 +22,7 @@ const DEFAULT_POLL_INTERVAL_MS = 3000;
 const DEFAULT_TIMEOUT_MS = 45000;
 const DEFAULT_READ_MIN_SPACING_MS = 2100;
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
+const MAX_RETURNED_RESULTS = 25;
 
 const PENDING_SEARCH_STATUSES = new Set(['NONE', 'SCHEDULED', 'IN_PROGRESS']);
 const TERMINAL_ERROR_STATUSES = new Set(['BAD_INPUT', 'INSUFFICIENT_FUNDS', 'ABORTED']);
@@ -31,6 +32,10 @@ export type IcypeasVerifyEmailResult = {
     reason: string;
 };
 
+// Icypeas verification certainty semantics: `not_found` means Icypeas cannot
+// tell whether the address is deliverable (typically a catch-all domain), so
+// it maps to the definitive `catch_all` verification status rather than
+// `invalid`. This differs from email-search certainty `not_found` below.
 const CERTAINTY_STATUS: Record<string, IcypeasVerifyEmailResult> = {
     ultra_sure: { status: 'valid', reason: 'ultra_sure' },
     very_sure: { status: 'valid', reason: 'very_sure' },
@@ -197,6 +202,10 @@ function mapVerificationItem(item: Record<string, unknown>): IcypeasVerifyEmailR
     throw new Error(`Icypeas: uncertain result — status=${statusLabel(status)}`);
 }
 
+// Icypeas email-search certainty semantics diverge from verification:
+// `not_found` here means the search found no email address for the person, so
+// it normalizes to `unknown` (not `catch_all`). `catch_all` in the normalized
+// status union is reserved for providers that expose a catch-all signal.
 const NORMALIZED_EMAIL_STATUS: ReadonlyMap<string, NormalizedEmailStatus> = new Map([
     ['ultra_sure', 'verified'],
     ['very_sure', 'verified'],
@@ -214,6 +223,7 @@ function extractEmailCandidates(item: Record<string, unknown>): EmailCandidate[]
     if (!isRecord(results) || !Array.isArray(results.emails)) return [];
     const candidates: EmailCandidate[] = [];
     for (const entry of results.emails) {
+        if (candidates.length >= MAX_RETURNED_RESULTS) break;
         if (!isRecord(entry)) continue;
         const email = firstString(entry.email);
         if (!email) continue;
@@ -436,9 +446,12 @@ export function createIcypeasClient(deps: IcypeasClientDeps): IcypeasClient {
             const status = readSearchStatus(data);
             if (status === 'FOUND') {
                 if (!Array.isArray(data.phones)) throw new Error('Icypeas malformed response');
-                const phones = data.phones.filter(
-                    (phone): phone is string => typeof phone === 'string' && phone.length > 0,
-                );
+                const phones = data.phones
+                    .filter((phone): phone is string => typeof phone === 'string' && phone.trim().length > 0)
+                    .slice(0, MAX_RETURNED_RESULTS);
+                if (phones.length === 0) {
+                    return { phones: [], status: 'not_found', reason: 'not_found' };
+                }
                 return { phones, status: 'found', reason: 'found' };
             }
             if (status === 'NOT_FOUND') {

@@ -8,6 +8,8 @@
  * Kept free of path aliases so pure logic can be tested with tsx / node:test.
  */
 
+import { resolveProviderBaseUrl } from './providerCapabilities';
+
 export type ProviderOption = 'find-people' | 'find-email' | 'find-phone' | 'verify-email';
 
 export interface FindPeopleConfig {
@@ -69,29 +71,6 @@ function isProviderOption(value: string): value is ProviderOption {
 
 function asString(value: unknown): string {
   return typeof value === 'string' ? value : '';
-}
-
-export function createDefaultProviderConfig(option: ProviderOption = 'find-people'): ProviderConfig {
-  switch (option) {
-    case 'find-email':
-      return { option, firstname: '', lastname: '', domainOrCompany: '' };
-    case 'find-phone':
-      return { option, lookup: '' };
-    case 'verify-email':
-      return { option, email: '' };
-    case 'find-people':
-    default:
-      return {
-        option: 'find-people',
-        jobTitle: '',
-        company: '',
-        companyDomain: '',
-        companyLinkedinId: '',
-        location: '',
-        keyword: '',
-        advancedQuery: '',
-      };
-  }
 }
 
 // ── Encode / decode ───────────────────────────────────────────────────────────
@@ -418,17 +397,23 @@ export function formatProviderResponse(option: ProviderOption, data: unknown): s
     case 'find-email': {
       if (record.status === 'found') {
         const emails = Array.isArray(record.emails) ? record.emails : [];
-        return emails
+        const formatted = emails
           .map((item: unknown) => {
-            if (typeof item === 'string') return `${item} + unknown`;
+            if (typeof item === 'string') {
+              const email = item.trim();
+              return email ? `${email} + unknown` : '';
+            }
             if (isPlainObject(item) && typeof item.email === 'string') {
+              const email = item.email.trim();
+              if (!email) return '';
               const status = typeof item.status === 'string' && item.status ? item.status : 'unknown';
-              return `${item.email} + ${status}`;
+              return `${email} + ${status}`;
             }
             return '';
           })
           .filter((value: string) => value.length > 0)
           .join(', ');
+        return formatted || 'not found';
       }
       if (record.status === 'not_found') return 'not found';
       if (record.status === 'service_error') {
@@ -440,7 +425,11 @@ export function formatProviderResponse(option: ProviderOption, data: unknown): s
     case 'find-phone': {
       if (record.status === 'found') {
         const phones = Array.isArray(record.phones) ? record.phones : [];
-        return phones.map((phone: unknown) => String(phone ?? '')).filter(Boolean).join(', ');
+        const formatted = phones
+          .map((phone: unknown) => String(phone ?? '').trim())
+          .filter(Boolean)
+          .join(', ');
+        return formatted || 'not found';
       }
       if (record.status === 'not_found') return 'not found';
       if (record.status === 'service_error') {
@@ -463,19 +452,6 @@ export function formatProviderResponse(option: ProviderOption, data: unknown): s
 
 // ── Execution ─────────────────────────────────────────────────────────────────
 
-function resolveBaseUrl(baseUrl?: string): string {
-  if (baseUrl && baseUrl.trim()) return baseUrl.trim().replace(/\/+$/, '');
-  try {
-    if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-      const stored = localStorage.getItem('backend_api_url');
-      if (stored && stored.trim()) return stored.trim().replace(/\/+$/, '');
-    }
-  } catch {
-    // Fall through to default when storage is unavailable.
-  }
-  return 'http://localhost:3000';
-}
-
 /**
  * Build and execute a Provider Mode request for one row, returning the cell
  * string or throwing a clean Error.
@@ -489,7 +465,7 @@ export async function executeProviderOption(
   const fetchImpl = deps.fetchImpl ?? (typeof fetch !== 'undefined' ? fetch : undefined);
   if (!fetchImpl) throw new Error('Fetch is not available in this environment');
 
-  const baseUrl = resolveBaseUrl(deps.baseUrl);
+  const baseUrl = resolveProviderBaseUrl(deps.baseUrl);
   let res: Response;
   try {
     res = await fetchImpl(`${baseUrl}${request.route}`, {
