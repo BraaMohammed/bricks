@@ -89,6 +89,7 @@ const MAX_INSTRUCTION_CHARS = 20_000;
 const MAX_ROW_KEYS = 200;
 const MAX_ROW_KEY_CHARS = 200;
 const MAX_ROW_STRING_CHARS = 10_000;
+const MAX_MODEL_CHARS = 200;
 // Route maxDuration is 300s; leave a margin to return a clean error.
 export const WRITER_AGENT_DEADLINE_MS = 290_000;
 
@@ -181,7 +182,11 @@ function requireModel(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim()) {
     invalid(`${field} is required.`);
   }
-  return value.trim();
+  const model = value.trim();
+  if (model.length > MAX_MODEL_CHARS) {
+    invalid(`${field} must be at most ${MAX_MODEL_CHARS} characters.`);
+  }
+  return model;
 }
 
 function parseConfig(

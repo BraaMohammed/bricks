@@ -23,6 +23,8 @@ import {
   type ChatCompletionOptions,
 } from '../types';
 
+const MAX_DETAIL_CHARS = 300;
+
 export function isWaterfallConfigured(): boolean {
   return SORTED_PROVIDERS.some(isWaterfallProviderConfigured);
 }
@@ -63,22 +65,37 @@ export async function waterfallChatCompletion(
   const secrets = collectEnvSecrets(
     SORTED_PROVIDERS.map((provider) => provider.apiKeyEnvVar),
   );
-  const result = await runWaterfall(body, { signal: options.signal }).catch(
-    (error: unknown) => {
-      if (options.signal?.aborted) {
-        throw new AiProviderError(
-          'Failed to reach waterfall: request aborted by caller',
-          502,
-          'upstream_error',
-          'waterfall',
-        );
-      }
-      throw error;
-    },
-  );
+  const redact = (text: string): string => redactErrorDetail(text, secrets);
+  const result = await runWaterfall(body, {
+    signal: options.signal,
+    redact,
+    maxDetailChars: MAX_DETAIL_CHARS,
+  }).catch((error: unknown) => {
+    if (options.signal?.aborted) {
+      throw new AiProviderError(
+        'Failed to reach waterfall: request aborted by caller',
+        502,
+        'upstream_error',
+        'waterfall',
+      );
+    }
+    if (error instanceof AiProviderError) throw error;
+    const detail = redact(
+      error instanceof Error ? error.message : String(error),
+    ).slice(0, MAX_DETAIL_CHARS);
+    throw new AiProviderError(
+      `Failed to reach waterfall: ${detail}`,
+      502,
+      'upstream_error',
+      'waterfall',
+    );
+  });
   if (isWaterfallError(result)) {
     const error = result.error;
-    const message = redactErrorDetail(error.message, secrets);
+    const message = redactErrorDetail(error.message, secrets).slice(
+      0,
+      MAX_DETAIL_CHARS,
+    );
     if (error.type === 'no_providers_configured') {
       throw new AiProviderError(
         'No waterfall providers are configured. Set at least one provider API key in api/bricks-api/.env.local.',

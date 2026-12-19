@@ -13,18 +13,20 @@ export interface ProviderStatusState {
   refresh: () => Promise<void>;
 }
 
-interface ProviderStatusCache {
+export interface ProviderStatusCache {
   providers: ProviderStatusState['providers'];
   loaded: boolean;
   error: string | null;
 }
 
+export interface ProviderStatusLoader {
+  load: () => Promise<ProviderStatusCache>;
+  getCache: () => ProviderStatusCache;
+}
+
 const STATUS_TIMEOUT_MS = 5000;
 
-let cache: ProviderStatusCache = { providers: {}, loaded: false, error: null };
-let pendingRequest: Promise<ProviderStatusCache> | null = null;
-
-function normalizeProviders(payload: unknown): ProviderStatusState['providers'] {
+export function normalizeProviderStatusPayload(payload: unknown): ProviderStatusState['providers'] {
   if (!payload || typeof payload !== 'object') return {};
 
   const rawProviders = (payload as { providers?: unknown }).providers;
@@ -45,7 +47,7 @@ function normalizeProviders(payload: unknown): ProviderStatusState['providers'] 
   return providers;
 }
 
-async function fetchProviderStatus(): Promise<ProviderStatusCache> {
+export async function fetchProviderStatus(): Promise<ProviderStatusCache> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
 
@@ -64,7 +66,7 @@ async function fetchProviderStatus(): Promise<ProviderStatusCache> {
     }
 
     const payload = await response.json();
-    const providers = normalizeProviders(payload);
+    const providers = normalizeProviderStatusPayload(payload);
     if (Object.keys(providers).length === 0) {
       return { providers: {}, loaded: false, error: 'Provider status response was empty' };
     }
@@ -83,34 +85,50 @@ async function fetchProviderStatus(): Promise<ProviderStatusCache> {
   }
 }
 
-async function loadProviderStatus(): Promise<ProviderStatusCache> {
-  if (pendingRequest) return pendingRequest;
+export function createProviderStatusLoader(
+  fetchStatus: () => Promise<ProviderStatusCache> = fetchProviderStatus,
+): ProviderStatusLoader {
+  let cache: ProviderStatusCache = { providers: {}, loaded: false, error: null };
+  let pendingRequest: Promise<ProviderStatusCache> | null = null;
 
-  pendingRequest = fetchProviderStatus()
-    .then((next) => {
-      // Only cache successful loads so a transient failure can retry on the
-      // next mount or explicit refresh.
-      if (next.loaded && !next.error) {
-        cache = next;
-      }
-      return next;
-    })
-    .catch(() => {
-      return { providers: {}, loaded: false, error: 'Failed to load provider status' };
-    })
-    .finally(() => {
-      pendingRequest = null;
-    });
+  const load = async (): Promise<ProviderStatusCache> => {
+    if (pendingRequest) return pendingRequest;
 
-  return pendingRequest;
+    pendingRequest = fetchStatus()
+      .then((next) => {
+        // Only cache successful loads so a transient failure can retry on the
+        // next mount or explicit refresh.
+        if (next.loaded && !next.error) {
+          cache = next;
+        }
+        return next;
+      })
+      .catch(() => ({
+        providers: {},
+        loaded: false,
+        error: 'Failed to load provider status',
+      }))
+      .finally(() => {
+        pendingRequest = null;
+      });
+
+    return pendingRequest;
+  };
+
+  return { load, getCache: () => cache };
 }
 
+const providerStatusLoader = createProviderStatusLoader();
+
 export function useProviderStatus(): ProviderStatusState {
-  const [state, setState] = useState(() => ({
-    providers: cache.providers,
-    loading: !cache.loaded,
-    error: cache.error,
-  }));
+  const [state, setState] = useState(() => {
+    const cache = providerStatusLoader.getCache();
+    return {
+      providers: cache.providers,
+      loading: !cache.loaded,
+      error: cache.error,
+    };
+  });
   const requestIdRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -127,7 +145,7 @@ export function useProviderStatus(): ProviderStatusState {
       setState(previous => ({ ...previous, loading: true, error: null }));
     }
 
-    const next = await loadProviderStatus();
+    const next = await providerStatusLoader.load();
     if (!mountedRef.current || requestIdRef.current !== requestId) return;
     setState({
       providers: next.providers,
@@ -137,6 +155,7 @@ export function useProviderStatus(): ProviderStatusState {
   }, []);
 
   useEffect(() => {
+    const cache = providerStatusLoader.getCache();
     if (cache.loaded) {
       setState({
         providers: cache.providers,

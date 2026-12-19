@@ -117,7 +117,8 @@ export const AIModeEditor = () => {
           handleInputChange();
         }}
         modelsLoading={providerModels.staleFallbackBlocked}
-        modelsError={null}
+        modelsError={providerModels.error}
+        onRetryModels={() => void providerModels.refresh()}
       />
 
       {/* Advanced Settings (Temperature, MaxTokens, TopK) */}

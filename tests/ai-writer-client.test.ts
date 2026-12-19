@@ -1,7 +1,8 @@
 /**
  * AI Writer Agent client helper tests: legacy formula decoding/clamping,
- * preferred model defaults, shared model capability heuristics, and preview
- * tag semantics.
+ * preferred model defaults, shared model capability heuristics, preview tag
+ * semantics, the runAIAgents fetch wrapper, and provider-status retry/cache
+ * helpers.
  *
  * Run with: node api/bricks-api/node_modules/tsx/dist/cli.mjs tests/ai-writer-client.test.ts
  */
@@ -11,7 +12,15 @@ import {
   decodeAIAgentsFormula,
   normalizeAgentMaxIterations,
   resolveRowTagsPreview,
+  runAIAgents,
+  type AgentConfig,
 } from '../src/lib/aiAgents';
+import {
+  createProviderStatusLoader,
+  fetchProviderStatus,
+  normalizeProviderStatusPayload,
+  type ProviderStatusCache,
+} from '../src/hooks/useProviderStatus';
 import {
   detectThinkingSupport,
   usesMaxCompletionTokensField,
@@ -302,14 +311,370 @@ function testPreviewTagResolution(): void {
   assert.equal(resolveRowTagsPreview('plain', null), 'plain');
 }
 
-function main(): void {
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
+
+interface MockBackendGlobals {
+  storage: Map<string, string>;
+  calls: Array<{ url: string; init?: RequestInit }>;
+  setFetch: (handler: (url: string, init?: RequestInit) => Promise<Response>) => void;
+  resetCalls: () => void;
+}
+
+async function withMockedBackendGlobals(
+  fn: (mock: MockBackendGlobals) => Promise<void>,
+): Promise<void> {
+  const originalFetch = globalThis.fetch;
+  const originalLocalStorageDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'localStorage',
+  );
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+  const storage = new Map<string, string>();
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  let handler: (url: string, init?: RequestInit) => Promise<Response> = () =>
+    Promise.reject(new Error('Unexpected fetch call'));
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, String(value));
+      },
+      removeItem: (key: string) => {
+        storage.delete(key);
+      },
+      clear: () => {
+        storage.clear();
+      },
+    },
+  });
+  console.log = () => {};
+  console.error = () => {};
+  globalThis.fetch = async (input, init) => {
+    const call = { url: String(input), init };
+    calls.push(call);
+    return handler(call.url, call.init);
+  };
+
+  try {
+    await fn({
+      storage,
+      calls,
+      setFetch: (next) => {
+        handler = next;
+      },
+      resetCalls: () => {
+        calls.length = 0;
+      },
+    });
+  } finally {
+    console.log = originalConsoleLog;
+    console.error = originalConsoleError;
+    globalThis.fetch = originalFetch;
+    if (originalLocalStorageDescriptor) {
+      Object.defineProperty(globalThis, 'localStorage', originalLocalStorageDescriptor);
+    } else {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  }
+}
+
+async function testRunAIAgentsWrapper(): Promise<void> {
+  await withMockedBackendGlobals(async ({ storage, calls, setFetch, resetCalls }) => {
+    const config: AgentConfig = {
+      creatorProvider: 'openai',
+      roleplayProvider: 'anthropic',
+      messageCreatorModel: 'gpt-6-luna',
+      leadRoleplayModel: 'claude-sonnet-5-5',
+      messageCreatorThinking: true,
+      leadRoleplayThinking: false,
+      messageCreatorInstructions: 'Write to {First Name}',
+      leadRoleplayInstructions: 'Review as a lead',
+      maxIterations: 3,
+      roleplayEnabled: true,
+      roleplayPromptEnabled: false,
+    };
+    const row = { 'First Name': 'Ada', Verified: true, Score: 0 };
+
+    storage.set('backend_api_url', 'http://backend.example:4100/');
+    resetCalls();
+    setFetch(async () => jsonResponse({ message: 'Hello Ada', approved: true, iterations: 2 }));
+    const success = await runAIAgents(config, row);
+    assert.equal(success, 'Hello Ada');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'http://backend.example:4100/api/ai/writer-agent/run');
+    assert.equal(calls[0].init?.method, 'POST');
+    assert.deepEqual(calls[0].init?.headers, { 'Content-Type': 'application/json' });
+    assert.deepEqual(JSON.parse(String(calls[0].init?.body)), { config, row });
+
+    storage.clear();
+    resetCalls();
+    setFetch(async () => jsonResponse({ message: 'Default URL', approved: false, iterations: 1 }));
+    assert.equal(await runAIAgents(config, row), 'Default URL');
+    assert.equal(calls[0].url, 'http://127.0.0.1:3000/api/ai/writer-agent/run');
+
+    setFetch(async () =>
+      jsonResponse({ error: { message: '  Creator provider not configured  ' } }, 400),
+    );
+    assert.equal(
+      await runAIAgents(config, row),
+      'Error: Creator provider not configured',
+    );
+
+    setFetch(async () => jsonResponse({ error: 'Model not allowed' }, 403));
+    assert.equal(await runAIAgents(config, row), 'Error: Model not allowed');
+
+    setFetch(async () => jsonResponse({ message: 'Rate limited' }, 429));
+    assert.equal(await runAIAgents(config, row), 'Error: Rate limited');
+
+    setFetch(async () => ({
+      ok: false,
+      status: 502,
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON');
+      },
+      text: async () => '  Backend exploded  ',
+    } as unknown as Response));
+    assert.equal(await runAIAgents(config, row), 'Error: Backend exploded');
+
+    setFetch(async () => ({
+      ok: false,
+      status: 503,
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON');
+      },
+      text: async () => '   ',
+    } as unknown as Response));
+    assert.equal(await runAIAgents(config, row), 'Error: Writer Agent request failed (503)');
+
+    setFetch(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON');
+      },
+      text: async () => '',
+    } as unknown as Response));
+    assert.equal(await runAIAgents(config, row), 'Error: Unexpected token < in JSON');
+
+    setFetch(async () => jsonResponse({ message: '   ', approved: true, iterations: 1 }));
+    assert.equal(await runAIAgents(config, row), 'Error: Writer Agent returned no message');
+
+    setFetch(async () => {
+      throw new TypeError('fetch failed');
+    });
+    assert.equal(await runAIAgents(config, row), 'Error: fetch failed');
+
+    setFetch(() => Promise.reject('offline'));
+    assert.equal(await runAIAgents(config, row), 'Error: Unknown error');
+  });
+}
+
+// React hook rendering is not available in this plain Node/tsx test (no DOM).
+// useProviderStatus's exported fetch/normalization/loader helpers cover its
+// retry/cache behavior here; the hook wiring itself is not rendered here.
+function testProviderStatusNormalization(): void {
+  assert.deepEqual(normalizeProviderStatusPayload(null), {});
+  assert.deepEqual(normalizeProviderStatusPayload([]), {});
+  assert.deepEqual(normalizeProviderStatusPayload({ providers: [] }), {});
+
+  assert.deepEqual(
+    normalizeProviderStatusPayload({
+      providers: {
+        openai: { configured: true, envVar: ' OPENAI_API_KEY ' },
+        gemini: { configured: 1, envVar: '' },
+        groq: { configured: 0, envVar: '   ' },
+        broken: null,
+        invalid: ['array'],
+      },
+    }),
+    {
+      openai: { configured: true, envVar: 'OPENAI_API_KEY' },
+      gemini: { configured: true, envVar: null },
+      groq: { configured: false, envVar: null },
+    },
+  );
+}
+
+async function testProviderStatusLoaderRetryAndCache(): Promise<void> {
+  const failed: ProviderStatusCache = {
+    providers: {},
+    loaded: false,
+    error: 'Failed to load provider status (HTTP 503)',
+  };
+  const firstSuccess: ProviderStatusCache = {
+    providers: { openai: { configured: true, envVar: 'OPENAI_API_KEY' } },
+    loaded: true,
+    error: null,
+  };
+  const refreshedSuccess: ProviderStatusCache = {
+    providers: { openai: { configured: false, envVar: 'OPENAI_API_KEY' } },
+    loaded: true,
+    error: null,
+  };
+
+  let calls = 0;
+  const deferreds: Array<{
+    resolve: (value: ProviderStatusCache) => void;
+    reject: (error: unknown) => void;
+  }> = [];
+  const loader = createProviderStatusLoader(
+    () =>
+      new Promise<ProviderStatusCache>((resolve, reject) => {
+        calls++;
+        deferreds.push({ resolve, reject });
+      }),
+  );
+
+  assert.deepEqual(loader.getCache(), { providers: {}, loaded: false, error: null });
+
+  const failedLoad = loader.load();
+  assert.equal(calls, 1);
+  deferreds[0].resolve(failed);
+  assert.deepEqual(await failedLoad, failed);
+  assert.deepEqual(
+    loader.getCache(),
+    { providers: {}, loaded: false, error: null },
+    'a failed load must not be cached as loaded',
+  );
+
+  const concurrentA = loader.load();
+  const concurrentB = loader.load();
+  assert.equal(calls, 2, 'concurrent loads must share one pending request');
+  deferreds[1].resolve(firstSuccess);
+  const [resultA, resultB] = await Promise.all([concurrentA, concurrentB]);
+  assert.deepEqual(resultA, firstSuccess);
+  assert.deepEqual(resultB, firstSuccess);
+  assert.deepEqual(loader.getCache(), firstSuccess);
+
+  const refreshedLoad = loader.load();
+  assert.equal(calls, 3, 'explicit refresh must issue a new fetch after success');
+  deferreds[2].resolve(refreshedSuccess);
+  assert.deepEqual(await refreshedLoad, refreshedSuccess);
+  assert.deepEqual(loader.getCache(), refreshedSuccess);
+
+  let attempts = 0;
+  const rejectingLoader = createProviderStatusLoader(async () => {
+    attempts++;
+    if (attempts === 1) throw new Error('network down');
+    return firstSuccess;
+  });
+  assert.deepEqual(await rejectingLoader.load(), {
+    providers: {},
+    loaded: false,
+    error: 'Failed to load provider status',
+  });
+  assert.deepEqual(rejectingLoader.getCache(), {
+    providers: {},
+    loaded: false,
+    error: null,
+  });
+  assert.deepEqual(await rejectingLoader.load(), firstSuccess);
+  assert.equal(attempts, 2, 'rejected load must remain retryable');
+  assert.deepEqual(rejectingLoader.getCache(), firstSuccess);
+}
+
+async function testFetchProviderStatusPaths(): Promise<void> {
+  await withMockedBackendGlobals(async ({ storage, calls, setFetch, resetCalls }) => {
+    storage.set('backend_api_url', 'http://status.example:4200/');
+    resetCalls();
+    setFetch(async () =>
+      jsonResponse({
+        providers: {
+          openai: { configured: true, envVar: ' OPENAI_API_KEY ' },
+          gemini: { configured: false, envVar: '   ' },
+        },
+      }),
+    );
+    const ok = await fetchProviderStatus();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'http://status.example:4200/api/ai/providers/status');
+    assert.equal(calls[0].init?.method, 'GET');
+    assert.deepEqual(ok, {
+      providers: {
+        openai: { configured: true, envVar: 'OPENAI_API_KEY' },
+        gemini: { configured: false, envVar: null },
+      },
+      loaded: true,
+      error: null,
+    });
+
+    setFetch(async () => ({
+      ok: false,
+      status: 503,
+      json: async () => ({}),
+      text: async () => '',
+    } as unknown as Response));
+    assert.deepEqual(await fetchProviderStatus(), {
+      providers: {},
+      loaded: false,
+      error: 'Failed to load provider status (HTTP 503)',
+    });
+
+    setFetch(async () => jsonResponse({ providers: {} }));
+    assert.deepEqual(await fetchProviderStatus(), {
+      providers: {},
+      loaded: false,
+      error: 'Provider status response was empty',
+    });
+
+    setFetch(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected end of JSON input');
+      },
+      text: async () => '',
+    } as unknown as Response));
+    assert.deepEqual(await fetchProviderStatus(), {
+      providers: {},
+      loaded: false,
+      error: 'Unexpected end of JSON input',
+    });
+
+    setFetch(async () => {
+      throw new TypeError('fetch failed');
+    });
+    assert.deepEqual(await fetchProviderStatus(), {
+      providers: {},
+      loaded: false,
+      error: 'fetch failed',
+    });
+
+    setFetch(() => Promise.reject('offline'));
+    assert.deepEqual(await fetchProviderStatus(), {
+      providers: {},
+      loaded: false,
+      error: 'Failed to load provider status',
+    });
+  });
+}
+
+async function main(): Promise<void> {
   testDecodeCurrentFormulaAndClamp();
   testDecodeLegacySingleQuotedFormula();
   testDecodeClampValidation();
   testPreferredDefaults();
   testModelCapabilities();
   testPreviewTagResolution();
+  await testRunAIAgentsWrapper();
+  testProviderStatusNormalization();
+  await testProviderStatusLoaderRetryAndCache();
+  await testFetchProviderStatusPaths();
   console.log('ai-writer client tests passed');
 }
 
-main();
+void main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

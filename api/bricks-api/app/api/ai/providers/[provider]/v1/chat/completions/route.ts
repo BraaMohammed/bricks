@@ -21,6 +21,12 @@ export const runtime = 'nodejs';
 const MAX_MESSAGES = 100;
 const MAX_MESSAGE_CHARS = 32_000;
 const MAX_TOTAL_CONTENT_CHARS = 128_000;
+const MAX_MODEL_CHARS = 200;
+const MAX_TOKENS_LIMIT = 100_000;
+const MAX_TEMPERATURE = 2;
+const MAX_RESPONSE_SCHEMA_CHARS = 32_000;
+const MAX_RESPONSE_SCHEMA_DEPTH = 16;
+const MAX_REQUEST_BODY_BYTES = 1_048_576;
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -39,6 +45,20 @@ interface ParsedResponseFormat {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function exceedsMaxJsonDepth(value: unknown, depth = 1): boolean {
+  if (Array.isArray(value)) {
+    if (depth > MAX_RESPONSE_SCHEMA_DEPTH) return true;
+    return value.some((entry) => exceedsMaxJsonDepth(entry, depth + 1));
+  }
+  if (isRecord(value)) {
+    if (depth > MAX_RESPONSE_SCHEMA_DEPTH) return true;
+    return Object.values(value).some((entry) =>
+      exceedsMaxJsonDepth(entry, depth + 1),
+    );
+  }
+  return false;
 }
 
 function jsonError(status: number, message: string, type: string): NextResponse {
@@ -115,6 +135,18 @@ function parseResponseFormat(raw: unknown): ParsedResponseFormat | string {
     if (schema.type !== 'object') {
       return 'response_format.json_schema.schema.type must be "object".';
     }
+    if (exceedsMaxJsonDepth(schema)) {
+      return `response_format.json_schema.schema must have a nesting depth of at most ${MAX_RESPONSE_SCHEMA_DEPTH}.`;
+    }
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(schema);
+    } catch {
+      return 'response_format.json_schema.schema must be valid JSON.';
+    }
+    if (serialized.length > MAX_RESPONSE_SCHEMA_CHARS) {
+      return `response_format.json_schema.schema must be at most ${MAX_RESPONSE_SCHEMA_CHARS} characters when serialized.`;
+    }
     return { responseSchema: schema };
   }
   return 'response_format.type must be text, json_object, or json_schema.';
@@ -137,9 +169,35 @@ export async function POST(
     throw error;
   }
 
+  const contentLength = request.headers.get('content-length');
+  if (contentLength !== null) {
+    const declaredBytes = Number(contentLength);
+    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_REQUEST_BODY_BYTES) {
+      return jsonError(
+        400,
+        `Request body must be at most ${MAX_REQUEST_BODY_BYTES} bytes.`,
+        'invalid_request_error',
+      );
+    }
+  }
+
+  let rawBody: string;
+  try {
+    rawBody = await request.text();
+  } catch {
+    return jsonError(400, 'Invalid JSON body', 'invalid_request_error');
+  }
+  if (Buffer.byteLength(rawBody, 'utf8') > MAX_REQUEST_BODY_BYTES) {
+    return jsonError(
+      400,
+      `Request body must be at most ${MAX_REQUEST_BODY_BYTES} bytes.`,
+      'invalid_request_error',
+    );
+  }
+
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(rawBody);
   } catch {
     return jsonError(400, 'Invalid JSON body', 'invalid_request_error');
   }
@@ -150,6 +208,13 @@ export async function POST(
   const model = typeof body.model === 'string' ? body.model.trim() : '';
   if (!model) {
     return jsonError(400, "Missing required field: 'model'", 'invalid_request_error');
+  }
+  if (model.length > MAX_MODEL_CHARS) {
+    return jsonError(
+      400,
+      `model must be at most ${MAX_MODEL_CHARS} characters.`,
+      'invalid_request_error',
+    );
   }
 
   const messages = normalizeMessages(body.messages);
@@ -163,20 +228,35 @@ export async function POST(
       ? body.max_completion_tokens
       : body.max_tokens;
   if (rawMax !== undefined && rawMax !== null) {
-    if (typeof rawMax !== 'number' || !Number.isFinite(rawMax) || rawMax < 1) {
+    if (
+      typeof rawMax !== 'number' ||
+      !Number.isFinite(rawMax) ||
+      !Number.isInteger(rawMax) ||
+      rawMax < 1 ||
+      rawMax > MAX_TOKENS_LIMIT
+    ) {
       return jsonError(
         400,
-        'max_tokens/max_completion_tokens must be a positive number.',
+        `max_tokens/max_completion_tokens must be an integer between 1 and ${MAX_TOKENS_LIMIT}.`,
         'invalid_request_error',
       );
     }
-    maxTokens = Math.floor(rawMax);
+    maxTokens = rawMax;
   }
 
   let temperature: number | undefined;
   if (body.temperature !== undefined && body.temperature !== null) {
-    if (typeof body.temperature !== 'number' || !Number.isFinite(body.temperature)) {
-      return jsonError(400, 'temperature must be a number.', 'invalid_request_error');
+    if (
+      typeof body.temperature !== 'number' ||
+      !Number.isFinite(body.temperature) ||
+      body.temperature < 0 ||
+      body.temperature > MAX_TEMPERATURE
+    ) {
+      return jsonError(
+        400,
+        `temperature must be a number between 0 and ${MAX_TEMPERATURE}.`,
+        'invalid_request_error',
+      );
     }
     temperature = body.temperature;
   }

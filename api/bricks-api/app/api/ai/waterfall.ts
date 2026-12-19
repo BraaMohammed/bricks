@@ -24,6 +24,7 @@ import {
   abortableSleep,
   readResponseErrorSnippet,
 } from '../../../lib/http/abortable';
+import { collectEnvSecrets, redactErrorDetail } from '../../../lib/redact';
 
 // ── OpenAI-compatible types ───────────────────────────────────────────────────
 
@@ -92,9 +93,24 @@ export interface WaterfallError {
   };
 }
 
+export interface WaterfallOptions {
+  signal?: AbortSignal;
+  /**
+   * Redacts secrets from logged/returned upstream detail. Defaults to
+   * configured waterfall provider secrets plus common auth/token patterns.
+   */
+  redact?: (text: string) => string;
+  /** Max characters of upstream detail kept in logs (default 300). */
+  maxDetailChars?: number;
+  /** Suppresses waterfall console logs when the caller logs the outcome. */
+  quiet?: boolean;
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 const BETWEEN_PROVIDER_DELAY_MS = 1_500;
+const DEFAULT_MAX_DETAIL_CHARS = 300;
+const MAX_MODEL_DISPLAY_CHARS = 200;
 
 /**
  * Resolves the model name alias for a given provider.
@@ -180,7 +196,7 @@ async function callProvider(
  */
 export async function runWaterfall(
   request: ChatCompletionRequest,
-  options?: { signal?: AbortSignal },
+  options?: WaterfallOptions,
 ): Promise<WaterfallResult | WaterfallError> {
   const parentSignal = options?.signal;
   if (parentSignal?.aborted) throw abortReason(parentSignal);
@@ -188,6 +204,41 @@ export async function runWaterfall(
   const providersTried: string[] = [];
   let attemptCount = 0;
   const abortSignal = options?.signal;
+  const quiet = options?.quiet === true;
+  const maxDetailChars =
+    typeof options?.maxDetailChars === 'number' &&
+    Number.isFinite(options.maxDetailChars) &&
+    options.maxDetailChars > 0
+      ? Math.floor(options.maxDetailChars)
+      : DEFAULT_MAX_DETAIL_CHARS;
+  const redact =
+    options?.redact ??
+    ((text: string) =>
+      redactErrorDetail(
+        text,
+        collectEnvSecrets(SORTED_PROVIDERS.map((provider) => provider.apiKeyEnvVar)),
+      ));
+  const sanitizeDetail = (text: string): string => {
+    let safe = text;
+    try {
+      safe = redact(text);
+    } catch {
+      // Fall back to the unredacted text but still enforce the length cap.
+    }
+    return safe.slice(0, maxDetailChars);
+  };
+  const modelDisplay = (model: string): string =>
+    sanitizeDetail(model).slice(0, MAX_MODEL_DISPLAY_CHARS);
+  const safeModel = modelDisplay(canonicalModel);
+  const logInfo = (...args: unknown[]): void => {
+    if (!quiet) console.log(...args);
+  };
+  const logWarn = (...args: unknown[]): void => {
+    if (!quiet) console.warn(...args);
+  };
+  const logError = (...args: unknown[]): void => {
+    if (!quiet) console.error(...args);
+  };
 
   if (abortSignal?.aborted) {
     return {
@@ -230,7 +281,7 @@ export async function runWaterfall(
     } else {
       return {
         error: {
-          message: `Model "${canonicalModel}" is not available on any configured provider. Check providers.config.ts MODEL_MAP.`,
+          message: `Model "${safeModel}" is not available on any configured provider. Check providers.config.ts MODEL_MAP.`,
           type: 'model_not_found',
           providers_tried: [],
         },
@@ -249,7 +300,7 @@ export async function runWaterfall(
     if (parentSignal?.aborted) throw abortReason(parentSignal);
     // If all providers are in cooldown, don't skip the first one — give it a chance to recover
     if (!health.isAvailable(provider.id) && hasAvailableProvider) {
-      console.log(
+      logInfo(
         `  ↳ [waterfall] ${provider.displayName} cooling down — skipping`,
       );
       continue;
@@ -262,8 +313,8 @@ export async function runWaterfall(
     attemptCount++;
     providersTried.push(provider.id);
 
-    console.log(
-      `  ↳ [waterfall] [${attemptCount}] Trying ${provider.displayName} with model "${providerModel}"...`,
+    logInfo(
+      `  ↳ [waterfall] [${attemptCount}] Trying ${provider.displayName} with model "${modelDisplay(providerModel)}"...`,
     );
 
     try {
@@ -275,12 +326,13 @@ export async function runWaterfall(
         provider.displayName,
         parentSignal,
       );
-      const errorDetail = errorSnippet ? `: ${errorSnippet}` : '';
+      const safeSnippet = errorSnippet ? sanitizeDetail(errorSnippet) : '';
+      const errorDetail = safeSnippet ? `: ${safeSnippet}` : '';
 
       // ── Success ─────────────────────────────────────────────────────────
       if (status >= 200 && status < 300) {
         health.reset(provider.id);
-        console.log(`  ✅ [waterfall] ${provider.displayName} succeeded`);
+        logInfo(`  ✅ [waterfall] ${provider.displayName} succeeded`);
         return {
           response: data as ChatCompletionResponse,
           providerUsed: provider.id,
@@ -291,7 +343,7 @@ export async function runWaterfall(
       // ── Rate limited (429) ───────────────────────────────────────────────
       if (status === 429) {
         health.markRateLimited(provider.id, provider.cooldownOnRateLimitMs);
-        console.warn(
+        logWarn(
           `  ⚠️  [waterfall] ${provider.displayName} rate-limited (429)${errorDetail} — falling through`,
         );
         if (attemptCount < providerList.length) {
@@ -302,7 +354,7 @@ export async function runWaterfall(
 
       // ── Client error (4xx, not 429) — provider config issue ─────────────
       if (status >= 400 && status < 500) {
-        console.warn(
+        logWarn(
           `  ⚠️  [waterfall] ${provider.displayName} returned ${status}${errorDetail} — skipping (possible auth or model issue)`,
         );
         // Short cooldown for auth errors — don't hammer a misconfigured provider
@@ -315,19 +367,21 @@ export async function runWaterfall(
 
       // ── Server error (5xx) ───────────────────────────────────────────────
       health.markError(provider.id, provider.cooldownOnErrorMs);
-      console.warn(
+      logWarn(
         `  ⚠️  [waterfall] ${provider.displayName} returned ${status}${errorDetail} — falling through`,
       );
     } catch (err: unknown) {
       if (parentSignal?.aborted) throw abortReason(parentSignal);
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = sanitizeDetail(
+        err instanceof Error ? err.message : String(err),
+      );
 
       if (err instanceof Error && err.name === 'TimeoutError') {
-        console.warn(
+        logWarn(
           `  ⚠️  [waterfall] ${provider.displayName} timed out after ${provider.timeoutMs}ms — falling through`,
         );
       } else {
-        console.warn(
+        logWarn(
           `  ⚠️  [waterfall] ${provider.displayName} threw: ${msg} — falling through`,
         );
       }
@@ -341,7 +395,7 @@ export async function runWaterfall(
   if (parentSignal?.aborted) throw abortReason(parentSignal);
 
   // All providers failed
-  console.error(
+  logError(
     `  ❌ [waterfall] All providers failed. Tried: ${providersTried.join(', ')}`,
   );
 
@@ -349,7 +403,7 @@ export async function runWaterfall(
   if (providersTried.length === 0 && providerList.length > 0) {
     return {
       error: {
-        message: `All configured providers for model "${canonicalModel}" are temporarily unavailable (recently rate-limited or errored). Try again shortly.`,
+        message: `All configured providers for model "${safeModel}" are temporarily unavailable (recently rate-limited or errored). Try again shortly.`,
         type: 'all_providers_failed',
         providers_tried: [],
       },
@@ -358,7 +412,7 @@ export async function runWaterfall(
 
   return {
     error: {
-      message: `All AI providers failed for model "${canonicalModel}". Providers tried: ${providersTried.join(', ')}.`,
+      message: `All AI providers failed for model "${safeModel}". Providers tried: ${providersTried.join(', ')}.`,
       type: 'all_providers_failed',
       providers_tried: providersTried,
     },

@@ -123,7 +123,8 @@ export const AgentModeEditor = () => {
           selectedModel={model}
           onModelChange={(v) => { onModelChange(v); handleInputChange(); }}
           modelsLoading={modelsLoading}
-          modelsError={null}
+          modelsError={providerModels.error}
+          onRetryModels={() => void providerModels.refresh()}
           compact={true}
         />
       </div>

@@ -22,8 +22,15 @@ import {
 } from '../lib/ai-providers';
 import { listOllamaModels } from '../lib/ai-providers/adapters/ollama';
 import { extractErrorMessage } from '../lib/ai-providers/http';
+import {
+  toGeminiResponseSchema,
+  withAdditionalPropertiesFalse,
+} from '../lib/ai-providers/schema';
+import { redactErrorDetail } from '../lib/redact';
 import { runWriterAgent } from '../lib/writer-agent';
 import { POST as chatCompletionsRoute } from '../app/api/ai/providers/[provider]/v1/chat/completions/route';
+import { isWaterfallError, runWaterfall } from '../app/api/ai/waterfall';
+import { health } from '../app/api/ai/provider-health';
 
 async function captureAiProviderError(
   fn: () => unknown | Promise<unknown>,
@@ -730,6 +737,7 @@ async function testGeminiRequestConstruction(): Promise<void> {
     type: 'object',
     properties: { message: { type: 'string' } },
     required: ['message'],
+    additionalProperties: false,
   };
   const mockFetch = (async (
     url: string | URL | Request,
@@ -788,10 +796,390 @@ async function testGeminiRequestConstruction(): Promise<void> {
     unknown
   >;
   assert.equal(generationConfig.responseMimeType, 'application/json');
-  assert.deepEqual(generationConfig.responseSchema, schema);
+  assert.deepEqual(generationConfig.responseSchema, {
+    type: 'object',
+    properties: { message: { type: 'string' } },
+    required: ['message'],
+  });
+  assert.equal(
+    'additionalProperties' in
+      (generationConfig.responseSchema as Record<string, unknown>),
+    false,
+  );
   assert.equal(generationConfig.maxOutputTokens, 500);
   assert.equal(generationConfig.temperature, 0.4);
   assert.ok(capturedSignal instanceof AbortSignal);
+}
+
+function collectForbiddenSchemaKeys(
+  value: unknown,
+  forbidden: readonly string[],
+  path: string,
+  found: string[],
+): void {
+  if (Array.isArray(value)) {
+    value.forEach((entry, index) =>
+      collectForbiddenSchemaKeys(entry, forbidden, `${path}[${index}]`, found),
+    );
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  for (const [key, child] of Object.entries(
+    value as Record<string, unknown>,
+  )) {
+    if (forbidden.includes(key)) found.push(`${path}.${key}`);
+    collectForbiddenSchemaKeys(child, forbidden, `${path}.${key}`, found);
+  }
+}
+
+function testGeminiSchemaConversion(): void {
+  const raw = {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    $id: 'urn:example:schema',
+    $defs: {
+      item: {
+        type: 'object',
+        properties: { label: { type: 'string' } },
+        required: ['label'],
+        additionalProperties: false,
+      },
+    },
+    definitions: { legacy: { type: 'string' } },
+    type: 'object',
+    default: { kind: 'x' },
+    examples: [{ kind: 'y' }],
+    additionalProperties: false,
+    properties: {
+      nested: { $ref: '#/$defs/item' },
+      legacy: { $ref: '#/definitions/legacy' },
+      constField: { type: 'string', const: 'fixed' },
+      maybe: {
+        type: ['string', 'null'],
+        format: 'date-time',
+        description: 'when',
+        exclusiveMinimum: 0,
+        exclusiveMaximum: 10,
+      },
+      count: { type: 'integer', minimum: 0, maximum: 10, default: 1 },
+      mode: { type: 'string', enum: ['a', 'b'] },
+      tags: {
+        type: 'array',
+        minItems: 1,
+        items: {
+          type: 'object',
+          properties: { id: { type: 'number' } },
+          required: ['id'],
+          additionalProperties: false,
+        },
+      },
+      either: { oneOf: [{ type: 'string' }, { type: 'number' }] },
+      combined: {
+        allOf: [
+          { type: 'object', properties: { a: { type: 'string' } }, required: ['a'] },
+          { type: 'object', properties: { b: { type: 'number' } }, required: ['b'] },
+        ],
+      },
+    },
+    required: ['maybe', 'mode'],
+  };
+
+  const converted = toGeminiResponseSchema(raw);
+  const forbidden = [
+    'additionalProperties',
+    '$schema',
+    '$id',
+    '$defs',
+    'definitions',
+    'default',
+    'examples',
+    'const',
+    'exclusiveMinimum',
+    'exclusiveMaximum',
+    'oneOf',
+    'allOf',
+    '$ref',
+  ];
+  const found: string[] = [];
+  collectForbiddenSchemaKeys(converted, forbidden, '$', found);
+  assert.deepEqual(found, [], `unsupported Gemini keys remain: ${found.join(', ')}`);
+
+  assert.equal(converted.type, 'object');
+  assert.deepEqual(converted.required, ['maybe', 'mode']);
+  const properties = converted.properties as Record<
+    string,
+    Record<string, unknown>
+  >;
+  assert.deepEqual(properties.nested, {
+    type: 'object',
+    properties: { label: { type: 'string' } },
+    required: ['label'],
+  });
+  assert.deepEqual(properties.legacy, { type: 'string' });
+  assert.deepEqual(properties.constField, { type: 'string', enum: ['fixed'] });
+  assert.deepEqual(properties.maybe, {
+    type: 'string',
+    nullable: true,
+    format: 'date-time',
+    description: 'when',
+  });
+  assert.deepEqual(properties.count, {
+    type: 'integer',
+    minimum: 0,
+    maximum: 10,
+  });
+  assert.deepEqual(properties.mode, { type: 'string', enum: ['a', 'b'] });
+  assert.deepEqual(properties.tags, {
+    type: 'array',
+    minItems: 1,
+    items: {
+      type: 'object',
+      properties: { id: { type: 'number' } },
+      required: ['id'],
+    },
+  });
+  assert.deepEqual(properties.either, {
+    anyOf: [{ type: 'string' }, { type: 'number' }],
+  });
+  assert.deepEqual(properties.combined, {
+    type: 'object',
+    properties: { a: { type: 'string' }, b: { type: 'number' } },
+    required: ['a', 'b'],
+  });
+  // Conversion does not mutate the caller's schema.
+  assert.equal(raw.additionalProperties, false);
+  assert.equal('$schema' in raw, true);
+}
+
+function testWithAdditionalPropertiesFalsePreservesMapsAndLiterals(): void {
+  const schema = {
+    type: 'object',
+    properties: {
+      properties: {
+        type: 'object',
+        properties: { inner: { type: 'string' } },
+      },
+      additionalProperties: {
+        type: 'object',
+        properties: { value: { type: 'number' } },
+      },
+      list: {
+        type: 'array',
+        items: { type: 'object', properties: { a: { type: 'string' } } },
+      },
+      choice: {
+        anyOf: [
+          { type: 'object', properties: { a: { type: 'string' } } },
+          {
+            oneOf: [
+              { type: 'object', properties: { b: { type: 'number' } } },
+            ],
+          },
+        ],
+      },
+    },
+    default: {
+      properties: { literal: { type: 'string' } },
+      additionalProperties: true,
+    },
+    examples: [
+      { properties: { example: { type: 'string' } }, additionalProperties: 1 },
+    ],
+    const: { properties: {}, additionalProperties: true },
+    required: ['properties', 'additionalProperties'],
+  };
+
+  const result = withAdditionalPropertiesFalse(schema);
+  assert.equal(result.additionalProperties, false);
+
+  const properties = result.properties as Record<string, unknown>;
+  assert.deepEqual(Object.keys(properties).sort(), [
+    'additionalProperties',
+    'choice',
+    'list',
+    'properties',
+  ]);
+  assert.equal(typeof properties.properties, 'object');
+  assert.equal(typeof properties.additionalProperties, 'object');
+  assert.equal(
+    (properties.properties as Record<string, unknown>).additionalProperties,
+    false,
+  );
+  const additionalPropertiesProperty = properties.additionalProperties as Record<
+    string,
+    unknown
+  >;
+  assert.equal(additionalPropertiesProperty.additionalProperties, false);
+  assert.equal(
+    (additionalPropertiesProperty.properties as Record<string, unknown>)
+      .value !== undefined,
+    true,
+  );
+
+  const list = properties.list as Record<string, unknown>;
+  assert.equal(
+    (list.items as Record<string, unknown>).additionalProperties,
+    false,
+  );
+  const choice = properties.choice as { anyOf: Array<Record<string, unknown>> };
+  assert.equal(choice.anyOf[0].additionalProperties, false);
+  const nestedOneOf = choice.anyOf[1].oneOf as Array<Record<string, unknown>>;
+  assert.equal(nestedOneOf[0].additionalProperties, false);
+
+  assert.deepEqual(result.default, {
+    properties: { literal: { type: 'string' } },
+    additionalProperties: true,
+  });
+  assert.deepEqual(result.examples, [
+    { properties: { example: { type: 'string' } }, additionalProperties: 1 },
+  ]);
+  assert.deepEqual(result.const, {
+    properties: {},
+    additionalProperties: true,
+  });
+  // The input schema is not mutated.
+  assert.equal('additionalProperties' in schema, false);
+  assert.equal(
+    (schema.properties.list.items as Record<string, unknown>)
+      .additionalProperties,
+    undefined,
+  );
+}
+
+async function testAnthropicRequestConstruction(): Promise<void> {
+  let capturedUrl = '';
+  let capturedHeaders: Headers | undefined;
+  let capturedBody: Record<string, unknown> = {};
+  const key = 'sk-ant-test-shape-key-0001';
+  const mockFetch = (async (
+    url: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    capturedUrl = String(url);
+    capturedHeaders = new Headers(init?.headers);
+    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<
+      string,
+      unknown
+    >;
+    return new Response(
+      JSON.stringify({
+        content: [
+          { type: 'thinking', thinking: 'hidden reasoning' },
+          { type: 'text', text: '{"message":"ok"}' },
+        ],
+        stop_reason: 'end_turn',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  await withEnvAndFetch({ ANTHROPIC_API_KEY: key }, mockFetch, async () => {
+    const text = await chatCompletion({
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      messages: [
+        { role: 'system', content: 'You are concise.' },
+        { role: 'user', content: 'Draft it.' },
+        { role: 'assistant', content: 'Draft.' },
+        { role: 'user', content: 'Improve it.' },
+      ],
+      maxTokens: 512,
+      temperature: 0.4,
+      responseSchema: {
+        type: 'object',
+        properties: { message: { type: 'string' } },
+        required: ['message'],
+      },
+    });
+    assert.equal(text, '{"message":"ok"}');
+  });
+
+  assert.equal(capturedUrl, 'https://api.anthropic.com/v1/messages');
+  assert.equal(capturedHeaders?.get('anthropic-version'), '2026-10-21');
+  assert.equal(capturedHeaders?.get('x-api-key'), key);
+  assert.match(capturedHeaders?.get('content-type') ?? '', /application\/json/);
+  assert.equal(capturedBody.model, 'claude-sonnet-4-5');
+  assert.equal(capturedBody.max_tokens, 512);
+  assert.equal(capturedBody.system, 'You are concise.');
+  assert.deepEqual(capturedBody.messages, [
+    { role: 'user', content: 'Draft it.' },
+    { role: 'assistant', content: 'Draft.' },
+    { role: 'user', content: 'Improve it.' },
+  ]);
+  assert.equal('temperature' in capturedBody, false);
+  assert.equal('top_p' in capturedBody, false);
+  assert.equal('top_k' in capturedBody, false);
+  assert.deepEqual(capturedBody.output_config, {
+    format: {
+      type: 'json_schema',
+      schema: {
+        type: 'object',
+        properties: { message: { type: 'string' } },
+        required: ['message'],
+        additionalProperties: false,
+      },
+    },
+  });
+}
+
+async function testGroqRequestConstruction(): Promise<void> {
+  let capturedUrl = '';
+  let capturedHeaders: Headers | undefined;
+  let capturedBody: Record<string, unknown> = {};
+  const key = 'gsk_test_groq_shape_key_0001';
+  const mockFetch = (async (
+    url: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    capturedUrl = String(url);
+    capturedHeaders = new Headers(init?.headers);
+    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<
+      string,
+      unknown
+    >;
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { role: 'assistant', content: '{"message":"ok"}' },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  await withEnvAndFetch({ GROQ_API_KEY: key }, mockFetch, async () => {
+    const text = await chatCompletion({
+      provider: 'groq',
+      model: 'llama-3.3-70b-versatile',
+      messages: [
+        { role: 'system', content: 'You are concise.' },
+        { role: 'user', content: 'Draft it.' },
+      ],
+      maxTokens: 300,
+      temperature: 0.2,
+      responseSchema: {
+        type: 'object',
+        properties: { message: { type: 'string' } },
+        required: ['message'],
+      },
+    });
+    assert.equal(text, '{"message":"ok"}');
+  });
+
+  assert.equal(capturedUrl, 'https://api.groq.com/openai/v1/chat/completions');
+  assert.equal(capturedHeaders?.get('authorization'), `Bearer ${key}`);
+  assert.match(capturedHeaders?.get('content-type') ?? '', /application\/json/);
+  assert.equal(capturedBody.model, 'llama-3.3-70b-versatile');
+  assert.deepEqual(capturedBody.messages, [
+    { role: 'system', content: 'You are concise.' },
+    { role: 'user', content: 'Draft it.' },
+  ]);
+  assert.equal(capturedBody.max_tokens, 300);
+  assert.equal('max_completion_tokens' in capturedBody, false);
+  assert.equal(capturedBody.temperature, 0.2);
+  assert.deepEqual(capturedBody.response_format, { type: 'json_object' });
 }
 
 async function testHttp200ErrorPayloadRedaction(): Promise<void> {
@@ -1070,6 +1458,111 @@ async function testGenericChatRouteCaps(): Promise<void> {
         }),
       );
       assert.equal(missingTypeSchema.status, 400);
+
+      const readError = async (response: Response) =>
+        ((await response.json()) as {
+          error: { message: string; type: string };
+        }).error;
+
+      const tooLongModel = await callChatRoute(
+        base([{ role: 'user', content: 'hi' }], {
+          model: 'm'.repeat(201),
+        }),
+      );
+      assert.equal(tooLongModel.status, 400);
+      let error = await readError(tooLongModel);
+      assert.equal(error.type, 'invalid_request_error');
+      assert.match(error.message, /200/);
+
+      const blankModel = await callChatRoute(
+        base([{ role: 'user', content: 'hi' }], { model: '   ' }),
+      );
+      assert.equal(blankModel.status, 400);
+      error = await readError(blankModel);
+      assert.equal(error.type, 'invalid_request_error');
+
+      for (const invalidMaxTokens of [0, -1, 100_001, 1.5]) {
+        const response = await callChatRoute(
+          base([{ role: 'user', content: 'hi' }], {
+            max_tokens: invalidMaxTokens,
+          }),
+        );
+        assert.equal(
+          response.status,
+          400,
+          `max_tokens=${invalidMaxTokens} should be rejected`,
+        );
+        error = await readError(response);
+        assert.equal(error.type, 'invalid_request_error');
+        assert.match(error.message, /100000/);
+      }
+
+      for (const invalidTemperature of [-0.1, 2.1, 'hot']) {
+        const response = await callChatRoute(
+          base([{ role: 'user', content: 'hi' }], {
+            temperature: invalidTemperature,
+          }),
+        );
+        assert.equal(
+          response.status,
+          400,
+          `temperature=${String(invalidTemperature)} should be rejected`,
+        );
+        error = await readError(response);
+        assert.equal(error.type, 'invalid_request_error');
+        assert.match(error.message, /temperature/);
+      }
+
+      const oversizedSchema = await callChatRoute(
+        base([{ role: 'user', content: 'hi' }], {
+          response_format: {
+            type: 'json_schema',
+            json_schema: {
+              name: 'out',
+              schema: {
+                type: 'object',
+                properties: {
+                  blob: { type: 'string', description: 'd'.repeat(33_000) },
+                },
+              },
+            },
+          },
+        }),
+      );
+      assert.equal(oversizedSchema.status, 400);
+      error = await readError(oversizedSchema);
+      assert.equal(error.type, 'invalid_request_error');
+      assert.match(error.message, /32000/);
+
+      let deepSchema: Record<string, unknown> = { type: 'string' };
+      for (let depth = 0; depth < 17; depth++) {
+        deepSchema = {
+          type: 'object',
+          properties: { child: deepSchema },
+        };
+      }
+      const tooDeepSchema = await callChatRoute(
+        base([{ role: 'user', content: 'hi' }], {
+          response_format: {
+            type: 'json_schema',
+            json_schema: { name: 'out', schema: deepSchema },
+          },
+        }),
+      );
+      assert.equal(tooDeepSchema.status, 400);
+      error = await readError(tooDeepSchema);
+      assert.equal(error.type, 'invalid_request_error');
+      assert.match(error.message, /depth/i);
+
+      const oversizedBody = await callChatRoute(
+        base([
+          { role: 'user', content: 'b'.repeat(1_048_577) },
+        ]),
+      );
+      assert.equal(oversizedBody.status, 400);
+      error = await readError(oversizedBody);
+      assert.equal(error.type, 'invalid_request_error');
+      assert.match(error.message, /bytes/);
     },
   );
 
@@ -1173,6 +1666,135 @@ async function testGenericChatRouteAbortPropagation(): Promise<void> {
   );
 }
 
+async function testWaterfallRedactionAndCap(): Promise<void> {
+  const secret = 'sk-waterfall-secret+with/slash=1';
+  const encoded = encodeURIComponent(secret);
+  const baseEnv = {
+    OLLAMA_BASE_URL: undefined,
+    NVIDIA_NIM_API_KEY: undefined,
+    CLOUDFLARE_TOKEN: undefined,
+    CLOUDFLARE_ACCOUNT_ID: undefined,
+    CLOUDFLARE_ACOUNT_ID: undefined,
+    OPENROUTER_API_KEY: secret,
+    GOOGLE_AI_STUDIO_API_KEY: undefined,
+    GROQ_API_KEY: undefined,
+  };
+  const logs: string[] = [];
+  const originalLog = console.log;
+  const originalWarn = console.warn;
+  const originalError = console.error;
+  const capture = (...args: unknown[]) => {
+    logs.push(args.map((entry) => String(entry)).join(' '));
+  };
+  console.log = capture;
+  console.warn = capture;
+  console.error = capture;
+  health.reset('openrouter');
+  try {
+    let call = 0;
+    const mockFetch = (async () => {
+      call += 1;
+      if (call === 1) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: `bad key ${secret} encoded=${encoded} ${'x'.repeat(1000)}`,
+            },
+          }),
+          { status: 500, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (call === 2) {
+        return new Response(
+          `non-json body containing ${secret} ${encoded} ${'p'.repeat(1000)}`,
+          { status: 200, headers: { 'Content-Type': 'text/plain' } },
+        );
+      }
+      const filler = call === 3 ? 'y' : 'q';
+      throw new Error(
+        `network failure ${secret} encoded=${encoded} Authorization: Bearer othertoken12345 ${filler.repeat(1000)}`,
+      );
+    }) as typeof fetch;
+
+    await withEnvAndFetch(baseEnv, mockFetch, async () => {
+      health.reset('openrouter');
+      const first = await runWaterfall({
+        model: 'kimi-k2.6',
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      assert.equal(isWaterfallError(first), true);
+
+      health.reset('openrouter');
+      const second = await runWaterfall(
+        {
+          model: 'kimi-k2.6',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+        {
+          redact: (text) => redactErrorDetail(text, [secret]),
+          maxDetailChars: 120,
+        },
+      );
+      assert.equal(isWaterfallError(second), true);
+
+      health.reset('openrouter');
+      const third = await runWaterfall({
+        model: 'kimi-k2.6',
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      assert.equal(isWaterfallError(third), true);
+
+      health.reset('openrouter');
+      const modelWithSecret = `${secret}${'m'.repeat(1000)}`;
+      const adapterError = await captureAiProviderError(() =>
+        chatCompletion({
+          provider: 'waterfall',
+          model: modelWithSecret,
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      );
+      assert.equal(adapterError.status, 502);
+      assert.equal(adapterError.type, 'upstream_error');
+      assert.equal(adapterError.provider, 'waterfall');
+      assert.ok(
+        adapterError.message.length <= 300,
+        `waterfall adapter error must be capped at 300 chars, got ${adapterError.message.length}`,
+      );
+      assert.ok(!adapterError.message.includes(secret));
+      assert.ok(!adapterError.message.includes(encoded));
+    });
+
+    const joined = logs.join('\n');
+    assert.ok(joined.length > 0, 'waterfall should log provider failures');
+    assert.ok(!joined.includes(secret), 'logs must redact raw configured key');
+    assert.ok(!joined.includes(encoded), 'logs must redact URL-encoded key');
+    assert.ok(!joined.includes('othertoken12345'), 'logs must redact bearer tokens');
+    assert.ok(
+      !joined.includes('p'.repeat(150)),
+      'custom maxDetailChars must cap upstream detail',
+    );
+    assert.ok(
+      !joined.includes('y'.repeat(320)),
+      'default detail cap must bound thrown error messages',
+    );
+    assert.ok(
+      !joined.includes('q'.repeat(320)),
+      'adapter detail cap must bound thrown error messages',
+    );
+    assert.ok(
+      logs.every((line) => line.length <= 600),
+      `waterfall log lines should stay bounded, longest=${Math.max(...logs.map((line) => line.length))}`,
+    );
+    assert.ok(joined.length < 4000, `waterfall logs should stay bounded, got ${joined.length}`);
+    assert.ok(call >= 4, 'all waterfall scenarios should have reached fetch');
+  } finally {
+    console.log = originalLog;
+    console.warn = originalWarn;
+    console.error = originalError;
+    health.reset('openrouter');
+  }
+}
+
 async function testRunWriterAgentLoopWithMockedFetch(): Promise<void> {
   const writerPrompts: string[] = [];
   const responses = [
@@ -1256,12 +1878,17 @@ async function main(): Promise<void> {
   await testUpstreamErrorDetailRedaction();
   testErrorDetailCapAndStandaloneRedaction();
   await testBodyReadErrorWrapping();
+  testGeminiSchemaConversion();
+  testWithAdditionalPropertiesFalsePreservesMapsAndLiterals();
   await testGeminiRequestConstruction();
+  await testAnthropicRequestConstruction();
+  await testGroqRequestConstruction();
   await testHttp200ErrorPayloadRedaction();
   await testNetworkErrorReasonCappedAndRedacted();
   await testAbortSignalPropagation();
   await testGenericChatRouteCaps();
   await testGenericChatRouteAbortPropagation();
+  await testWaterfallRedactionAndCap();
   await testRunWriterAgentLoopWithMockedFetch();
   console.log('ai-writer-agent provider tests passed');
 }

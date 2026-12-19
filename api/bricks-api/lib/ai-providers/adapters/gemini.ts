@@ -12,6 +12,7 @@ import {
 import { filterGeminiModelIds } from '../filters';
 import { fetchProviderJson } from '../http';
 import { extractGeminiChatText } from '../response';
+import { toGeminiResponseSchema } from '../schema';
 import {
   AiProviderError,
   type ChatCompletionOptions,
@@ -110,7 +111,9 @@ export async function geminiChatCompletion(
     generationConfig.responseMimeType = 'application/json';
   }
   if (options.responseSchema) {
-    generationConfig.responseSchema = options.responseSchema;
+    generationConfig.responseSchema = toGeminiResponseSchema(
+      options.responseSchema,
+    );
   }
 
   const body: Record<string, unknown> = { contents, generationConfig };

@@ -23,6 +23,7 @@ import {
   useProviderModelOptions,
 } from '@/hooks/useProviderModels';
 import { useStaleModelFallback } from '@/hooks/useStaleModelFallback';
+import { RetryNotice } from '@/components/deepResearch/RetryNotice';
 import { toast } from '@/hooks/use-toast';
 
 const MODEL_LABEL_STYLES: Record<string, { label: string; className: string }> = {
@@ -385,6 +386,17 @@ export const ModelSelector = ({
             </Select>
           )}
           
+          {provider === 'opencode-go' && providerModels.error && !providerModels.loading && (
+            <p className="text-xs text-destructive">
+              {providerModels.error}{' '}
+              <RetryNotice
+                onClick={() => void providerModels.refresh()}
+                className="underline hover:text-destructive/80"
+              >
+                Retry
+              </RetryNotice>
+            </p>
+          )}
           <p className="text-sm text-muted-foreground">
             {getDescriptionText()}
           </p>

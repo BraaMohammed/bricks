@@ -322,6 +322,33 @@ async function testConfigNormalization(): Promise<void> {
     leadRoleplayModel: 'gpt-5',
   };
 
+  const maxModel = 'm'.repeat(200);
+  const cappedModel = prepareWriterAgentRequest({
+    config: {
+      ...baseConfig,
+      messageCreatorModel: maxModel,
+      leadRoleplayModel: maxModel,
+    },
+    row: {},
+  });
+  assert.equal(cappedModel.config.messageCreatorModel, maxModel);
+  assert.equal(cappedModel.config.leadRoleplayModel, maxModel);
+
+  for (const field of ['messageCreatorModel', 'leadRoleplayModel'] as const) {
+    const error = await captureAiProviderError(() =>
+      prepareWriterAgentRequest({
+        config: { ...baseConfig, [field]: 'm'.repeat(201) },
+        row: {},
+      }),
+    );
+    assert.equal(error.status, 400);
+    assert.equal(error.type, 'invalid_request_error');
+    assert.match(
+      error.message,
+      new RegExp(`config\\.${field} must be at most 200 characters\\.`),
+    );
+  }
+
   const legacy = prepareWriterAgentRequest({
     config: {
       creatorProvider: 'openai',
