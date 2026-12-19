@@ -28,6 +28,7 @@ import { usePuppeteerStore } from '@/stores/editor/usePuppeteerStore';
 import { useAgentStore } from '@/stores/editor/useAgentStore';
 import { useEmailFinderStore } from '@/stores/editor/useEmailFinderStore';
 import { useProviderModeStore } from '@/stores/editor/useProviderModeStore';
+import { decodeAIAgentsFormula } from '@/lib/aiAgents';
 
 // Custom Hooks
 import { useAISettings } from '@/hooks/useAISettings';
@@ -99,7 +100,30 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
   const { firecrawlUrl, setFirecrawlUrl } = useFirecrawlStore();
 
   // Mode-specific state (AI Agents mode)
-  const { creatorProvider, roleplayProvider, messageCreatorModel, leadRoleplayModel, messageCreatorThinking, leadRoleplayThinking, messageCreatorInstructions, leadRoleplayInstructions, maxIterations, roleplayEnabled, roleplayPromptEnabled } = useAIAgentsStore();
+  const {
+    creatorProvider,
+    roleplayProvider,
+    messageCreatorModel,
+    leadRoleplayModel,
+    messageCreatorThinking,
+    leadRoleplayThinking,
+    messageCreatorInstructions,
+    leadRoleplayInstructions,
+    maxIterations,
+    roleplayEnabled,
+    roleplayPromptEnabled,
+    setCreatorProvider,
+    setRoleplayProvider,
+    setMessageCreatorModel,
+    setLeadRoleplayModel,
+    setMessageCreatorThinking,
+    setLeadRoleplayThinking,
+    setMessageCreatorInstructions,
+    setLeadRoleplayInstructions,
+    setMaxIterations,
+    setRoleplayEnabled,
+    setRoleplayPromptEnabled,
+  } = useAIAgentsStore();
 
   // Mode-specific state (Puppeteer mode)
   const { puppeteerCode, puppeteerTimeout, puppeteerHeadless, puppeteerExecutionLog, puppeteerLastResult, setPuppeteerCode, setPuppeteerTimeout, setPuppeteerHeadless, setPuppeteerExecutionLog, setPuppeteerLastResult } = usePuppeteerStore();
@@ -187,6 +211,28 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
       // Parse provider mode config
       if (detectedMode === 'provider') {
         resetProviderFromConfig(decodeProviderFormula(existingFormula));
+      }
+
+      // Parse AI Writer Agent config (including legacy runAIAgents formulas)
+      if (detectedMode === 'ai-agents') {
+        const agentsConfig = decodeAIAgentsFormula(existingFormula);
+        if (agentsConfig) {
+          setCreatorProvider(agentsConfig.creatorProvider as AIProvider);
+          setRoleplayProvider(agentsConfig.roleplayProvider as AIProvider);
+          setMessageCreatorModel(agentsConfig.messageCreatorModel);
+          setLeadRoleplayModel(agentsConfig.leadRoleplayModel);
+          setMessageCreatorThinking(agentsConfig.messageCreatorThinking);
+          setLeadRoleplayThinking(agentsConfig.leadRoleplayThinking);
+          setMessageCreatorInstructions(agentsConfig.messageCreatorInstructions);
+          setLeadRoleplayInstructions(agentsConfig.leadRoleplayInstructions);
+          setMaxIterations(agentsConfig.maxIterations);
+          setRoleplayEnabled(agentsConfig.roleplayEnabled !== false);
+          setRoleplayPromptEnabled(
+            typeof agentsConfig.roleplayPromptEnabled === 'boolean'
+              ? agentsConfig.roleplayPromptEnabled
+              : Boolean(agentsConfig.leadRoleplayInstructions?.trim())
+          );
+        }
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

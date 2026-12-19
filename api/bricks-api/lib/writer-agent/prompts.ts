@@ -36,21 +36,17 @@ export const ROLEPLAY_RESPONSE_SCHEMA: Record<string, unknown> = {
   additionalProperties: false,
 };
 
-function escapeRegExp(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** Replaces `{ColumnName}` tags with row values; unknown tags stay literal. */
+/**
+ * Replaces `{ColumnName}` tags with row values in a single pass over the
+ * original template. Unknown tags stay literal and inserted values are never
+ * re-scanned for tags.
+ */
 export function resolveRowTags(template: string, row: RowData): string {
-  let resolved = template;
-  for (const [key, value] of Object.entries(row)) {
-    if (!key) continue;
-    const pattern = new RegExp(`\\{${escapeRegExp(key)}\\}`, 'g');
-    const replacement =
-      value === null || value === undefined ? '' : String(value);
-    resolved = resolved.replace(pattern, () => replacement);
-  }
-  return resolved;
+  return template.replace(/\{([^{}]+)\}/g, (tag, key: string) => {
+    if (!Object.prototype.hasOwnProperty.call(row, key)) return tag;
+    const value = row[key];
+    return value === null || value === undefined ? '' : String(value);
+  });
 }
 
 /** Formats every previous reviewer round for the next writer attempt. */

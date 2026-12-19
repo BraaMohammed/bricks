@@ -10,13 +10,13 @@ import { toast } from 'sonner';
 import { useDataStore } from '@/stores/useDataStore';
 import { useAIAgentsStore } from '@/stores/editor/useAIAgentsStore';
 import { useUIStore } from '@/stores/editor/useUIStore';
-import { useOllamaConnection } from '@/hooks/useOllamaConnection';
 import { useBackendStatus } from '@/hooks/useBackendStatus';
-import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
-import { isModelListLoading } from '@/lib/providers/modelFallback';
 import { useProviderStatus } from '@/hooks/useProviderStatus';
-import { getAvailableModels, useAISettingsStore } from '@/stores/useAISettingsStore';
-import type { AIProvider } from '@/lib/constants/aiModels';
+import {
+  resolveDefaultModel,
+  useProviderModelOptions,
+} from '@/hooks/useProviderModels';
+import { getProviderModels, type AIProvider } from '@/lib/constants/aiModels';
 import { ProviderSelector } from '../ProviderSelector';
 import { ModelSelector } from '../ModelSelector';
 
@@ -49,27 +49,19 @@ export const AIAgentsModeEditor = () => {
     setRoleplayPromptEnabled: onRoleplayPromptEnabledChange
   } = useAIAgentsStore();
 
-  const {
-    models: ollamaModelsRaw,
-    connected: ollamaConnected,
-    checking: ollamaChecking,
-  } = useOllamaConnection();
   const backend = useBackendStatus();
-  const creatorGo = useOpenCodeGoModels(creatorProvider === 'opencode-go');
-  const roleplayGo = useOpenCodeGoModels(roleplayProvider === 'opencode-go');
-  const providerStatusResult = useProviderStatus();
-  const providerStatusByProvider = providerStatusResult?.providers ?? {};
+  const providerStatus = useProviderStatus();
+  const providerStatusByProvider = providerStatus.providers;
   const { setHasChanges } = useUIStore();
-  const ollamaModels = ollamaModelsRaw || [];
-  const { customProviders } = useAISettingsStore();
 
-  const customCreatorProvider = creatorProvider.startsWith('custom:')
-    ? customProviders.find(p => p.id === creatorProvider)
-    : undefined;
-
-  const customRoleplayProvider = roleplayProvider.startsWith('custom:')
-    ? customProviders.find(p => p.id === roleplayProvider)
-    : undefined;
+  const creatorModels = useProviderModelOptions(creatorProvider, {
+    backendModels: backend.models,
+    backendChecking: backend.checking,
+  });
+  const roleplayModels = useProviderModelOptions(roleplayProvider, {
+    backendModels: backend.models,
+    backendChecking: backend.checking,
+  });
 
   const handleInputChange = () => {
     setHasChanges(true);
@@ -85,40 +77,47 @@ export const AIAgentsModeEditor = () => {
   };
 
   const getProviderConfigHint = (provider: AIProvider): string | null => {
-    const status = providerStatusByProvider?.[provider];
-    if (!status || status.configured !== false) {
+    if (provider.startsWith('custom:')) {
+      return 'Custom providers are not supported by the AI Writer Agent — choose a supported provider.';
+    }
+    const status = providerStatusByProvider[provider];
+    if (!status || status.configured) {
       return null;
     }
-    const envVar = status.envVar || provider;
-    return `Backend isn't configured for this provider yet — set ${envVar} in api/bricks-api/.env.local.`;
+    if (provider === 'waterfall' || !status.envVar) {
+      return provider === 'waterfall'
+        ? 'Configure at least one waterfall provider key in api/bricks-api/.env.local.'
+        : "Backend isn't configured for this provider yet — configure it in api/bricks-api/.env.local.";
+    }
+    return `Backend isn't configured for this provider yet — set ${status.envVar} in api/bricks-api/.env.local.`;
   };
 
-  const availableCreatorModels =
-    creatorProvider === 'opencode-go'
-      ? creatorGo.models
-      : getAvailableModels(creatorProvider, ollamaModels, backend.models);
-  const availableRoleplayModels =
-    roleplayProvider === 'opencode-go'
-      ? roleplayGo.models
-      : getAvailableModels(roleplayProvider, ollamaModels, backend.models);
-  const creatorModelsLoading = isModelListLoading(creatorProvider, {
-    backendChecking: backend.checking,
-    ollamaChecking,
-    goLoading: creatorGo.loading,
-    goError: Boolean(creatorGo.error),
-  });
-  const roleplayModelsLoading = isModelListLoading(roleplayProvider, {
-    backendChecking: backend.checking,
-    ollamaChecking,
-    goLoading: roleplayGo.loading,
-    goError: Boolean(roleplayGo.error),
-  });
+  const availableCreatorModels = creatorModels.models;
+  const availableRoleplayModels = roleplayModels.models;
+  const creatorModelsLoading = creatorModels.staleFallbackBlocked;
+  const roleplayModelsLoading = roleplayModels.staleFallbackBlocked;
 
   const creatorModelInfo = availableCreatorModels.find(m => m.id === messageCreatorModel);
   const roleplayModelInfo = availableRoleplayModels.find(m => m.id === leadRoleplayModel);
 
   const creatorConfigHint = getProviderConfigHint(creatorProvider);
   const roleplayConfigHint = getProviderConfigHint(roleplayProvider);
+
+  const handleCreatorProviderChange = (value: AIProvider) => {
+    onCreatorProviderChange(value);
+    onMessageCreatorModelChange(
+      resolveDefaultModel(value, getProviderModels(value, [], backend.models))
+    );
+    handleInputChange();
+  };
+
+  const handleRoleplayProviderChange = (value: AIProvider) => {
+    onRoleplayProviderChange(value);
+    onLeadRoleplayModelChange(
+      resolveDefaultModel(value, getProviderModels(value, [], backend.models))
+    );
+    handleInputChange();
+  };
 
   const resolvePreview = (text: string) => {
     if (!text || !firstRow) return text;
@@ -188,11 +187,7 @@ export const AIAgentsModeEditor = () => {
               <div className="space-y-1">
                 <ProviderSelector
                   provider={creatorProvider}
-                  customProviders={customProviders}
-                  onProviderChange={(value: AIProvider) => {
-                    onCreatorProviderChange(value);
-                    handleInputChange();
-                  }}
+                  onProviderChange={handleCreatorProviderChange}
                   compact={true}
                   allowWriterAgentOnly={true}
                 />
@@ -203,7 +198,6 @@ export const AIAgentsModeEditor = () => {
 
               <ModelSelector
                 provider={creatorProvider}
-                customProvider={customCreatorProvider}
                 availableModels={availableCreatorModels}
                 selectedModel={messageCreatorModel}
                 onModelChange={(value) => {
@@ -211,11 +205,10 @@ export const AIAgentsModeEditor = () => {
                   handleInputChange();
                 }}
                 modelsLoading={creatorModelsLoading}
+                modelsError={creatorModels.error}
+                onRetryModels={() => void creatorModels.refresh()}
                 compact={true}
               />
-              {creatorProvider === 'ollama' && !ollamaConnected && (
-                <p className="text-xs text-red-500">Ollama not running</p>
-              )}
 
               {/* Thinking Mode Toggle */}
               {creatorModelInfo?.supportsThinking && (
@@ -265,11 +258,7 @@ export const AIAgentsModeEditor = () => {
                 <div className="space-y-1">
                   <ProviderSelector
                     provider={roleplayProvider}
-                    customProviders={customProviders}
-                    onProviderChange={(value: AIProvider) => {
-                      onRoleplayProviderChange(value);
-                      handleInputChange();
-                    }}
+                    onProviderChange={handleRoleplayProviderChange}
                     compact={true}
                     allowWriterAgentOnly={true}
                   />
@@ -280,7 +269,6 @@ export const AIAgentsModeEditor = () => {
 
                 <ModelSelector
                   provider={roleplayProvider}
-                  customProvider={customRoleplayProvider}
                   availableModels={availableRoleplayModels}
                   selectedModel={leadRoleplayModel}
                   onModelChange={(value) => {
@@ -288,11 +276,10 @@ export const AIAgentsModeEditor = () => {
                     handleInputChange();
                   }}
                   modelsLoading={roleplayModelsLoading}
+                  modelsError={roleplayModels.error}
+                  onRetryModels={() => void roleplayModels.refresh()}
                   compact={true}
                 />
-                {roleplayProvider === 'ollama' && !ollamaConnected && (
-                  <p className="text-xs text-red-500">Ollama not running</p>
-                )}
 
                 {/* Thinking Mode Toggle */}
                 {roleplayModelInfo?.supportsThinking && (

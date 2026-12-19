@@ -10,11 +10,12 @@
  */
 
 import {
+  AiProviderError,
   chatCompletion,
   getProvider,
   isReasoningModelId,
-} from '../ai-providers/registry';
-import { AiProviderError, type AIProviderId } from '../ai-providers/types';
+  type AIProviderId,
+} from '../ai-providers';
 import { parseRoleplayFeedback, parseWriterMessage } from './parse';
 import {
   buildRoleplayPrompt,
@@ -51,21 +52,34 @@ export interface WriterAgentResult {
   iterations: number;
 }
 
-interface NormalizedWriterAgentConfig {
+interface SharedWriterAgentConfig {
   creatorProvider: AIProviderId;
-  roleplayProvider: AIProviderId | null;
   messageCreatorModel: string;
-  leadRoleplayModel: string | null;
   messageCreatorThinking: boolean;
   leadRoleplayThinking: boolean;
   messageCreatorInstructions: string;
   roleplayInstructions: string;
   maxIterations: number;
-  roleplayEnabled: boolean;
-  roleplayPromptEnabled: boolean;
 }
 
+interface RoleplayEnabledWriterAgentConfig extends SharedWriterAgentConfig {
+  roleplayEnabled: true;
+  roleplayProvider: AIProviderId;
+  leadRoleplayModel: string;
+}
+
+interface RoleplayDisabledWriterAgentConfig extends SharedWriterAgentConfig {
+  roleplayEnabled: false;
+  roleplayProvider: null;
+  leadRoleplayModel: null;
+}
+
+type NormalizedWriterAgentConfig =
+  | RoleplayEnabledWriterAgentConfig
+  | RoleplayDisabledWriterAgentConfig;
+
 const DEFAULT_MAX_ITERATIONS = 5;
+const MAX_ITERATIONS = 10;
 
 function invalid(message: string): never {
   throw new AiProviderError(message, 400, 'invalid_request_error');
@@ -104,6 +118,18 @@ function readOptionalString(value: unknown, field: string): string {
   return value;
 }
 
+function readOptionalBoolean(
+  value: unknown,
+  field: string,
+  fallback: boolean,
+): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') {
+    invalid(`${field} must be a boolean.`);
+  }
+  return value;
+}
+
 function requireProvider(value: unknown, field: string): AIProviderId {
   if (typeof value !== 'string' || !value.trim()) {
     invalid(`${field} is required.`);
@@ -122,7 +148,11 @@ function parseConfig(
   raw: Record<string, unknown>,
   row: RowData,
 ): NormalizedWriterAgentConfig {
-  const roleplayEnabled = raw.roleplayEnabled !== false;
+  const roleplayEnabled = readOptionalBoolean(
+    raw.roleplayEnabled,
+    'config.roleplayEnabled',
+    true,
+  );
 
   const creatorProvider = requireProvider(
     raw.creatorProvider,
@@ -132,35 +162,6 @@ function parseConfig(
     raw.messageCreatorModel,
     'config.messageCreatorModel',
   );
-
-  let roleplayProvider: AIProviderId | null = null;
-  let leadRoleplayModel: string | null = null;
-  let maxIterations = 1;
-
-  if (roleplayEnabled) {
-    roleplayProvider = requireProvider(
-      raw.roleplayProvider,
-      'config.roleplayProvider',
-    );
-    leadRoleplayModel = requireModel(
-      raw.leadRoleplayModel,
-      'config.leadRoleplayModel',
-    );
-
-    if (raw.maxIterations !== undefined && raw.maxIterations !== null) {
-      if (
-        typeof raw.maxIterations !== 'number' ||
-        !Number.isFinite(raw.maxIterations) ||
-        !Number.isInteger(raw.maxIterations) ||
-        raw.maxIterations < 1
-      ) {
-        invalid('config.maxIterations must be a positive integer.');
-      }
-      maxIterations = raw.maxIterations;
-    } else {
-      maxIterations = DEFAULT_MAX_ITERATIONS;
-    }
-  }
 
   const rawCreatorInstructions = readOptionalString(
     raw.messageCreatorInstructions,
@@ -176,36 +177,70 @@ function parseConfig(
   );
   const resolvedLeadInstructions = resolveRowTags(rawLeadInstructions, row);
 
-  const promptToggle =
-    typeof raw.roleplayPromptEnabled === 'boolean'
-      ? raw.roleplayPromptEnabled
-      : undefined;
-  const roleplayPromptEnabled =
-    promptToggle ?? resolvedLeadInstructions.trim().length > 0;
+  const roleplayPromptEnabled = readOptionalBoolean(
+    raw.roleplayPromptEnabled,
+    'config.roleplayPromptEnabled',
+    resolvedLeadInstructions.trim().length > 0,
+  );
   const useCustomRoleplayPrompt =
     roleplayEnabled &&
     roleplayPromptEnabled &&
     resolvedLeadInstructions.trim().length > 0;
 
-  const messageCreatorInstructions = resolvedCreatorInstructions.trim()
-    ? resolvedCreatorInstructions
-    : 'No additional instructions.';
-  const roleplayInstructions = useCustomRoleplayPrompt
-    ? resolvedLeadInstructions
-    : 'No additional instructions.';
-
-  return {
+  const shared = {
     creatorProvider,
-    roleplayProvider,
     messageCreatorModel,
-    leadRoleplayModel,
     messageCreatorThinking: raw.messageCreatorThinking === true,
     leadRoleplayThinking: raw.leadRoleplayThinking === true,
-    messageCreatorInstructions,
-    roleplayInstructions,
+    messageCreatorInstructions: resolvedCreatorInstructions.trim()
+      ? resolvedCreatorInstructions
+      : 'No additional instructions.',
+    roleplayInstructions: useCustomRoleplayPrompt
+      ? resolvedLeadInstructions
+      : 'No additional instructions.',
+  };
+
+  if (!roleplayEnabled) {
+    return {
+      ...shared,
+      roleplayEnabled: false,
+      roleplayProvider: null,
+      leadRoleplayModel: null,
+      maxIterations: 1,
+    };
+  }
+
+  const roleplayProvider = requireProvider(
+    raw.roleplayProvider,
+    'config.roleplayProvider',
+  );
+  const leadRoleplayModel = requireModel(
+    raw.leadRoleplayModel,
+    'config.leadRoleplayModel',
+  );
+
+  let maxIterations = DEFAULT_MAX_ITERATIONS;
+  if (raw.maxIterations !== undefined && raw.maxIterations !== null) {
+    if (
+      typeof raw.maxIterations !== 'number' ||
+      !Number.isFinite(raw.maxIterations) ||
+      !Number.isInteger(raw.maxIterations) ||
+      raw.maxIterations < 1 ||
+      raw.maxIterations > MAX_ITERATIONS
+    ) {
+      invalid(
+        `config.maxIterations must be a positive integer between 1 and ${MAX_ITERATIONS}.`,
+      );
+    }
+    maxIterations = raw.maxIterations;
+  }
+
+  return {
+    ...shared,
+    roleplayEnabled: true,
+    roleplayProvider,
+    leadRoleplayModel,
     maxIterations,
-    roleplayEnabled,
-    roleplayPromptEnabled,
   };
 }
 
@@ -256,18 +291,16 @@ async function callWriter(
 }
 
 async function callReviewer(
-  config: NormalizedWriterAgentConfig,
+  config: RoleplayEnabledWriterAgentConfig,
   message: string,
 ): Promise<{ approved: boolean; score: number; feedback: string }> {
-  const provider = config.roleplayProvider as AIProviderId;
-  const model = config.leadRoleplayModel as string;
   const prompt = buildRoleplayPrompt(config.roleplayInstructions, message);
-  const temperature = defaultTemperature(provider);
+  const temperature = defaultTemperature(config.roleplayProvider);
   const raw = await chatCompletion({
-    provider,
-    model,
+    provider: config.roleplayProvider,
+    model: config.leadRoleplayModel,
     messages: [{ role: 'user', content: prompt }],
-    maxTokens: maxTokensForModel(model),
+    maxTokens: maxTokensForModel(config.leadRoleplayModel),
     thinking: config.leadRoleplayThinking,
     responseSchema: ROLEPLAY_RESPONSE_SCHEMA,
     ...(temperature !== undefined ? { temperature } : {}),
@@ -275,7 +308,7 @@ async function callReviewer(
   const feedback = parseRoleplayFeedback(raw);
   return {
     ...feedback,
-    approved: feedback.approved === true && feedback.score >= 8,
+    approved: feedback.approved && feedback.score >= 8,
   };
 }
 

@@ -1,9 +1,11 @@
 ﻿# THREAT-MODEL.md
 
 Scope: the surfaces, principals, and invariants changed by PR #13
-(`fix(deep-research): post-merge review fixes for AI Deep Researcher`) and
-PR #14 (`feat(deep-research): support conversational run continuation`),
-merged together, and the Deep Research feature they harden. This is a
+(`fix(deep-research): post-merge review fixes for AI Deep Researcher`),
+PR #14 (`feat(deep-research): support conversational run continuation`), and
+PR #17 / BRA-10 (`feat(ai-writer-agent): move writer/reviewer agents
+server-side with reusable provider layer`), merged together, and the
+features they harden. This is a
 local-first tool; assumptions are stated explicitly so future changes do not
 silently cross them. Run lifecycle decisions (atomic claims, abort/cap
 semantics, boot sweep, provider-only retry) are recorded in
@@ -479,6 +481,73 @@ Invariant:
   behavior remains **needs-validation** with operator keys. Residual risk:
   multiple Node processes sharing one database are outside the process-local
   lock assumptions; prompt injection remains defense-in-depth.
+
+### 10. AI Writer Agent and provider model routes (PR #17 / BRA-10)
+
+Invariant:
+
+- Provider keys (`OPENAI_API_KEY`, `GOOGLE_AI_STUDIO_API_KEY`, `GROQ_API_KEY`,
+  `ANTHROPIC_API_KEY`, `OPENCODE_GO_API_KEY`) and `OLLAMA_BASE_URL` are read
+  only from the backend environment (`api/bricks-api/.env.local`) by the
+  server-side provider layer (`lib/ai-providers/registry.ts` and its adapters/
+  `config.ts`). `GET /api/ai/providers/status` returns only
+  `{ configured, envVar }` per provider; `/api/ai/providers/[provider]/models`,
+  `/api/ai/providers/[provider]/v1/chat/completions` and
+  `/api/ai/writer-agent/run` read provider keys server-side, and the browser
+  (`src/lib/aiAgents.ts`) posts only `{ config, row }` to the local backend.
+- Provider ids are allowlisted server-side by `getProvider` (lowercased
+  own-property lookup; unknown ids fail closed). Provider routes validate body
+  shape before any upstream call: non-empty `model`, non-empty `messages` with
+  roles `system|user|assistant` (`developer` normalized to `system`) and string
+  or text-part content, positive finite `max_tokens`/`max_completion_tokens`,
+  finite `temperature`, and `response_format` limited to `text`, `json_object`
+  or `json_schema` with an object schema. Writer-agent config requires
+  allowlisted providers, non-empty models, integer `maxIterations` capped at 10
+  (default 5; values above 10 rejected with 400), strict `=== true` thinking
+  flags, string instructions, and row values restricted to
+  string/number/boolean/null/undefined; `roleplayEnabled` and
+  `roleplayPromptEnabled` must be strict booleans when present (legacy omitted
+  values default to enabled roleplay / prompt enabled only when reviewer
+  instructions are non-empty). Live model lists are filtered to chat-capable
+  text/multimodal families (`lib/ai-providers/filters.ts`).
+- Provider fetches in `lib/ai-providers/http.ts` use `cache: 'no-store'` and
+  per-call timeouts (20s model listing, 120s chat) covering both response and
+  body-read phases; upstream error detail is bounded, redacted for configured
+  keys (raw and URL-encoded) and auth patterns via `lib/redact.ts`, then
+  truncated to 300 characters before return, and 401/403 messages name only the
+  env var to set. Writer-agent logs (`lib/writer-agent/run.ts`) record only
+  provider, model, iteration, message length, approval and score; route failure
+  logs record only status/type/provider (or error name), never row data,
+  instructions, messages or keys.
+- Writer/reviewer prompts (`lib/writer-agent/prompts.ts`) are rules-only, with
+  `{Column}` tags resolved from row values before prompting; model output is
+  parsed in `lib/writer-agent/parse.ts` (reviewer score clamped 1–10) and
+  returned only as cell text plus in-loop reviewer feedback. The writer loop
+  exposes no tools, network fetches, shell or page-content execution to the
+  model, and with `roleplayEnabled` false a single writer pass runs with no
+  reviewer call.
+
+- **Coverage:** `.agents/skills/verify-bricks/` browser/API verification covers
+  the OpenCode Go writer/reviewer loop, all-round feedback, roleplay and
+  reviewer-prompt toggles, legacy `runAIAgents`, backend offline error,
+  provider status/model routes, missing-key errors, UI static fallback, and
+  lint/build gates. Backend unit tests in `api/bricks-api/tests/ai-writer-agent*.test.ts`
+  (`npm run test:ai-writer-agent`) cover model filters, writer/reviewer JSON
+  parsing, prompt rules/row-tag single-pass resolution, config caps/strict
+  booleans, token-field/reasoning helpers, missing-key and empty-response
+  errors, error redaction, body timeout wrapping, and the mocked writer loop.
+  OpenAI, Groq and Anthropic live paths (keys unset on this machine)
+  remain **needs-validation** with operator keys. Residual risk: prompt
+  injection via row values or writer/reviewer instructions is not eliminated —
+  instructions and resolved row tags enter the prompts directly and reviewer
+  feedback feeds later writer rounds — but output is only returned as cell text
+  with no server actions beyond configured provider calls. All new routes are
+  unauthenticated with CORS `*` and no rate limit (same local-first boundary as
+  §7): any local web page or process can call them and spend configured
+  provider credits, bounded by per-call provider timeouts and the server-side
+  iteration cap (10). **Deferred/out-of-scope:** multi-user or
+  network-exposed deployment, auth, and rate limits belong to deployment
+  hardening, not this local-first PR.
 
 ## Accepted residual limits (deferred / needs-validation)
 

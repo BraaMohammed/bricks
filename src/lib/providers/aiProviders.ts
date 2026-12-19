@@ -47,6 +47,21 @@ export const detectThinkingSupport = (modelName: string): boolean => {
 };
 
 /**
+ * Models whose OpenAI-compatible API expects `max_completion_tokens` instead
+ * of `max_tokens`. Mirrors the backend's provider-layer helper.
+ */
+export const usesMaxCompletionTokensField = (model: string): boolean => {
+  const normalized = model.trim().toLowerCase();
+  const slash = normalized.lastIndexOf('/');
+  const id = slash === -1 ? normalized : normalized.slice(slash + 1);
+  return (
+    id.startsWith('gpt-5') ||
+    id.startsWith('gpt-6') ||
+    /^o[1-9]\d*(-|$)/.test(id)
+  );
+};
+
+/**
  * Gets the API endpoint for a given provider and model
  * @param provider - The AI provider ('openai', 'ollama', 'gemini', or 'groq')
  * @param model - The model name
@@ -197,13 +212,11 @@ export const buildRequestBody = (
       }
       
       if (hasCustomMaxTokens && maxTokens !== undefined) {
-        // Newer models (GPT-5/6, o-series) use 'max_completion_tokens'
-        const useMaxCompletionTokens = model.startsWith('gpt-5') || model.startsWith('gpt-6') || model.startsWith('o');
-        if (useMaxCompletionTokens) {
-          requestBody.max_completion_tokens = maxTokens;
-        } else {
-          requestBody.max_tokens = maxTokens;
-        }
+        // Newer models (GPT-5/6, o[1-9] series) use 'max_completion_tokens'
+        const tokenField = usesMaxCompletionTokensField(model)
+          ? 'max_completion_tokens'
+          : 'max_tokens';
+        requestBody[tokenField] = maxTokens;
       }
       
       return requestBody;

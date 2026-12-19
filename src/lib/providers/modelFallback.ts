@@ -5,11 +5,23 @@ export interface StaleModelResolution {
   fellBack: boolean;
 }
 
+export const LIVE_MODEL_PROVIDERS = [
+  'openai',
+  'gemini',
+  'groq',
+  'anthropic',
+  'ollama',
+] as const;
+
+export type LiveModelProvider = (typeof LIVE_MODEL_PROVIDERS)[number];
+
 export interface ModelListLoadingFlags {
   backendChecking?: boolean;
   ollamaChecking?: boolean;
   goLoading?: boolean;
   goError?: boolean;
+  liveLoading?: boolean;
+  liveError?: boolean;
 }
 
 /**
@@ -24,7 +36,12 @@ export function isModelListLoading(
     return Boolean(flags.goLoading || flags.goError);
   }
   if (provider === 'waterfall') return Boolean(flags.backendChecking);
-  if (provider === 'ollama') return Boolean(flags.ollamaChecking);
+  if (provider === 'ollama') {
+    return Boolean(flags.ollamaChecking || flags.liveLoading || flags.liveError);
+  }
+  if ((LIVE_MODEL_PROVIDERS as readonly string[]).includes(provider)) {
+    return Boolean(flags.liveLoading || flags.liveError);
+  }
   return false;
 }
 

@@ -3,16 +3,48 @@ import { getBackendUrl } from '@/lib/deepResearch/backendUrl';
 import {
   AIProvider,
   ModelDefinition,
+  DEFAULT_ANTHROPIC_MODEL,
+  DEFAULT_OPENAI_MODEL,
+  DEFAULT_OPENCODE_GO_MODEL,
   getProviderModels,
 } from '@/lib/constants/aiModels';
+import { detectThinkingSupport } from '@/lib/providers/aiProviders';
+import {
+  isModelListLoading,
+  LIVE_MODEL_PROVIDERS,
+  type LiveModelProvider,
+} from '@/lib/providers/modelFallback';
+import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
 
-export type LiveProvider = 'openai' | 'gemini' | 'groq' | 'anthropic';
+export type LiveProvider = LiveModelProvider;
 
-const LIVE_PROVIDERS: readonly LiveProvider[] = ['openai', 'gemini', 'groq', 'anthropic'];
 const MODELS_TIMEOUT_MS = 8000;
+const NOOP_REFRESH = async (): Promise<void> => {};
 
 export function isLiveProvider(provider: AIProvider): provider is LiveProvider {
-  return (LIVE_PROVIDERS as readonly string[]).includes(provider);
+  return (LIVE_MODEL_PROVIDERS as readonly string[]).includes(provider);
+}
+
+/**
+ * Preferred default model for providers whose catalog ordering is not the
+ * default selection (Anthropic's catalog starts with Opus, for example).
+ */
+export function getPreferredDefaultModel(provider: AIProvider): string | undefined {
+  if (provider === 'opencode-go') return DEFAULT_OPENCODE_GO_MODEL;
+  if (provider === 'openai') return DEFAULT_OPENAI_MODEL;
+  if (provider === 'anthropic') return DEFAULT_ANTHROPIC_MODEL;
+  return undefined;
+}
+
+/** Resolve the default model for a provider from a candidate model list. */
+export function resolveDefaultModel(
+  provider: AIProvider,
+  models: ModelDefinition[]
+): string {
+  if (models.length === 0) return '';
+  const preferred = getPreferredDefaultModel(provider);
+  if (preferred && models.some(model => model.id === preferred)) return preferred;
+  return models[0].id;
 }
 
 interface ProviderModelsCacheEntry {
@@ -82,16 +114,23 @@ function buildLiveModels(provider: LiveProvider, ids: string[]): ModelDefinition
     seen.add(id);
 
     const known = staticById.get(id);
-    models.push(
-      known
-        ? { ...known }
-        : {
-            id,
-            name: toDisplayName(id),
-            supportsThinking: inferThinkingSupport(id),
-            cost: 'Live',
-          }
-    );
+    if (known) {
+      models.push({ ...known });
+    } else if (provider === 'ollama') {
+      models.push({
+        id,
+        name: id,
+        supportsThinking: detectThinkingSupport(id),
+        cost: 'Free (Local)',
+      });
+    } else {
+      models.push({
+        id,
+        name: toDisplayName(id),
+        supportsThinking: inferThinkingSupport(id),
+        cost: 'Live',
+      });
+    }
   }
 
   return models;
@@ -109,10 +148,30 @@ async function fetchProviderModels(provider: LiveProvider): Promise<ProviderMode
     });
 
     if (!response.ok) {
+      let message = `Failed to load ${provider} models (HTTP ${response.status})`;
+      try {
+        const errorPayload = (await response.json()) as {
+          error?: unknown;
+          message?: unknown;
+        };
+        const nestedError = errorPayload?.error;
+        const serverMessage =
+          typeof nestedError === 'string'
+            ? nestedError
+            : nestedError && typeof nestedError === 'object' &&
+                typeof (nestedError as { message?: unknown }).message === 'string'
+              ? (nestedError as { message: string }).message
+              : typeof errorPayload?.message === 'string'
+                ? errorPayload.message
+                : null;
+        if (serverMessage?.trim()) message = serverMessage.trim();
+      } catch {
+        // Fall back to the HTTP status message when the body is not JSON.
+      }
       return {
         models: staticModels,
         loaded: true,
-        error: `Failed to load ${provider} models (HTTP ${response.status})`,
+        error: message,
       };
     }
 
@@ -231,4 +290,83 @@ export function useProviderModels(provider: AIProvider): {
   const error = isCurrent ? state.error : cached ? cached.error : null;
 
   return { models, loading, error, refresh };
+}
+
+export interface ProviderModelOptionsParams {
+  ollamaModels?: string[];
+  backendModels?: ModelDefinition[];
+  backendChecking?: boolean;
+  ollamaChecking?: boolean;
+  /** Pre-resolved static models (for selectors that receive an available list). */
+  staticModels?: ModelDefinition[];
+}
+
+export interface ProviderModelOptionsResult {
+  models: ModelDefinition[];
+  loading: boolean;
+  error: string | null;
+  refresh: () => Promise<void>;
+  /**
+   * Whether a model selector must hold off stale-model fallback: while a list
+   * is loading or failed to load (or while backend/ollama checks run).
+   */
+  staleFallbackBlocked: boolean;
+}
+
+/**
+ * Single resolved model source for a provider: live backend models for
+ * openai/gemini/groq/anthropic/ollama, live OpenCode Go models for
+ * opencode-go, and the static catalog (plus dynamic waterfall list) otherwise.
+ */
+export function useProviderModelOptions(
+  provider: AIProvider,
+  params: ProviderModelOptionsParams = {},
+): ProviderModelOptionsResult {
+  const {
+    ollamaModels = [],
+    backendModels = [],
+    backendChecking = false,
+    ollamaChecking = false,
+    staticModels,
+  } = params;
+  const live = useProviderModels(provider);
+  const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
+
+  if (isLiveProvider(provider)) {
+    return {
+      models: live.models,
+      loading: live.loading,
+      error: live.error,
+      refresh: live.refresh,
+      staleFallbackBlocked: isModelListLoading(provider, {
+        liveLoading: live.loading,
+        liveError: Boolean(live.error),
+      }),
+    };
+  }
+
+  if (provider === 'opencode-go') {
+    return {
+      models: openCodeGo.models,
+      loading: openCodeGo.loading,
+      error: openCodeGo.error,
+      refresh: openCodeGo.refresh,
+      staleFallbackBlocked: openCodeGo.loading || Boolean(openCodeGo.error),
+    };
+  }
+
+  const models =
+    staticModels ?? getProviderModels(provider, ollamaModels, backendModels);
+  const loading = isModelListLoading(provider, {
+    backendChecking,
+    ollamaChecking,
+  });
+
+  return {
+    models,
+    loading,
+    error: null,
+    refresh: NOOP_REFRESH,
+    staleFallbackBlocked: loading,
+  };
 }

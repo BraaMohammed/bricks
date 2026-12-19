@@ -40,7 +40,7 @@ export const ProviderSelector = ({
   const ollamaProvider = PROVIDERS.find(p => p.id === 'ollama');
   const ServerIcon = ollamaProvider?.icon;
   const visibleProviders = PROVIDERS.filter(
-    (p) => allowWriterAgentOnly || (p as { writerAgentOnly?: boolean }).writerAgentOnly !== true
+    (p) => allowWriterAgentOnly || p.writerAgentOnly !== true
   );
 
   return (
@@ -73,7 +73,7 @@ export const ProviderSelector = ({
               );
             })}
             
-            {customProviders.length > 0 && (
+            {!allowWriterAgentOnly && customProviders.length > 0 && (
               <>
                 <SelectSeparator />
                 {customProviders.map(cp => (

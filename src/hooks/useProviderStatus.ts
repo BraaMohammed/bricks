@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getBackendUrl } from '@/lib/deepResearch/backendUrl';
 
+export interface ProviderStatusEntry {
+  configured: boolean;
+  envVar: string | null;
+}
+
 export interface ProviderStatusState {
-  providers: Record<string, { configured: boolean; envVar?: string }>;
+  providers: Record<string, ProviderStatusEntry>;
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
@@ -31,7 +36,10 @@ function normalizeProviders(payload: unknown): ProviderStatusState['providers'] 
     const entry = value as { configured?: unknown; envVar?: unknown };
     providers[id] = {
       configured: Boolean(entry.configured),
-      ...(typeof entry.envVar === 'string' && entry.envVar ? { envVar: entry.envVar } : {}),
+      envVar:
+        typeof entry.envVar === 'string' && entry.envVar.trim()
+          ? entry.envVar.trim()
+          : null,
     };
   }
   return providers;
@@ -50,7 +58,7 @@ async function fetchProviderStatus(): Promise<ProviderStatusCache> {
     if (!response.ok) {
       return {
         providers: {},
-        loaded: true,
+        loaded: false,
         error: `Failed to load provider status (HTTP ${response.status})`,
       };
     }
@@ -58,7 +66,7 @@ async function fetchProviderStatus(): Promise<ProviderStatusCache> {
     const payload = await response.json();
     const providers = normalizeProviders(payload);
     if (Object.keys(providers).length === 0) {
-      return { providers: {}, loaded: true, error: 'Provider status response was empty' };
+      return { providers: {}, loaded: false, error: 'Provider status response was empty' };
     }
 
     return { providers, loaded: true, error: null };
@@ -69,7 +77,7 @@ async function fetchProviderStatus(): Promise<ProviderStatusCache> {
         : error.message
       : 'Failed to load provider status';
 
-    return { providers: {}, loaded: true, error: message };
+    return { providers: {}, loaded: false, error: message };
   } finally {
     clearTimeout(timeoutId);
   }
@@ -80,12 +88,15 @@ async function loadProviderStatus(): Promise<ProviderStatusCache> {
 
   pendingRequest = fetchProviderStatus()
     .then((next) => {
-      cache = next;
+      // Only cache successful loads so a transient failure can retry on the
+      // next mount or explicit refresh.
+      if (next.loaded && !next.error) {
+        cache = next;
+      }
       return next;
     })
     .catch(() => {
-      cache = { providers: {}, loaded: true, error: 'Failed to load provider status' };
-      return cache;
+      return { providers: {}, loaded: false, error: 'Failed to load provider status' };
     })
     .finally(() => {
       pendingRequest = null;

@@ -1,13 +1,22 @@
 /**
  * Fetch helpers for provider adapters.
  *
- * Requests are no-store and bounded by a timeout. Error messages never include
- * API keys or request bodies.
+ * Requests are no-store and bounded by a timeout that also covers reading the
+ * response body. Error messages never include API keys or request bodies:
+ * configured keys (raw and URL-encoded) and auth patterns are redacted.
  */
 
+import { redactSecrets } from '../redact';
 import { AiProviderError, type AIProviderId } from './types';
 
 const MAX_DETAIL_CHARS = 300;
+
+const AUTH_HEADER_NAMES = new Set([
+  'authorization',
+  'x-api-key',
+  'x-goog-api-key',
+  'api-key',
+]);
 
 function readErrorField(value: unknown): string | null {
   if (!value || typeof value !== 'object') return null;
@@ -27,17 +36,65 @@ function readErrorField(value: unknown): string | null {
   return null;
 }
 
-/** Pulls a short human message out of an upstream error body. */
-export function extractErrorMessage(text: string): string {
+function collectProviderSecrets(
+  headers: Record<string, string>,
+  envVar?: string | null,
+): string[] {
+  const secrets: string[] = [];
+  const addSecret = (value: unknown): void => {
+    if (typeof value !== 'string') return;
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    secrets.push(trimmed);
+    const bearer = /^Bearer\s+(.+)$/i.exec(trimmed);
+    if (bearer) {
+      const token = bearer[1].trim();
+      if (token) secrets.push(token);
+    }
+  };
+
+  if (envVar) addSecret(process.env[envVar]);
+  for (const [name, value] of Object.entries(headers)) {
+    if (AUTH_HEADER_NAMES.has(name.toLowerCase())) addSecret(value);
+  }
+  return secrets;
+}
+
+/** Redacts configured secrets and common auth patterns from error text. */
+export function redactErrorDetail(
+  text: string,
+  secrets: readonly string[] = [],
+): string {
+  return redactSecrets(text, [...secrets])
+    .replace(
+      /\b(authorization|x-api-key|x-goog-api-key|api[_-]?key)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|(?:[A-Za-z][A-Za-z0-9_-]*\s+)?[^\s"',;}]+)/gi,
+      '$1: [redacted]',
+    )
+    .replace(
+      /\b((?:api[_-]?key|apikey|key|access[_-]?token|token))\s*=\s*[^&\s"'<>]+/gi,
+      '$1=[redacted]',
+    )
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=%-]+/gi, 'Bearer [redacted]')
+    .replace(/\b(?:sk|gsk|pk|rk)[-_][A-Za-z0-9_-]{8,}\b/g, '[redacted]')
+    .replace(/\bAIza[0-9A-Za-z_-]{8,}\b/g, '[redacted]');
+}
+
+/** Pulls a short, redacted human message out of an upstream error body. */
+export function extractErrorMessage(
+  text: string,
+  secrets: readonly string[] = [],
+): string {
   if (!text.trim()) return '';
+  const finish = (value: string): string =>
+    redactErrorDetail(value, secrets).slice(0, MAX_DETAIL_CHARS);
   try {
     const parsed = JSON.parse(text) as unknown;
     const message = readErrorField(parsed);
-    if (message) return message.slice(0, MAX_DETAIL_CHARS);
+    if (message) return finish(message);
   } catch {
     // Fall through to a plain-text excerpt.
   }
-  return text.trim().slice(0, MAX_DETAIL_CHARS);
+  return finish(text.trim());
 }
 
 export interface ProviderFetchOptions {
@@ -54,8 +111,10 @@ export async function fetchProviderJson(
   options: ProviderFetchOptions,
 ): Promise<unknown> {
   const { provider, envVar, url, method, headers, body, timeoutMs } = options;
+  const secrets = collectProviderSecrets(headers, envVar);
 
   let res: Response;
+  let text: string;
   try {
     res = await fetch(url, {
       method,
@@ -67,6 +126,7 @@ export async function fetchProviderJson(
       cache: 'no-store',
       signal: AbortSignal.timeout(timeoutMs),
     });
+    text = await res.text();
   } catch (error) {
     const timedOut =
       error instanceof Error &&
@@ -74,7 +134,7 @@ export async function fetchProviderJson(
     const reason = timedOut
       ? `timed out after ${Math.round(timeoutMs / 1000)}s`
       : error instanceof Error
-        ? error.message
+        ? redactErrorDetail(error.message, secrets)
         : 'network error';
     throw new AiProviderError(
       `Failed to reach ${provider}: ${reason}`,
@@ -84,10 +144,10 @@ export async function fetchProviderJson(
     );
   }
 
-  const text = await res.text();
   if (!res.ok) {
     const detail =
-      extractErrorMessage(text) || `${res.status} ${res.statusText}`.trim();
+      extractErrorMessage(text, secrets) ||
+      `${res.status} ${res.statusText}`.trim();
     let message = `${provider} request failed (HTTP ${res.status}): ${detail}`;
     if ((res.status === 401 || res.status === 403) && envVar) {
       message += ` Check ${envVar} in api/bricks-api/.env.local.`;

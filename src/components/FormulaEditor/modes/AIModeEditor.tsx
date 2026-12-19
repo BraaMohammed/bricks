@@ -11,9 +11,10 @@ import { ColumnBadges } from '@/components/FormulaEditor/ColumnBadges';
 
 import { useDataStore } from '@/stores/useDataStore';
 import { useAIModeStore } from '@/stores/editor/useAIModeStore';
-import { useAISettingsStore, getAvailableModels } from '@/stores/useAISettingsStore';
+import { useAISettingsStore } from '@/stores/useAISettingsStore';
 import { useOllamaConnection } from '@/hooks/useOllamaConnection';
 import { useBackendStatus } from '@/hooks/useBackendStatus';
+import { useProviderModelOptions } from '@/hooks/useProviderModels';
 import { useUIStore } from '@/stores/editor/useUIStore';
 
 export const AIModeEditor = () => {
@@ -54,7 +55,13 @@ export const AIModeEditor = () => {
   const backend = useBackendStatus();
   const { showAdvancedSettings, setShowAdvancedSettings: onAdvancedSettingsChange, setHasChanges } = useUIStore();
 
-  const availableModels = getAvailableModels(provider, ollamaModels, backend.models);
+  const providerModels = useProviderModelOptions(provider, {
+    ollamaModels,
+    backendModels: backend.models,
+    backendChecking: backend.checking,
+    ollamaChecking,
+  });
+  const availableModels = providerModels.models;
   const selectedModelInfo = availableModels.find(m => m.id === selectedModel);
   const supportsThinking = selectedModelInfo?.supportsThinking || false;
 
@@ -109,15 +116,9 @@ export const AIModeEditor = () => {
           onModelChange(model);
           handleInputChange();
         }}
-        ollamaConnected={ollamaConnected}
-        ollamaModelsCount={ollamaModels.length}
-        modelsLoading={
-          provider === 'waterfall'
-            ? backend.checking
-            : provider === 'ollama'
-              ? ollamaChecking
-              : undefined
-        }
+        modelsLoading={providerModels.staleFallbackBlocked}
+        modelsError={providerModels.error}
+        onRetryModels={() => void providerModels.refresh()}
       />
 
       {/* Advanced Settings (Temperature, MaxTokens, TopK) */}

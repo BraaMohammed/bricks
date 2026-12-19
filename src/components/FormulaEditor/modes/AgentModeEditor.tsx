@@ -4,7 +4,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Slider } from '@/components/ui/slider';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { NavArrowDown, Tools } from 'iconoir-react';
 import { ColumnBadges } from '@/components/FormulaEditor/ColumnBadges';
@@ -17,8 +16,10 @@ import { useAgentStore } from '@/stores/editor/useAgentStore';
 import { useAISettingsStore, getAvailableModels } from '@/stores/useAISettingsStore';
 import { useOllamaConnection } from '@/hooks/useOllamaConnection';
 import { useBackendStatus } from '@/hooks/useBackendStatus';
-import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
-import { isModelListLoading } from '@/lib/providers/modelFallback';
+import {
+  resolveDefaultModel,
+  useProviderModelOptions,
+} from '@/hooks/useProviderModels';
 import { useUIStore } from '@/stores/editor/useUIStore';
 import type { AIProvider } from '@/lib/constants/aiModels';
 
@@ -43,7 +44,6 @@ export const AgentModeEditor = () => {
 
   const { models: ollamaModels, checking: ollamaChecking } = useOllamaConnection();
   const backend = useBackendStatus();
-  const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
   const { setHasChanges } = useUIStore();
   const { customProviders } = useAISettingsStore();
 
@@ -55,22 +55,20 @@ export const AgentModeEditor = () => {
     setHasChanges(true);
   };
 
-  const availableModels =
-    provider === 'opencode-go'
-      ? openCodeGo.models
-      : getAvailableModels(provider, ollamaModels || [], backend.models);
-  const modelsLoading = isModelListLoading(provider, {
+  const providerModels = useProviderModelOptions(provider, {
+    ollamaModels: ollamaModels || [],
+    backendModels: backend.models,
     backendChecking: backend.checking,
     ollamaChecking,
-    goLoading: openCodeGo.loading,
-    goError: Boolean(openCodeGo.error),
   });
+  const availableModels = providerModels.models;
+  const modelsLoading = providerModels.staleFallbackBlocked;
 
   const handleProviderChange = (newProvider: string) => {
     const providerId = newProvider as AIProvider;
     onProviderChange(providerId);
-    const firstModel = getAvailableModels(providerId, ollamaModels || [], backend.models)?.[0]?.id ?? '';
-    onModelChange(firstModel);
+    const nextModels = getAvailableModels(providerId, ollamaModels || [], backend.models);
+    onModelChange(resolveDefaultModel(providerId, nextModels));
     handleInputChange();
   };
 
@@ -122,6 +120,8 @@ export const AgentModeEditor = () => {
           selectedModel={model}
           onModelChange={(v) => { onModelChange(v); handleInputChange(); }}
           modelsLoading={modelsLoading}
+          modelsError={providerModels.error}
+          onRetryModels={() => void providerModels.refresh()}
           compact={true}
         />
       </div>

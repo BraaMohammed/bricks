@@ -73,7 +73,7 @@ export function hasGeminiApiKey(): boolean {
 /**
  * Check if a model is a Gemini model
  */
-export function isGeminiModel(model: string): model is GeminiModel {
+export function isGeminiModel(model: string): boolean {
   return /^(gemini-|gemma-)/.test(model);
 }
 
