@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { deepResearchUrl } from '@/lib/deepResearch/backendUrl';
+import {
+  applyReconnectOutcome,
+  reconcileRunAfterStreamEnd,
+} from '@/lib/deepResearch/reconnect';
 import { consumeSseStream } from '@/lib/deepResearch/sse';
-import type { DeepResearchEvent } from '@/lib/deepResearch/types';
+import type {
+  DeepResearchEvent,
+  DeepResearchRunMode,
+} from '@/lib/deepResearch/types';
 import {
   setDeepResearchAbortController,
   useDeepResearchStore,
@@ -21,75 +28,112 @@ const dispatchPayload = (payload: string) => {
 export function useDeepResearchSSE() {
   const abortRef = useRef<AbortController | null>(null);
 
-  const startRun = useCallback(async () => {
-    if (abortRef.current) return;
-
-    const store = useDeepResearchStore.getState();
-    const {
-      runId,
-      outputSchema,
-      model,
-      searchProvider,
-      maxSearches,
-      providerLevel,
-    } = store;
-    if (!runId || !outputSchema) return;
-    if (!store.startRun()) return;
-
-    const runBody: Record<string, unknown> = {
-      runId,
-      outputSchema,
-      model,
-      searchProvider,
-      maxSearches,
-    };
-    if (searchProvider !== 'bricks') {
-      const level = providerLevel[searchProvider];
-      if (level) runBody.providerLevel = level;
-    }
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setDeepResearchAbortController(controller);
-
-    try {
-      const response = await fetch(deepResearchUrl('/run'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify(runBody),
-      });
-
-      if (!response.ok) {
-        throw new Error(`The Deep Research Run request failed (${response.status}).`);
-      }
-      if (!response.body) {
-        throw new Error('The Deep Research Run response has no stream body.');
-      }
-
-      await consumeSseStream(response.body, dispatchPayload);
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        const message =
-          err instanceof Error ? err.message : 'The Deep Research Run stream failed.';
-        useDeepResearchStore
-          .getState()
-          .applyEvent({ event: 'deep_research_failed', error: message });
-      }
-    } finally {
-      const state = useDeepResearchStore.getState();
-      if (!controller.signal.aborted && state.phase === 'researching') {
-        state.applyEvent({
-          event: 'deep_research_failed',
-          error: 'The run stream ended before the Deep Research Run completed.',
-        });
-      }
-      if (abortRef.current === controller) {
+  const startRun = useCallback(
+    async (mode: DeepResearchRunMode = 'new_run', targetCount?: number) => {
+      if (abortRef.current) {
+        const previous = abortRef.current;
         abortRef.current = null;
         setDeepResearchAbortController(null);
+        previous.abort(new Error('Deep Research Run replaced by a new run'));
       }
-    }
-  }, []);
+
+      const store = useDeepResearchStore.getState();
+      if (!store.startRun(mode, targetCount)) return;
+
+      const {
+        runId,
+        outputSchema,
+        model,
+        searchProvider,
+        maxSearches,
+        providerLevel,
+      } = useDeepResearchStore.getState();
+      if (!runId || !outputSchema) return;
+
+      const runBody: Record<string, unknown> = {
+        runId,
+        outputSchema,
+        mode,
+        model,
+        searchProvider,
+        maxSearches,
+      };
+      if (
+        typeof targetCount === 'number' &&
+        Number.isFinite(targetCount) &&
+        targetCount > 0
+      ) {
+        runBody.targetCount = Math.floor(targetCount);
+      }
+      if (searchProvider !== 'bricks') {
+        const level = providerLevel[searchProvider];
+        if (level) runBody.providerLevel = level;
+      }
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setDeepResearchAbortController(controller);
+
+      let streamError: string | null = null;
+      try {
+        const response = await fetch(deepResearchUrl('/run'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify(runBody),
+        });
+
+        if (!response.ok) {
+          let message = `The Deep Research Run request failed (${response.status}).`;
+          const body = (await response.json().catch(() => null)) as {
+            error?: string;
+          } | null;
+          if (typeof body?.error === 'string' && body.error) {
+            message = body.error;
+          }
+          throw new Error(message);
+        }
+        if (!response.body) {
+          throw new Error('The Deep Research Run response has no stream body.');
+        }
+
+        await consumeSseStream(response.body, dispatchPayload);
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          streamError =
+            err instanceof Error
+              ? err.message
+              : 'The Deep Research Run stream failed.';
+        }
+      } finally {
+        const state = useDeepResearchStore.getState();
+        if (!controller.signal.aborted && state.phase === 'researching' && runId) {
+          const outcome = await reconcileRunAfterStreamEnd(runId, fetch, streamError);
+          const latest = useDeepResearchStore.getState();
+          if (
+            abortRef.current === controller &&
+            latest.phase === 'researching'
+          ) {
+            applyReconnectOutcome(
+              {
+                applyEvent: (event) =>
+                  useDeepResearchStore.getState().applyEvent(event),
+                setRunNotice: (message) =>
+                  useDeepResearchStore.getState().setRunNotice(message),
+                getError: () => useDeepResearchStore.getState().error,
+              },
+              outcome,
+            );
+          }
+        }
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+          setDeepResearchAbortController(null);
+        }
+      }
+    },
+    []
+  );
 
   const stopRun = useCallback(() => {
     abortRef.current = null;

@@ -6,7 +6,16 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from '@/hooks/use-toast';
 import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
-import type { ModelDefinition, AIProvider, CustomProvider } from '@/lib/constants/aiModels';
+import { useStaleModelFallback } from '@/hooks/useStaleModelFallback';
+import { RetryNotice } from '@/components/deepResearch/RetryNotice';
+import { isModelListLoading } from '@/lib/providers/modelFallback';
+import {
+  DEFAULT_OPENAI_MODEL,
+  DEFAULT_OPENCODE_GO_MODEL,
+  type ModelDefinition,
+  type AIProvider,
+  type CustomProvider,
+} from '@/lib/constants/aiModels';
 
 interface ModelSelectorProps {
   provider: AIProvider;
@@ -16,6 +25,7 @@ interface ModelSelectorProps {
   onModelChange: (model: string) => void;
   ollamaConnected?: boolean;
   ollamaModelsCount?: number;
+  modelsLoading?: boolean;
   compact?: boolean;
 }
 
@@ -50,12 +60,31 @@ export const ModelSelector = ({
   onModelChange,
   ollamaConnected,
   ollamaModelsCount,
+  modelsLoading = false,
   compact = false
 }: ModelSelectorProps) => {
-  const openCodeGo = useOpenCodeGoModels();
+  const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
   const models = provider === 'opencode-go' ? openCodeGo.models : availableModels;
   const selectedModelInfo = models.find(m => m.id === selectedModel);
   const isCustomProvider = provider.startsWith('custom:') && !!customProvider;
+  useStaleModelFallback({
+    provider,
+    selectedModel,
+    models,
+    loading: isModelListLoading(provider, {
+      backendChecking: provider === 'waterfall' ? modelsLoading : undefined,
+      ollamaChecking: provider === 'ollama' ? modelsLoading : undefined,
+      goLoading: openCodeGo.loading,
+      goError: Boolean(openCodeGo.error),
+    }),
+    preferredDefault:
+      provider === 'opencode-go'
+        ? DEFAULT_OPENCODE_GO_MODEL
+        : provider === 'openai'
+          ? DEFAULT_OPENAI_MODEL
+          : undefined,
+    onModelChange,
+  });
   
   const [fetchingModels, setFetchingModels] = useState(false);
   const [customModels, setCustomModels] = useState<string[]>([]);
@@ -84,7 +113,9 @@ export const ModelSelector = ({
       
       const data = await response.json();
       if (data && Array.isArray(data.data)) {
-        const models = data.data.map((m: any) => m.id).filter(Boolean);
+        const models = (data.data as Array<{ id?: unknown }>)
+          .map((m) => m.id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0);
         setCustomModels(models);
         toast({
           title: "Models Fetched",
@@ -185,6 +216,18 @@ export const ModelSelector = ({
             )}
           </SelectContent>
         </Select>
+      )}
+
+      {provider === 'opencode-go' && openCodeGo.error && !openCodeGo.loading && (
+        <p className="text-sm text-destructive mt-2 p-2 bg-destructive/5 rounded border border-destructive/30 flex items-center justify-between gap-2">
+          <span className="break-words">{openCodeGo.error}</span>
+          <RetryNotice
+            onClick={() => void openCodeGo.refresh()}
+            className="h-7 shrink-0 rounded-md border border-input bg-background px-3 font-mono text-[10px] shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
+          >
+            Retry
+          </RetryNotice>
+        </p>
       )}
 
       {!isCustomProvider && models.length === 0 && (

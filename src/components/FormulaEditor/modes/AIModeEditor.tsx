@@ -1,4 +1,3 @@
-import { useEffect } from 'react';
 import { Brain } from 'iconoir-react';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -46,20 +45,18 @@ export const AIModeEditor = () => {
     ? customProviders.find(p => p.id === provider)
     : undefined;
 
-  const { connected: ollamaConnected, models: ollamaModels, checkConnection: onRefreshConnection } = useOllamaConnection();
+  const {
+    connected: ollamaConnected,
+    models: ollamaModels,
+    checking: ollamaChecking,
+    checkConnection: onRefreshConnection,
+  } = useOllamaConnection();
   const backend = useBackendStatus();
   const { showAdvancedSettings, setShowAdvancedSettings: onAdvancedSettingsChange, setHasChanges } = useUIStore();
 
   const availableModels = getAvailableModels(provider, ollamaModels, backend.models);
   const selectedModelInfo = availableModels.find(m => m.id === selectedModel);
   const supportsThinking = selectedModelInfo?.supportsThinking || false;
-
-  // Auto-select first model if not set or invalid
-  useEffect(() => {
-    if (availableModels.length > 0 && (!selectedModel || !availableModels.some(m => m.id === selectedModel))) {
-      onModelChange(availableModels[0].id);
-    }
-  }, [availableModels, selectedModel, onModelChange]);
 
   const handleInputChange = () => {
     setHasChanges(true);
@@ -114,6 +111,13 @@ export const AIModeEditor = () => {
         }}
         ollamaConnected={ollamaConnected}
         ollamaModelsCount={ollamaModels.length}
+        modelsLoading={
+          provider === 'waterfall'
+            ? backend.checking
+            : provider === 'ollama'
+              ? ollamaChecking
+              : undefined
+        }
       />
 
       {/* Advanced Settings (Temperature, MaxTokens, TopK) */}

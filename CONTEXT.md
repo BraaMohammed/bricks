@@ -36,6 +36,14 @@ _Avoid_: Provider, source site, target
 The agentic search services (Exa Agent, Parallel Task API, Firecrawl Agent) the Orchestrator prompts directly in provider modes; each Orchestrator tool call is one agentic run.
 _Avoid_: hosted engine, agentic provider, plain search
 
+**Continuation mode**:
+A chat follow-up on an existing run with Records or completed status: `more_records`, `enrich_records`, or `clarification`; internal `new_run` splits a separate draft run without modifying the old run.
+_Avoid_: Resume, extension, follow-up mode
+
+**Provider state**:
+Internal server-side continuation metadata for a run (provider, level, continuation id, enrichment base schema, execution target); never exposed in API run payloads.
+_Avoid_: Provider session, provider token
+
 **Output Schema**:
 The per-run, user-approved definition of the table's fields. It is fully custom to each run; nothing about it is hardcoded.
 _Avoid_: Columns, headers

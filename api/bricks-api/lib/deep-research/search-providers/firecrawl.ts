@@ -21,10 +21,25 @@ import type {
   SearchProviderResult,
   SearchProviderRunParams,
 } from './contract';
+import { readResponseErrorSnippet } from '../../http/abortable';
+import { isWallClockAbort } from '../signals';
+import {
+  asSearchProviderError,
+  buildFirecrawlPrompt,
+  isPartialStopReason,
+  providerHttpError,
+  SearchProviderError,
+} from './continuation';
 
 const API_BASE = 'https://api.firecrawl.dev/v2';
-const POLL_INTERVAL_MS = 5_000;
+const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const QUIET_POLLS_AFTER_FINISH = 2;
+
+function pollIntervalMs(): number {
+  const raw = process.env.FIRECRAWL_POLL_INTERVAL_MS;
+  const parsed = raw === undefined || raw === '' ? NaN : Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_POLL_INTERVAL_MS;
+}
 
 interface AgentTraceAgent {
   id: string;
@@ -107,7 +122,11 @@ async function fetchTrace(
     signal,
   });
   if (!res.ok) {
-    await res.text().catch(() => {});
+    await readResponseErrorSnippet(res, {
+      maxChars: 300,
+      timeoutMs: 3_000,
+      signal,
+    });
     return undefined;
   }
   try {
@@ -127,7 +146,9 @@ const DEFAULT_MAX_CREDITS = 2_500;
 
 function apiKey(): string {
   const key = process.env.FIRECRAWL_KEY;
-  if (!key) throw new Error('FIRECRAWL_KEY is not set');
+  if (!key) {
+    throw new SearchProviderError('FIRECRAWL_KEY is not set', 'fatal');
+  }
   return key;
 }
 
@@ -188,12 +209,19 @@ async function firecrawlJson<T>(
   options: FirecrawlFetchOptions,
 ): Promise<T> {
   const res = await firecrawlFetch(options);
-  const snippet = await res.text().catch(() => '');
   if (!res.ok) {
-    throw new Error(
-      `Firecrawl ${options.method} ${options.path} returned HTTP ${res.status}: ${snippet.slice(0, 300)}`,
+    const snippet = await readResponseErrorSnippet(res, {
+      maxChars: 300,
+      timeoutMs: 3_000,
+      signal: options.signal,
+    });
+    throw providerHttpError(
+      `Firecrawl ${options.method} ${options.path}`,
+      res.status,
+      snippet,
     );
   }
+  const snippet = await res.text().catch(() => '');
   try {
     return JSON.parse(snippet) as T;
   } catch {
@@ -282,7 +310,7 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
   label: 'Firecrawl',
 
   levels(): ProviderLevel[] {
-    const cap = Number.isFinite(maxCredits()) ? maxCredits() : DEFAULT_MAX_CREDITS;
+    const cap = maxCredits();
     const priceLabel = `credit-based (dynamic) · capped at ${cap} credits (FIRECRAWL_MAX_CREDITS)`;
     return [
       { id: 'low', label: 'Low', priceLabel, timeLabel: '~minutes' },
@@ -306,6 +334,13 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
   async runSearch(params: SearchProviderRunParams): Promise<SearchProviderResult> {
     const { prompt, schema, level, maxWaitMs, signal, onEvent } = params;
 
+    if (signal.aborted) {
+      return { stopReason: 'aborted' };
+    }
+
+    const outerAbortStopReason = (): 'timeout' | 'aborted' =>
+      timedOut || isWallClockAbort(signal) ? 'timeout' : 'aborted';
+
     const controller = new AbortController();
     let timedOut = false;
     const deadline = Date.now() + maxWaitMs;
@@ -314,32 +349,53 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
       controller.abort();
     }, maxWaitMs);
     const onOuterAbort = () => controller.abort();
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener('abort', onOuterAbort, { once: true });
+    signal.addEventListener('abort', onOuterAbort, { once: true });
 
     const cleanup = () => {
       clearTimeout(timer);
       signal.removeEventListener('abort', onOuterAbort);
     };
 
+    let jobId: string | undefined;
+    let latestStatus: AgentStatusResponse | undefined;
+    let terminalOutcome: string | undefined;
+    const establishedPartialReason = (): string | undefined => {
+      if (isPartialStopReason(latestStatus?.stopReason)) {
+        return latestStatus.stopReason;
+      }
+      if (isPartialStopReason(terminalOutcome)) return terminalOutcome;
+      return undefined;
+    };
+    const partialStopResult = (stopReason: string) => ({
+      records: extractRecords(latestStatus?.partial ?? latestStatus?.data),
+      usage: { credits: latestStatus?.creditsUsed ?? 0 },
+      stopReason,
+      ...(latestStatus?.threadId
+        ? { continuationId: latestStatus.threadId }
+        : {}),
+    });
     try {
       const started = await firecrawlJson<{ success?: boolean; id?: string }>({
         method: 'POST',
         path: '/agent',
         body: {
-          prompt,
+          prompt: buildFirecrawlPrompt(
+            prompt.slice(0, 10_000),
+            params.continuation,
+          ),
           ...(schema ? { schema } : {}),
           effort: effortFor(level),
           maxCredits: maxCredits(),
+          ...(params.continuation?.previousId
+            ? { threadId: params.continuation.previousId }
+            : {}),
         },
         signal: controller.signal,
       });
 
-      const jobId = started.id;
+      jobId = started.id;
       if (!jobId) throw new Error('Firecrawl Agent did not return a job id');
 
-      let latestStatus: AgentStatusResponse | undefined;
-      let terminalOutcome: string | undefined;
       let terminalError: AgentTraceError | null | undefined;
       const seen = new Set<string>();
       let finished = false;
@@ -365,7 +421,6 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
 
         const newEvents = consumeTrace(trace?.events ?? [], seen, onEvent);
 
-        const wasFinished = finished;
         if (!finished) {
           const status = latestStatus?.status ?? 'processing';
           finished = status !== 'processing';
@@ -381,8 +436,6 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
         if (finished) {
           quietPolls = newEvents > 0 ? 0 : quietPolls + 1;
           if (quietPolls >= QUIET_POLLS_AFTER_FINISH) break;
-        } else if (wasFinished === false && newEvents === 0 && quietPolls === 0) {
-          // still processing — keep polling
         }
 
         await new Promise<void>((resolve, reject) => {
@@ -393,7 +446,7 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
           const timerId = setTimeout(() => {
             controller.signal.removeEventListener('abort', onAbort);
             resolve();
-          }, POLL_INTERVAL_MS);
+          }, pollIntervalMs());
           controller.signal.addEventListener('abort', onAbort, { once: true });
         }).catch(() => {});
       }
@@ -402,39 +455,74 @@ export const firecrawlSearchProvider: SearchProviderAdapter = {
 
       if (controller.signal.aborted || Date.now() >= deadline) {
         cancelJob(jobId);
+        const partialReason = establishedPartialReason();
+        if (partialReason) return partialStopResult(partialReason);
         const records = latestStatus
-          ? extractRecords(latestStatus.data ?? latestStatus.partial)
+          ? extractRecords(latestStatus.partial ?? latestStatus.data)
           : [];
         return {
           ...(records.length ? { records } : {}),
           usage: { credits: creditsUsed },
-          stopReason: timedOut ? 'timeout' : 'aborted',
+          stopReason: outerAbortStopReason(),
         };
       }
 
       const status = latestStatus?.status ?? 'processing';
-      const outcome = terminalOutcome ?? (status === 'completed' ? 'succeeded' : status);
+      const partialStopReason = establishedPartialReason();
+      if (partialStopReason) {
+        // Every documented partial stop reason (including on a completed
+        // status and credit_limit_reached) returns partial results from
+        // partial ?? data (or empty) instead of throwing/failing the run.
+        return partialStopResult(partialStopReason);
+      }
 
-      if (outcome === 'succeeded' || status === 'completed') {
+      const outcome =
+        terminalOutcome ??
+        latestStatus?.stopReason ??
+        (status === 'completed' ? 'succeeded' : status);
+
+      if (
+        outcome === 'succeeded' ||
+        outcome === 'completed' ||
+        (status === 'completed' && !latestStatus?.stopReason)
+      ) {
         return {
           records: extractRecords(latestStatus?.data),
           usage: { credits: creditsUsed },
           stopReason: outcome,
+          ...(latestStatus?.threadId
+            ? { continuationId: latestStatus.threadId }
+            : {}),
         };
       }
 
-      if (outcome === 'credit_limit_reached' && latestStatus?.partial != null) {
-        // Partial data is a completed call for our purposes: report it, don't throw.
-        return {
-          records: extractRecords(latestStatus.partial),
-          usage: { credits: creditsUsed },
-          stopReason: outcome,
-        };
-      }
-
-      throw new Error(
-        `Firecrawl Agent failed: ${errorText(terminalError, latestStatus?.error ?? latestStatus?.message)}`,
+      throw asSearchProviderError(
+        new Error(
+          `Firecrawl Agent failed: ${errorText(terminalError, latestStatus?.error ?? latestStatus?.message)}`,
+        ),
+        'Firecrawl',
       );
+    } catch (err) {
+      if (!controller.signal.aborted) throw err;
+      // A provider HTTP error surfaced while reading a bounded error body (for
+      // example a non-OK create response) stays authoritative at the direct
+      // adapter boundary. Active-fetch/body outer aborts without a provider HTTP
+      // error return partial stops; the provider call pool also normalizes any
+      // throw raced with an outer abort into a successful partial stop so outer
+      // aborts never count toward retryable failures or the streak cap.
+      if (!timedOut && err instanceof SearchProviderError) throw err;
+      if (jobId) cancelJob(jobId);
+      const creditsUsed = latestStatus?.creditsUsed ?? 0;
+      const partialReason = establishedPartialReason();
+      if (partialReason) return partialStopResult(partialReason);
+      const records = latestStatus
+        ? extractRecords(latestStatus.partial ?? latestStatus.data)
+        : [];
+      return {
+        ...(records.length ? { records } : {}),
+        usage: { credits: creditsUsed },
+        stopReason: outerAbortStopReason(),
+      };
     } finally {
       cleanup();
     }

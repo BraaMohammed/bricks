@@ -36,7 +36,9 @@ export function useBackendStatus(): BackendStatusState {
   });
 
   const [connected, setConnected] = useState<boolean>(false);
-  const [checking, setChecking] = useState<boolean>(false);
+  // Start in checking state: selectors must not treat the static fallback
+  // model list as authoritative before the first backend probe finishes.
+  const [checking, setChecking] = useState<boolean>(true);
   const [latency, setLatency] = useState<number | null>(null);
   const [models, setModels] = useState<ModelDefinition[]>(waterfallModels);
   const [configuredProviders, setConfiguredProviders] = useState<string[]>([]);
@@ -120,7 +122,7 @@ export function useBackendStatus(): BackendStatusState {
           setChecking(false);
           return true;
         }
-      } catch (err: any) {
+      } catch {
         // Continue to next probe candidate
       }
     }

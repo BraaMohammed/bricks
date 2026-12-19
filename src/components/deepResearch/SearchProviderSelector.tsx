@@ -13,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useSearchProviders } from '@/hooks/useSearchProviders';
+import { RetryNotice } from '@/components/deepResearch/RetryNotice';
 import {
   useDeepResearchStore,
   type DeepResearchSearchProvider,
@@ -47,7 +48,7 @@ export const SearchProviderSelector = () => {
   const setSearchProvider = useDeepResearchStore((s) => s.setSearchProvider);
   const setProviderLevel = useDeepResearchStore((s) => s.setProviderLevel);
   const providerLevel = useDeepResearchStore((s) => s.providerLevel);
-  const { providers, loaded } = useSearchProviders();
+  const { providers, loaded, error, refresh } = useSearchProviders();
   const [open, setOpen] = useState(false);
 
   const selectedStatus =
@@ -125,14 +126,19 @@ export const SearchProviderSelector = () => {
             <DropdownMenuSub key={provider.id}>
               <DropdownMenuSubTrigger
                 disabled={!provider.configured}
+                data-provider-id={provider.id}
+                data-provider-state={provider.configured ? 'configured' : 'missing-key'}
                 onClick={() => selectProvider(provider.id)}
                 className="justify-between"
               >
                 <span className="flex items-center gap-1.5">
                   {provider.label}
                   {!provider.configured && (
-                    <span className="rounded-full border border-border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-muted-foreground">
-                      No key
+                    <span className="flex items-center gap-1 rounded-full border border-border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-muted-foreground">
+                      <span>No key</span>
+                      <span className="normal-case tracking-normal">
+                        {PROVIDER_ENV_KEYS[provider.id]}
+                      </span>
                     </span>
                   )}
                 </span>
@@ -166,6 +172,18 @@ export const SearchProviderSelector = () => {
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <RetryNotice
+        onClick={() => void refresh()}
+        title={error ?? 'Refresh search providers'}
+        className={
+          error
+            ? 'w-44 text-left font-mono text-[9px] leading-snug text-destructive/90 hover:text-destructive'
+            : 'w-44 text-left font-mono text-[9px] leading-snug text-muted-foreground/70 hover:text-foreground'
+        }
+      >
+        {error ? 'Search providers unavailable — retry' : 'Refresh providers'}
+      </RetryNotice>
 
       {searchProvider !== 'bricks' && selectedStatus && !selectedStatus.configured && (
         <p className="w-44 font-mono text-[9px] leading-snug text-muted-foreground/70">

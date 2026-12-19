@@ -1,9 +1,9 @@
 /**
  * event-bus.ts
  *
- * In-process bridge between Mastra workflow steps and the SSE response of
- * POST /api/deep-research/run. Steps emit Deep Research Events keyed by run
- * ID; the route registers a listener before starting the workflow.
+ * In-process bridge between Deep Research execution steps and the SSE response
+ * of POST /api/deep-research/run. Steps emit Deep Research Events keyed by run
+ * ID; the route registers a listener before starting execution.
  */
 
 import type { DeepResearchEvent } from './types';
@@ -21,10 +21,6 @@ export function registerRunListener(
 
 export function unregisterRunListener(runId: string): void {
   listeners.delete(runId);
-}
-
-export function hasRunListener(runId: string): boolean {
-  return listeners.has(runId);
 }
 
 export function emitRunEvent(

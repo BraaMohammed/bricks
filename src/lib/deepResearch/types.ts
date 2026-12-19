@@ -16,13 +16,18 @@ export interface ChatMessage {
   content: string;
 }
 
+export type DeepResearchRunMode = 'new_run' | 'more_records' | 'enrich_records';
+
 export type DeepResearchChatReply =
   | { kind: 'clarification'; text: string }
-  | { kind: 'output_schema_proposal'; text: string; outputSchema: OutputSchema };
+  | { kind: 'output_schema_proposal'; text: string; outputSchema: OutputSchema }
+  | { kind: 'more_records'; text: string; additionalCount?: number }
+  | { kind: 'enrich_records'; text: string; outputSchema: OutputSchema };
 
 export interface ChatResponseBody {
   runId: string;
   reply: DeepResearchChatReply;
+  messages?: ChatMessage[];
 }
 
 export interface ResearchSourceRef {
@@ -46,10 +51,16 @@ export type DeepResearchEvent =
   | { event: 'search_sub_agent_failed'; agentId: string; error: string }
   | { event: 'coverage_review_completed'; decision: string; reason: string; reSpinNumber: number }
   | { event: 'table_records_ready'; records: DataRow[] }
-  | { event: 'deep_research_completed'; totalRecords: number }
+  | { event: 'table_records_progress'; count: number; records: DataRow[] }
+  | {
+      event: 'deep_research_completed';
+      totalRecords: number;
+      orchestratorFailed?: true;
+      capReached?: true;
+    }
   | { event: 'deep_research_failed'; error: string }
   | { event: 'clarifier_token_delta'; text: string }
-  | { event: 'chat_done'; runId: string; reply: DeepResearchChatReply }
+  | { event: 'chat_done'; runId: string; reply: DeepResearchChatReply; messages?: ChatMessage[] }
   | { event: 'chat_failed'; error: string };
 
 export type SearchProviderId = 'exa' | 'firecrawl' | 'parallel';

@@ -1,4 +1,3 @@
-import { useEffect } from 'react';
 import { Mail, Flash, Tools, NavArrowDown, InfoCircle } from 'iconoir-react';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -17,6 +16,8 @@ import { useEmailFinderStore } from '@/stores/editor/useEmailFinderStore';
 import { useAISettingsStore, getAvailableModels } from '@/stores/useAISettingsStore';
 import { useOllamaConnection } from '@/hooks/useOllamaConnection';
 import { useBackendStatus } from '@/hooks/useBackendStatus';
+import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
+import { isModelListLoading } from '@/lib/providers/modelFallback';
 import { useUIStore } from '@/stores/editor/useUIStore';
 import type { AIProvider } from '@/lib/constants/aiModels';
 
@@ -39,8 +40,9 @@ export const EmailFinderModeEditor = () => {
     setEmailContext: onContextChange
   } = useEmailFinderStore();
 
-  const { models: ollamaModels } = useOllamaConnection();
+  const { models: ollamaModels, checking: ollamaChecking } = useOllamaConnection();
   const backend = useBackendStatus();
+  const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
   const { setHasChanges } = useUIStore();
   const { customProviders } = useAISettingsStore();
 
@@ -52,7 +54,16 @@ export const EmailFinderModeEditor = () => {
     setHasChanges(true);
   };
 
-  const availableModels = getAvailableModels(provider, ollamaModels || [], backend.models);
+  const availableModels =
+    provider === 'opencode-go'
+      ? openCodeGo.models
+      : getAvailableModels(provider, ollamaModels || [], backend.models);
+  const modelsLoading = isModelListLoading(provider, {
+    backendChecking: backend.checking,
+    ollamaChecking,
+    goLoading: openCodeGo.loading,
+    goError: Boolean(openCodeGo.error),
+  });
 
   const handleProviderChange = (newProvider: string) => {
     const providerId = newProvider as AIProvider;
@@ -66,15 +77,6 @@ export const EmailFinderModeEditor = () => {
     onContextChange(context + `{${col}}`);
     handleInputChange();
   };
-
-  useEffect(() => {
-    if (availableModels.length > 0) {
-      const exists = availableModels.some(m => m.id === model);
-      if (!exists) {
-        onModelChange(availableModels[0].id);
-      }
-    }
-  }, [availableModels, model, onModelChange]);
 
   const previewText =
     firstRow && context
@@ -146,6 +148,7 @@ export const EmailFinderModeEditor = () => {
           availableModels={availableModels}
           selectedModel={model}
           onModelChange={(v) => { onModelChange(v); handleInputChange(); }}
+          modelsLoading={modelsLoading}
           compact={true}
         />
       </div>

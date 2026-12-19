@@ -6,6 +6,11 @@
 
 import { NextResponse } from 'next/server';
 import {
+  acquireRunExecution,
+  releaseRunExecution,
+} from '../../../../../lib/deep-research/execution-lock';
+import {
+  deleteDraftRun,
   getRunMessages,
   getRun,
   getRunRecords,
@@ -15,7 +20,7 @@ export const runtime = 'nodejs';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 };
 
@@ -70,6 +75,62 @@ export async function GET(
       { error: err instanceof Error ? err.message : String(err) },
       { status: 500, headers: corsHeaders },
     );
+  }
+}
+
+/**
+ * DELETE /api/deep-research/runs/[id]
+ *
+ * Discards a draft run created by a new_run chat split that the user chose not
+ * to replace their visible table with. Only empty draft statuses are deletable;
+ * runs with Records or any research/failed/completed status are kept.
+ */
+export async function DELETE(
+  _request: Request,
+  context: { params: Promise<{ id: string }> },
+): Promise<Response> {
+  const { id } = await context.params;
+
+  if (!UUID_RE.test(id)) {
+    return NextResponse.json(
+      { error: 'Invalid Deep Research Run ID' },
+      { status: 400, headers: corsHeaders },
+    );
+  }
+
+  if (!acquireRunExecution(id)) {
+    return NextResponse.json(
+      { error: 'This Deep Research Run is already executing.' },
+      { status: 409, headers: corsHeaders },
+    );
+  }
+  try {
+    const outcome = await deleteDraftRun(id);
+    if (outcome === 'not_found') {
+      return NextResponse.json(
+        { error: `Deep Research Run not found: ${id}` },
+        { status: 404, headers: corsHeaders },
+      );
+    }
+    if (outcome === 'not_draft') {
+      return NextResponse.json(
+        { error: 'Only empty draft Deep Research Runs can be discarded.' },
+        { status: 409, headers: corsHeaders },
+      );
+    }
+    console.log(`🧹 [deep-research] discarded empty draft run ${id}`);
+    return NextResponse.json(
+      { discarded: true, runId: id },
+      { status: 200, headers: corsHeaders },
+    );
+  } catch (err) {
+    console.error('💥 [deep-research] discard run failed:', err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      { status: 500, headers: corsHeaders },
+    );
+  } finally {
+    releaseRunExecution(id);
   }
 }
 

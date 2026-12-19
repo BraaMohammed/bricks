@@ -151,7 +151,7 @@ if (!apiKey) {
   // Authorization header
   let authHeader = '';
   if (isOpenCodeGoProvider) {
-    authHeader = `      'x-bricks-session': localStorage.getItem('opencode_go_session_id') || crypto.randomUUID(),\n      'Content-Type': 'application/json',`;
+    authHeader = `      'x-bricks-session': (() => { const stored = localStorage.getItem('opencode_go_session_id'); if (stored) return stored; const id = crypto.randomUUID(); localStorage.setItem('opencode_go_session_id', id); return id; })(),\n      'Content-Type': 'application/json',`;
   } else if (isWaterfallProvider || isOllamaProvider) {
     authHeader = `      'Content-Type': 'application/json',`;
   } else if (isGeminiModel) {

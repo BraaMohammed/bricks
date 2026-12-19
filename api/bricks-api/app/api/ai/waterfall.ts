@@ -19,6 +19,11 @@ import {
   type ProviderID,
 } from './providers.config';
 import { health } from './provider-health';
+import {
+  abortReason,
+  abortableSleep,
+  readResponseErrorSnippet,
+} from '../../../lib/http/abortable';
 
 // ── OpenAI-compatible types ───────────────────────────────────────────────────
 
@@ -91,10 +96,6 @@ export interface WaterfallError {
 
 const BETWEEN_PROVIDER_DELAY_MS = 1_500;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /**
  * Resolves the model name alias for a given provider.
  * Falls back to the canonical model name if no alias is defined.
@@ -119,7 +120,8 @@ async function callProvider(
   body: ChatCompletionRequest,
   timeoutMs: number,
   displayName: string,
-): Promise<{ status: number; data: unknown }> {
+  parentSignal?: AbortSignal,
+): Promise<{ status: number; data: unknown; errorSnippet?: string }> {
   const url = `${baseURL}/chat/completions`;
 
   const headers: Record<string, string> = {
@@ -132,13 +134,29 @@ async function callProvider(
 
   // Strip stream=true — we only support non-streaming
   const requestBody = { ...body, stream: false };
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = parentSignal
+    ? AbortSignal.any([timeoutSignal, parentSignal])
+    : timeoutSignal;
 
   const res = await fetch(url, {
     method: 'POST',
     headers,
     body: JSON.stringify(requestBody),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal,
   });
+
+  if (!res.ok) {
+    const snippet = await readResponseErrorSnippet(res, {
+      maxChars: 200,
+      timeoutMs: 3_000,
+      signal: parentSignal,
+    });
+    if (parentSignal?.aborted) throw abortReason(parentSignal);
+    // Preserve the authoritative HTTP status even when the bounded snippet
+    // truncates a large JSON error body; classification uses status, not JSON.
+    return { status: res.status, data: undefined, errorSnippet: snippet };
+  }
 
   const text = await res.text();
   let data: unknown;
@@ -162,10 +180,24 @@ async function callProvider(
  */
 export async function runWaterfall(
   request: ChatCompletionRequest,
+  options?: { signal?: AbortSignal },
 ): Promise<WaterfallResult | WaterfallError> {
+  const parentSignal = options?.signal;
+  if (parentSignal?.aborted) throw abortReason(parentSignal);
   const canonicalModel = request.model;
   const providersTried: string[] = [];
   let attemptCount = 0;
+  const abortSignal = options?.signal;
+
+  if (abortSignal?.aborted) {
+    return {
+      error: {
+        message: 'Request aborted before an AI provider was tried.',
+        type: 'all_providers_failed',
+        providers_tried: [],
+      },
+    };
+  }
 
   // Determine which providers support this model
   const modelProviderMap = MODEL_MAP[canonicalModel] ?? {};
@@ -214,6 +246,7 @@ export async function runWaterfall(
   const hasAvailableProvider = providerList.some((p) => health.isAvailable(p.id));
 
   for (const provider of providerList) {
+    if (parentSignal?.aborted) throw abortReason(parentSignal);
     // If all providers are in cooldown, don't skip the first one — give it a chance to recover
     if (!health.isAvailable(provider.id) && hasAvailableProvider) {
       console.log(
@@ -234,13 +267,15 @@ export async function runWaterfall(
     );
 
     try {
-      const { status, data } = await callProvider(
+      const { status, data, errorSnippet } = await callProvider(
         baseURL,
         apiKey,
         { ...request, model: providerModel },
         provider.timeoutMs,
         provider.displayName,
+        parentSignal,
       );
+      const errorDetail = errorSnippet ? `: ${errorSnippet}` : '';
 
       // ── Success ─────────────────────────────────────────────────────────
       if (status >= 200 && status < 300) {
@@ -257,10 +292,10 @@ export async function runWaterfall(
       if (status === 429) {
         health.markRateLimited(provider.id, provider.cooldownOnRateLimitMs);
         console.warn(
-          `  ⚠️  [waterfall] ${provider.displayName} rate-limited (429) — falling through`,
+          `  ⚠️  [waterfall] ${provider.displayName} rate-limited (429)${errorDetail} — falling through`,
         );
         if (attemptCount < providerList.length) {
-          await sleep(BETWEEN_PROVIDER_DELAY_MS);
+          await abortableSleep(BETWEEN_PROVIDER_DELAY_MS, parentSignal);
         }
         continue;
       }
@@ -268,12 +303,12 @@ export async function runWaterfall(
       // ── Client error (4xx, not 429) — provider config issue ─────────────
       if (status >= 400 && status < 500) {
         console.warn(
-          `  ⚠️  [waterfall] ${provider.displayName} returned ${status} — skipping (possible auth or model issue)`,
+          `  ⚠️  [waterfall] ${provider.displayName} returned ${status}${errorDetail} — skipping (possible auth or model issue)`,
         );
         // Short cooldown for auth errors — don't hammer a misconfigured provider
         health.markError(provider.id, 10_000);
         if (attemptCount < providerList.length) {
-          await sleep(BETWEEN_PROVIDER_DELAY_MS);
+          await abortableSleep(BETWEEN_PROVIDER_DELAY_MS, parentSignal);
         }
         continue;
       }
@@ -281,9 +316,10 @@ export async function runWaterfall(
       // ── Server error (5xx) ───────────────────────────────────────────────
       health.markError(provider.id, provider.cooldownOnErrorMs);
       console.warn(
-        `  ⚠️  [waterfall] ${provider.displayName} returned ${status} — falling through`,
+        `  ⚠️  [waterfall] ${provider.displayName} returned ${status}${errorDetail} — falling through`,
       );
     } catch (err: unknown) {
+      if (parentSignal?.aborted) throw abortReason(parentSignal);
       const msg = err instanceof Error ? err.message : String(err);
 
       if (err instanceof Error && err.name === 'TimeoutError') {
@@ -299,9 +335,10 @@ export async function runWaterfall(
     }
 
     if (attemptCount < providerList.length) {
-      await sleep(BETWEEN_PROVIDER_DELAY_MS);
+      await abortableSleep(BETWEEN_PROVIDER_DELAY_MS, parentSignal);
     }
   }
+  if (parentSignal?.aborted) throw abortReason(parentSignal);
 
   // All providers failed
   console.error(

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import * as cheerio from 'cheerio';
+import { readResponseErrorSnippet } from '../../../lib/http/abortable';
+import { redactSecrets } from '../../../lib/redact';
 
 export const runtime = 'nodejs';
 
@@ -23,6 +25,27 @@ export interface SearchResponse {
     error: string | null;
 }
 
+function asRecordArray(value: unknown): Array<Record<string, unknown>> {
+    return Array.isArray(value)
+        ? value.filter(
+              (item): item is Record<string, unknown> =>
+                  Boolean(item) && typeof item === 'object' && !Array.isArray(item),
+          )
+        : [];
+}
+
+function asString(value: unknown): string {
+    return typeof value === 'string' ? value : '';
+}
+
+async function providerErrorSnippet(res: Response, apiKey: string): Promise<string> {
+    const snippet = await readResponseErrorSnippet(res, {
+        maxChars: 300,
+        timeoutMs: 3_000,
+    });
+    return redactSecrets(snippet, [apiKey]);
+}
+
 // ── Provider: Serper.dev ──────────────────────────────────────────────────────
 
 async function searchWithSerper(query: string, apiKey: string): Promise<SearchResult[]> {
@@ -36,17 +59,17 @@ async function searchWithSerper(query: string, apiKey: string): Promise<SearchRe
     });
 
     if (!res.ok) {
-        const errorText = await res.text();
+        const errorText = await providerErrorSnippet(res, apiKey);
         throw new Error(`Serper error: ${res.status} ${res.statusText} - ${errorText}`);
     }
 
     const data = await res.json();
-    const organic: Array<Record<string, string>> = data?.organic ?? [];
+    const organic = asRecordArray(data?.organic);
 
     return organic.slice(0, 5).map((r) => ({
-        title: r.title ?? '',
-        url: r.link ?? '',
-        snippet: r.snippet ?? '',
+        title: asString(r.title),
+        url: asString(r.link),
+        snippet: asString(r.snippet),
     }));
 }
 
@@ -66,17 +89,17 @@ async function searchWithTavily(query: string, apiKey: string): Promise<SearchRe
     });
 
     if (!res.ok) {
-        const errorText = await res.text();
+        const errorText = await providerErrorSnippet(res, apiKey);
         throw new Error(`Tavily error: ${res.status} ${res.statusText} - ${errorText}`);
     }
 
     const data = await res.json();
-    const items: Array<Record<string, string>> = data?.results ?? [];
+    const items = asRecordArray(data?.results);
 
     return items.slice(0, 5).map((r) => ({
-        title: r.title ?? '',
-        url: r.url ?? '',
-        snippet: r.content ? r.content.slice(0, 300) : '',
+        title: asString(r.title),
+        url: asString(r.url),
+        snippet: asString(r.content).slice(0, 300),
     }));
 }
 
@@ -99,17 +122,17 @@ async function searchWithExa(query: string, apiKey: string): Promise<SearchResul
     });
 
     if (!res.ok) {
-        const errorText = await res.text();
+        const errorText = await providerErrorSnippet(res, apiKey);
         throw new Error(`Exa error: ${res.status} ${res.statusText} - ${errorText}`);
     }
 
     const data = await res.json();
-    const items: Array<Record<string, any>> = data?.results ?? [];
+    const items = asRecordArray(data?.results);
 
     return items.slice(0, 5).map((r) => ({
-        title: r.title ?? '',
-        url: r.url ?? '',
-        snippet: r.text ? r.text.slice(0, 300) : '',
+        title: asString(r.title),
+        url: asString(r.url),
+        snippet: asString(r.text).slice(0, 300),
     }));
 }
 
@@ -140,17 +163,17 @@ async function searchWithTinyFish(query: string, apiKey: string): Promise<Search
         throw new Error('TinyFish Search: 429 Too Many Requests (rate limit exceeded: 30 req/min on free tier)');
     }
     if (!res.ok) {
-        const errorText = await res.text();
+        const errorText = await providerErrorSnippet(res, apiKey);
         throw new Error(`TinyFish error: ${res.status} ${res.statusText} - ${errorText}`);
     }
 
     const data = await res.json();
-    const items: Array<Record<string, any>> = data?.results ?? [];
+    const items = asRecordArray(data?.results);
 
     return items.slice(0, 5).map((r) => ({
-        title: r.title ?? '',
-        url: r.url ?? '',
-        snippet: r.snippet ? String(r.snippet).slice(0, 300) : '',
+        title: asString(r.title),
+        url: asString(r.url),
+        snippet: asString(r.snippet).slice(0, 300),
     }));
 }
 

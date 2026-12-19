@@ -55,16 +55,18 @@ export const AIConfiguration = () => {
     }
   }, [settings.aiProvider, open]);
 
-  // Auto-select first Waterfall model when models are loaded
+  // Auto-select first Waterfall model only when no model is set; stale models
+  // are handled provider-wide (with toast) by the mounted ModelSelector.
   useEffect(() => {
     if (
       settings.aiProvider === 'waterfall' &&
+      !backend.checking &&
       backend.models.length > 0 &&
-      (!settings.model || !backend.models.some((m) => m.id === settings.model))
+      !settings.model
     ) {
       settings.setModel(backend.models[0].id);
     }
-  }, [settings.aiProvider, backend.models, settings.model]);
+  }, [settings.aiProvider, backend.checking, backend.models, settings.model]);
 
   // Auto-select first Ollama model when models are loaded
   useEffect(() => {
@@ -116,7 +118,7 @@ export const AIConfiguration = () => {
         <Button variant="outline" size="sm" className="flex h-9 items-center gap-2 rounded-md border-border font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground hover:border-primary/60 hover:bg-transparent hover:text-foreground">
           <Key className="text-[14px]" />
           AI Config
-          {(settings.aiProvider === 'waterfall' || settings.hasApiKey || settings.hasGeminiKey || settings.hasGroqKey || settings.customProviders.some(p => !!p.apiKey)) && (
+          {(settings.aiProvider === 'waterfall' || settings.aiProvider === 'opencode-go' || settings.hasApiKey || settings.hasGeminiKey || settings.hasGroqKey || settings.customProviders.some(p => !!p.apiKey)) && (
             <div className="w-1.5 h-1.5 bg-primary rounded-full brick-pulse-dot" />
           )}
         </Button>

@@ -29,6 +29,15 @@ import type {
   SearchProviderResult,
   SearchProviderRunParams,
 } from './contract';
+import {
+  asSearchProviderError,
+  buildParallelInput,
+  providerHttpError,
+  SearchProviderError,
+} from './continuation';
+
+import { abortableSleep, readResponseErrorSnippet } from '../../http/abortable';
+import { extractSseData } from '../../../app/api/ai/sse';
 
 const API_BASE = 'https://api.parallel.ai';
 const SSE_RECONNECT_DELAY_MS = 1_000;
@@ -189,7 +198,11 @@ function sanitizeSchemaNode(
   if (Array.isArray(node.enum)) {
     out.enum = node.enum;
     out.type = typeof node.type === 'string' ? node.type : 'string';
-    return withNullableLeaf(out);
+    const nullable = withNullableLeaf(out);
+    if (Array.isArray(nullable.enum) && !nullable.enum.includes('null')) {
+      nullable.enum = [...nullable.enum, 'null'];
+    }
+    return nullable;
   }
 
   if (Array.isArray(node.anyOf)) {
@@ -314,7 +327,7 @@ function findLongestDescription(root: unknown): Record<string, unknown> | null {
  */
 export function buildParallelOutputTaskSpec(
   schema: Record<string, unknown> | undefined,
-  input: string,
+  input: unknown,
 ): { taskSpec: Record<string, unknown>; withinLimit: boolean } {
   if (!schema) {
     return { taskSpec: { output_schema: { type: 'auto' } }, withinLimit: true };
@@ -326,8 +339,10 @@ export function buildParallelOutputTaskSpec(
   };
 
   const specLength = () => JSON.stringify(taskSpec).length;
+  const inputLength = JSON.stringify(input)?.length ?? 0;
   const withinBudget = () =>
-    specLength() <= TASK_SPEC_CHAR_LIMIT && specLength() + input.length <= TOTAL_CHAR_LIMIT;
+    specLength() <= TASK_SPEC_CHAR_LIMIT &&
+    specLength() + inputLength <= TOTAL_CHAR_LIMIT;
 
   let withinLimit = withinBudget();
   if (!withinLimit) {
@@ -380,16 +395,16 @@ interface EventsStreamOptions extends StreamStateCallbacks {
 
 function handleEventsFrame(frame: string, options: EventsStreamOptions): void {
   let eventType = '';
-  const dataLines: string[] = [];
+  let hasData = false;
   for (const line of frame.split('\n')) {
     if (line.startsWith('event:')) eventType = line.slice('event:'.length).trim();
-    else if (line.startsWith('data:')) dataLines.push(line.slice('data:'.length).trim());
+    else if (line.startsWith('data:')) hasData = true;
   }
-  if (!dataLines.length) return;
+  if (!hasData) return;
 
   let data: Record<string, unknown>;
   try {
-    data = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+    data = JSON.parse(extractSseData(frame)) as Record<string, unknown>;
   } catch {
     return;
   }
@@ -448,13 +463,14 @@ async function openEventsStreamOnce(options: EventsStreamOptions): Promise<void>
   });
 
   if (!res.ok || !res.body) {
-    const snippet = await res.text().catch(() => '');
-    throw Object.assign(
-      new Error(
-        `Parallel events stream returned HTTP ${res.status}: ${snippet.slice(0, 300)}`,
-      ),
-      { httpStatus: res.status },
-    );
+    const snippet = res.body
+      ? await readResponseErrorSnippet(res, {
+          maxChars: 300,
+          timeoutMs: 3_000,
+          signal: options.signal,
+        })
+      : '';
+    throw providerHttpError('Parallel events stream', res.status, snippet);
   }
 
   const reader = res.body.getReader();
@@ -477,18 +493,13 @@ async function openEventsStreamOnce(options: EventsStreamOptions): Promise<void>
   }
 }
 
-function sleep(ms: number, signal: AbortSignal): Promise<boolean> {
-  return new Promise((resolve) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (woke: boolean) => {
-      if (timer) clearTimeout(timer);
-      signal.removeEventListener('abort', onAbort);
-      resolve(woke);
-    };
-    const onAbort = () => finish(false);
-    timer = setTimeout(() => finish(true), ms);
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
+async function sleep(ms: number, signal: AbortSignal): Promise<boolean> {
+  try {
+    await abortableSleep(ms, signal);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ── Completion mapping ───────────────────────────────────────────────────────
@@ -533,27 +544,49 @@ async function fetchResultOutput(
   runId: string,
   signal: AbortSignal,
 ): Promise<unknown> {
-  try {
-    const res = await fetch(`${API_BASE}/v1/tasks/runs/${runId}/result`, {
-      headers: { 'x-api-key': apiKey, Accept: 'application/json' },
+  const res = await fetch(`${API_BASE}/v1/tasks/runs/${runId}/result`, {
+    headers: { 'x-api-key': apiKey, Accept: 'application/json' },
+    signal,
+  });
+  if (!res.ok) {
+    const snippet = await readResponseErrorSnippet(res, {
+      maxChars: 300,
+      timeoutMs: 3_000,
       signal,
     });
-    if (!res.ok) return undefined;
-    const payload = (await res.json()) as { output?: unknown };
-    return payload.output;
-  } catch {
-    return undefined;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(snippet);
+    } catch {
+      payload = snippet;
+    }
+    throw new Error(
+      `Parallel result fetch failed (HTTP ${res.status}): ${describeErrorPayload(payload)}`,
+    );
   }
+  const payload = (await res.json()) as { output?: unknown };
+  return payload.output;
 }
 
 // ── Adapter ──────────────────────────────────────────────────────────────────
 
 async function runSearch(params: SearchProviderRunParams): Promise<SearchProviderResult> {
   const apiKey = process.env.PARALLEL_API_KEY?.trim();
-  if (!apiKey) throw new Error('Parallel API key is not configured');
+  if (!apiKey) {
+    throw new SearchProviderError('Parallel API key is not configured', 'fatal');
+  }
 
   const levelId = LEVEL_IDS.has(params.level) ? params.level : 'base';
-  const { taskSpec } = buildParallelOutputTaskSpec(params.schema, params.prompt);
+  const taskInput = buildParallelInput(params.prompt, params.continuation);
+  const { taskSpec, withinLimit } = buildParallelOutputTaskSpec(
+    params.schema,
+    taskInput,
+  );
+  if (!withinLimit) {
+    throw new Error(
+      'Parallel task spec plus input exceeds the 25,000-character API limit after safe description truncation; reduce the schema/prompt size.',
+    );
+  }
 
   const controller = new AbortController();
   const abortAll = () => controller.abort();
@@ -570,36 +603,56 @@ async function runSearch(params: SearchProviderRunParams): Promise<SearchProvide
   const emit = (event: SearchProviderEvent) => params.onEvent(event);
 
   let runId: string | undefined;
+  let interactionId: string | undefined;
   try {
     const createRes = await fetch(`${API_BASE}/v1/tasks/runs`, {
       method: 'POST',
       headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        input: params.prompt,
+        input: taskInput,
         processor: levelId,
         task_spec: taskSpec,
         enable_events: true,
         metadata: { bricks: 'deep_research' },
+        ...(params.continuation?.previousId
+          ? { previous_interaction_id: params.continuation.previousId }
+          : {}),
       }),
       signal: controller.signal,
     });
 
     if (!createRes.ok) {
-      const payload = await createRes.json().catch(() => undefined);
-      throw new Error(
-        `Parallel task run creation failed (HTTP ${createRes.status}): ${describeErrorPayload(payload)}`,
+      const snippet = await readResponseErrorSnippet(createRes, {
+        maxChars: 300,
+        timeoutMs: 3_000,
+        signal: controller.signal,
+      });
+      let payload: unknown = snippet;
+      try {
+        payload = JSON.parse(snippet);
+      } catch {
+        // Keep the bounded text snippet when the body is not JSON.
+      }
+      throw providerHttpError(
+        'Parallel task run creation failed',
+        createRes.status,
+        describeErrorPayload(payload),
       );
     }
 
-    const created = (await createRes.json()) as { run_id?: string };
+    const created = (await createRes.json()) as {
+      run_id?: string;
+      interaction_id?: string;
+    };
     runId = created.run_id;
+    interactionId = created.interaction_id;
     if (!runId) throw new Error('Parallel task run creation returned no run_id');
   } catch (err) {
     detach();
     if (controller.signal.aborted) {
       return { stopReason: params.signal.aborted ? 'aborted' : 'max_wait_timeout' };
     }
-    throw err;
+    throw asSearchProviderError(err, 'Parallel');
   }
 
   const seen = new Set<string>();
@@ -680,18 +733,39 @@ async function runSearch(params: SearchProviderRunParams): Promise<SearchProvide
   detach();
 
   if (status === 'failed') {
-    throw new Error(
-      `Parallel task run failed: ${runErrorMessage ?? errorEventMessage ?? 'unknown error'}`,
+    throw asSearchProviderError(
+      new Error(
+        `Parallel task run failed: ${runErrorMessage ?? errorEventMessage ?? 'unknown error'}`,
+      ),
+      'Parallel',
     );
   }
 
-  const output =
-    finalOutput ??
-    (status === 'completed' ? await fetchResultOutput(apiKey, runId, controller.signal) : undefined);
+  let resultStopReason: 'aborted' | 'max_wait_timeout' | undefined;
+  let output: unknown;
+  if (finalOutput !== undefined) {
+    output = finalOutput;
+  } else if (status === 'completed') {
+    const resultSignal = AbortSignal.any([
+      params.signal,
+      AbortSignal.timeout(Math.max(0, deadline - Date.now())),
+    ]);
+    try {
+      output = await fetchResultOutput(apiKey, runId, resultSignal);
+    } catch (err) {
+      if (params.signal.aborted) {
+        resultStopReason = 'aborted';
+      } else if (resultSignal.aborted || Date.now() >= deadline) {
+        resultStopReason = 'max_wait_timeout';
+      } else {
+        throw err;
+      }
+    }
+  }
   const content = (output as { content?: unknown } | undefined)?.content;
   const { records, text } = extractRecords(content);
 
-  const completed = status === 'completed';
+  const completed = status === 'completed' && !resultStopReason;
   return {
     ...(records ? { records } : {}),
     ...(text !== undefined ? { text } : {}),
@@ -702,9 +776,9 @@ async function runSearch(params: SearchProviderRunParams): Promise<SearchProvide
         ? 'cancelled'
         : status === 'action_required'
           ? 'action_required'
-          : params.signal.aborted
-            ? 'aborted'
-            : 'max_wait_timeout',
+          : resultStopReason ??
+            (params.signal.aborted ? 'aborted' : 'max_wait_timeout'),
+    ...(completed && interactionId ? { continuationId: interactionId } : {}),
   };
 }
 
