@@ -42,6 +42,7 @@ export async function openAiChatCompletion(
     },
     body: buildOpenAiCompatibleBody(options, options.model),
     timeoutMs: CHAT_TIMEOUT_MS,
+    signal: options.signal,
   });
-  return extractOpenAiChatText(payload, 'openai');
+  return extractOpenAiChatText(payload, 'openai', [key]);
 }

@@ -67,7 +67,10 @@ export const EmailFinderModeEditor = () => {
     const providerId = newProvider as AIProvider;
     onProviderChange(providerId);
     const nextModels = getAvailableModels(providerId, ollamaModels || [], backend.models);
-    onModelChange(resolveDefaultModel(providerId, nextModels));
+    const nextModel = resolveDefaultModel(providerId, nextModels);
+    // Keep the previous selection while the new list is empty/unavailable;
+    // the selector will fall back once models resolve.
+    if (nextModel) onModelChange(nextModel);
     handleInputChange();
   };
 
@@ -147,8 +150,7 @@ export const EmailFinderModeEditor = () => {
           selectedModel={model}
           onModelChange={(v) => { onModelChange(v); handleInputChange(); }}
           modelsLoading={modelsLoading}
-          modelsError={providerModels.error}
-          onRetryModels={() => void providerModels.refresh()}
+          modelsError={null}
           compact={true}
         />
       </div>

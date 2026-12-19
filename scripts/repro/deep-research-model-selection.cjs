@@ -84,10 +84,45 @@ async function main() {
   let backendModelsData = [];
   let searchProvidersData = [];
   let searchProviderFetches = 0;
+  let providerModelsMode = 'error';
+  let providerModelsFetches = 0;
   const goRequests = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const url = String(input);
+    if (url.includes('/api/ai/providers/status')) {
+      return new Response(JSON.stringify({
+        providers: {
+          openai: { configured: true, envVar: 'OPENAI_API_KEY' },
+          gemini: { configured: false, envVar: 'GOOGLE_AI_STUDIO_API_KEY' },
+          groq: { configured: false, envVar: 'GROQ_API_KEY' },
+          anthropic: { configured: false, envVar: 'ANTHROPIC_API_KEY' },
+          ollama: { configured: true, envVar: 'OLLAMA_BASE_URL' },
+          waterfall: { configured: true, envVar: null },
+        },
+      }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    const providerModelsMatch = /\/api\/ai\/providers\/([^/]+)\/models/.exec(url);
+    if (providerModelsMatch) {
+      providerModelsFetches++;
+      if (providerModelsMode === 'error') {
+        return new Response(JSON.stringify({
+          error: { message: 'OPENAI_API_KEY is not set in api/bricks-api/.env.local' },
+        }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({
+        data: [{ id: 'gpt-6.3-astra' }, { id: 'gpt-6-luna' }],
+      }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     if (url.includes('/api/ai/v1/models')) {
       return new Response(JSON.stringify({ data: backendModelsData }), {
         status: 200,
@@ -141,6 +176,7 @@ async function main() {
     );
     const { useToast } = await server.ssrLoadModule('/src/hooks/use-toast.ts');
     const { useOpenCodeGoModels } = await server.ssrLoadModule('/src/hooks/useOpenCodeGoModels.ts');
+    const { useProviderModels } = await server.ssrLoadModule('/src/hooks/useProviderModels.ts');
     const { useSearchProviders } = await server.ssrLoadModule('/src/hooks/useSearchProviders.ts');
     const { SearchProviderSelector } = await server.ssrLoadModule(
       '/src/components/deepResearch/SearchProviderSelector.tsx',
@@ -161,8 +197,8 @@ async function main() {
     const container = document.getElementById('root');
     const root = createRoot(container);
 
-    // B1: stale OpenAI selection must use the shared preferred default (gpt-4o-mini),
-    // not an editor-level effect overriding it with the first model (gpt-5).
+    // B1: stale OpenAI selection must use the shared preferred default (gpt-6-luna),
+    // not an editor-level effect overriding it with the first model.
     useAgentStore.setState({
       agentProvider: 'openai',
       agentModel: 'gpt-removed',
@@ -181,13 +217,71 @@ async function main() {
     });
     const selectedAfterStale = useAgentStore.getState().agentModel;
     assert(
-      selectedAfterStale === 'gpt-4o-mini',
-      `stale OpenAI editor selection must match preferred default gpt-4o-mini, got ${selectedAfterStale}`,
+      selectedAfterStale === 'gpt-6-luna',
+      `stale OpenAI editor selection must match preferred default gpt-6-luna, got ${selectedAfterStale}`,
     );
     assert(
-      latestToasts.some((toast) => String(toast.description || '').includes('gpt-4o-mini')),
-      `stale OpenAI fallback toast must name gpt-4o-mini, got ${JSON.stringify(latestToasts.map((t) => t.description))}`,
+      latestToasts.some((toast) => String(toast.description || '').includes('gpt-6-luna')),
+      `stale OpenAI fallback toast must name gpt-6-luna, got ${JSON.stringify(latestToasts.map((t) => t.description))}`,
     );
+
+    // Provider-models live loads: a failed live fetch returns static fallback
+    // models + error, and is NOT cached as loaded so a remount retries.
+    let liveProviderState = null;
+    function ProviderModelsProbe() {
+      const live = useProviderModels('openai');
+      liveProviderState = live;
+      return React.createElement('div', {
+        'data-error': live.error || '',
+        'data-models': live.models.map((m) => m.id).join(','),
+      });
+    }
+    providerModelsMode = 'error';
+    providerModelsFetches = 0;
+    let providerModelsRoot = createRoot(document.createElement('div'));
+    await act(async () => {
+      providerModelsRoot.render(React.createElement(ProviderModelsProbe));
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert(
+      providerModelsFetches === 1,
+      `useProviderModels must issue a provider-models request, got ${providerModelsFetches}`,
+    );
+    assert(
+      liveProviderState?.error?.includes('OPENAI_API_KEY is not set'),
+      `failed live load must surface backend error, got ${JSON.stringify(liveProviderState?.error)}`,
+    );
+    assert(
+      liveProviderState?.loading === false &&
+        liveProviderState?.models?.some((model) => model.id === 'gpt-6-luna'),
+      `failed live load must return static fallback models, got ${JSON.stringify(liveProviderState?.models?.map((m) => m.id))}`,
+    );
+    await act(async () => {
+      providerModelsRoot.unmount();
+    });
+    providerModelsMode = 'ok';
+    providerModelsRoot = createRoot(document.createElement('div'));
+    await act(async () => {
+      providerModelsRoot.render(React.createElement(ProviderModelsProbe));
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert(
+      providerModelsFetches === 2,
+      `failed live load must not persist as loaded; remount must retry, got ${providerModelsFetches} fetch(es)`,
+    );
+    assert(
+      liveProviderState?.error === null &&
+        liveProviderState?.models?.some((model) => model.id === 'gpt-6.3-astra'),
+      `retried provider-models load must surface live models, got ${JSON.stringify({
+        error: liveProviderState?.error,
+        models: liveProviderState?.models?.map((m) => m.id),
+      })}`,
+    );
+    await act(async () => {
+      providerModelsRoot.unmount();
+    });
 
     // B2: enabling OpenCode Go during a provider switch must report loading=true
     // before its refresh effect runs, so stale static models cannot trigger an
@@ -198,7 +292,7 @@ async function main() {
     let latestGoRefresh = null;
     let goRenderHistory = [];
     function ProviderSwitchProbe({ enabled, preferredDefault }) {
-      const [model, setModel] = React.useState('gpt-4o-mini');
+      const [model, setModel] = React.useState('gpt-6-luna');
       const go = useOpenCodeGoModels(enabled);
       latestLoading = go.loading;
       latestModels = go.models;
@@ -211,7 +305,7 @@ async function main() {
       const provider = enabled ? 'opencode-go' : 'openai';
       const models = enabled
         ? go.models
-        : [{ id: 'gpt-4o-mini', name: 'GPT-4o Mini', supportsThinking: false, cost: '' }];
+        : [{ id: 'gpt-6-luna', name: 'GPT-6 Luna', supportsThinking: false, cost: '' }];
       useStaleModelFallback({
         provider,
         selectedModel: model,
@@ -439,14 +533,14 @@ async function main() {
     });
     const wrapperAgentModel = useAgentStore.getState().agentModel;
     assert(
-      wrapperAgentModel === 'gpt-4o-mini',
-      `FormulaEditor stale OpenAI agent selection must land on preferred default gpt-4o-mini, got ${wrapperAgentModel}`,
+      wrapperAgentModel === 'gpt-6-luna',
+      `FormulaEditor stale OpenAI agent selection must land on preferred default gpt-6-luna, got ${wrapperAgentModel}`,
     );
     assert(
       latestToasts.some(
         (toast) =>
           String(toast.description || '').includes('gpt-wrapper-removed') &&
-          String(toast.description || '').includes('gpt-4o-mini'),
+          String(toast.description || '').includes('gpt-6-luna'),
       ),
       `FormulaEditor stale agent toast must match the selected preferred default, got ${JSON.stringify(latestToasts.map((t) => t.description))}`,
     );
@@ -464,14 +558,14 @@ async function main() {
     });
     const wrapperEmailModel = useEmailFinderStore.getState().emailModel;
     assert(
-      wrapperEmailModel === 'gpt-4o-mini',
-      `FormulaEditor stale OpenAI email selection must land on preferred default gpt-4o-mini, got ${wrapperEmailModel}`,
+      wrapperEmailModel === 'gpt-6-luna',
+      `FormulaEditor stale OpenAI email selection must land on preferred default gpt-6-luna, got ${wrapperEmailModel}`,
     );
     assert(
       latestToasts.some(
         (toast) =>
           String(toast.description || '').includes('gpt-email-removed') &&
-          String(toast.description || '').includes('gpt-4o-mini'),
+          String(toast.description || '').includes('gpt-6-luna'),
       ),
       `FormulaEditor stale email toast must match the selected preferred default, got ${JSON.stringify(latestToasts.map((t) => t.description))}`,
     );

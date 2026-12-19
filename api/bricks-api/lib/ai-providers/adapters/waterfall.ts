@@ -7,6 +7,7 @@ import {
   isProviderConfigured as isWaterfallProviderConfigured,
 } from '../../../app/api/ai/providers.config';
 import { isWaterfallError, runWaterfall } from '../../../app/api/ai/waterfall';
+import { collectEnvSecrets, redactErrorDetail } from '../../redact';
 import {
   DEFAULT_NON_REASONING_MAX_TOKENS,
   DEFAULT_REASONING_MAX_TOKENS,
@@ -59,9 +60,25 @@ export async function waterfallChatCompletion(
       : {}),
   };
 
-  const result = await runWaterfall(body);
+  const secrets = collectEnvSecrets(
+    SORTED_PROVIDERS.map((provider) => provider.apiKeyEnvVar),
+  );
+  const result = await runWaterfall(body, { signal: options.signal }).catch(
+    (error: unknown) => {
+      if (options.signal?.aborted) {
+        throw new AiProviderError(
+          'Failed to reach waterfall: request aborted by caller',
+          502,
+          'upstream_error',
+          'waterfall',
+        );
+      }
+      throw error;
+    },
+  );
   if (isWaterfallError(result)) {
     const error = result.error;
+    const message = redactErrorDetail(error.message, secrets);
     if (error.type === 'no_providers_configured') {
       throw new AiProviderError(
         'No waterfall providers are configured. Set at least one provider API key in api/bricks-api/.env.local.',
@@ -72,19 +89,19 @@ export async function waterfallChatCompletion(
     }
     if (error.type === 'model_not_found') {
       throw new AiProviderError(
-        error.message,
+        message,
         400,
         'invalid_request_error',
         'waterfall',
       );
     }
     throw new AiProviderError(
-      error.message,
+      message,
       502,
       'upstream_error',
       'waterfall',
     );
   }
 
-  return extractOpenAiChatText(result.response, 'waterfall');
+  return extractOpenAiChatText(result.response, 'waterfall', secrets);
 }

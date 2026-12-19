@@ -23,7 +23,6 @@ import {
   useProviderModelOptions,
 } from '@/hooks/useProviderModels';
 import { useStaleModelFallback } from '@/hooks/useStaleModelFallback';
-import { RetryNotice } from '@/components/deepResearch/RetryNotice';
 import { toast } from '@/hooks/use-toast';
 
 const MODEL_LABEL_STYLES: Record<string, { label: string; className: string }> = {
@@ -90,6 +89,8 @@ export const ModelSelector = ({
   const [fetchingModels, setFetchingModels] = useState(false);
   const [customModels, setCustomModels] = useState<string[]>([]);
   const isCustomProvider = provider.startsWith('custom:') && !!customProvider;
+  // Global AI settings are legacy browser-key modes: use the client-side model
+  // catalog/waterfall list/client Ollama list (OpenCode Go remains live).
   const providerModels = useProviderModelOptions(provider, {
     staticModels: availableModels,
     backendChecking: provider === 'waterfall' ? ollamaStatus?.checking : undefined,
@@ -142,7 +143,7 @@ export const ModelSelector = ({
     
     if (provider === 'ollama') {
       return providerModels.loading
-        ? 'Fetching live Ollama models from the backend...'
+        ? 'Checking your Ollama server for local models...'
         : `${models.length} local models available. No API costs.`;
     }
 
@@ -164,8 +165,8 @@ export const ModelSelector = ({
     }
 
     if (provider === 'ollama') {
-      if (providerModels.loading) return 'Loading models...';
-      return models.length > 0 ? 'Select a model' : 'No Ollama models available';
+      if (providerModels.loading) return 'Loading local Ollama models...';
+      return models.length > 0 ? 'Select a model' : 'No local Ollama models available';
     }
 
     if (isLiveProvider(provider)) {
@@ -384,17 +385,6 @@ export const ModelSelector = ({
             </Select>
           )}
           
-          {providerModels.error && !providerModels.loading && (
-            <p className="text-xs text-destructive">
-              {providerModels.error}{' '}
-              <RetryNotice
-                onClick={() => void providerModels.refresh()}
-                className="underline hover:text-destructive/80"
-              >
-                Retry
-              </RetryNotice>
-            </p>
-          )}
           <p className="text-sm text-muted-foreground">
             {getDescriptionText()}
           </p>

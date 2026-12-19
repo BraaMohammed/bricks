@@ -5,6 +5,7 @@
  * include credentials or request bodies.
  */
 
+import { redactErrorDetail } from '../redact';
 import { extractErrorMessage } from './http';
 import { AiProviderError, type AIProviderId } from './types';
 
@@ -33,6 +34,7 @@ export function extractDataModelIds(payload: unknown): string[] {
 function describeEmptyOpenAiChoice(
   choiceRecord: Record<string, unknown> | null,
   messageRecord: Record<string, unknown> | null,
+  secrets: readonly string[] = [],
 ): string {
   const details: string[] = [];
   const finishReason = choiceRecord?.finish_reason;
@@ -41,7 +43,7 @@ function describeEmptyOpenAiChoice(
   }
   const refusal = messageRecord?.refusal;
   if (typeof refusal === 'string' && refusal.trim()) {
-    const text = refusal.trim();
+    const text = redactErrorDetail(refusal.trim(), secrets);
     details.push(
       `refusal: ${text.length > 200 ? `${text.slice(0, 200)}…` : text}`,
     );
@@ -60,6 +62,7 @@ function describeEmptyOpenAiChoice(
 export function extractOpenAiChatText(
   payload: unknown,
   provider: AIProviderId,
+  secrets: readonly string[] = [],
 ): string {
   if (!payload || typeof payload !== 'object') {
     throw new AiProviderError(
@@ -71,7 +74,7 @@ export function extractOpenAiChatText(
   }
   const data = payload as Record<string, unknown>;
   if (data.error) {
-    const detail = extractErrorMessage(JSON.stringify(data));
+    const detail = extractErrorMessage(JSON.stringify(data), secrets);
     throw new AiProviderError(
       `${provider} returned an error: ${detail || 'unknown error'}`,
       502,
@@ -110,7 +113,11 @@ export function extractOpenAiChatText(
   }
 
   if (!text.trim()) {
-    const detail = describeEmptyOpenAiChoice(choiceRecord, messageRecord);
+    const detail = describeEmptyOpenAiChoice(
+      choiceRecord,
+      messageRecord,
+      secrets,
+    );
     throw new AiProviderError(
       `${provider} returned an empty chat response${detail}.`,
       502,
@@ -121,7 +128,10 @@ export function extractOpenAiChatText(
   return text;
 }
 
-export function extractGeminiChatText(payload: unknown): string {
+export function extractGeminiChatText(
+  payload: unknown,
+  secrets: readonly string[] = [],
+): string {
   if (!payload || typeof payload !== 'object') {
     throw new AiProviderError(
       'gemini returned an unexpected response.',
@@ -132,7 +142,7 @@ export function extractGeminiChatText(payload: unknown): string {
   }
   const data = payload as Record<string, unknown>;
   if (data.error) {
-    const detail = extractErrorMessage(JSON.stringify(data));
+    const detail = extractErrorMessage(JSON.stringify(data), secrets);
     throw new AiProviderError(
       `gemini returned an error: ${detail || 'unknown error'}`,
       502,
@@ -195,7 +205,10 @@ export function extractGeminiChatText(payload: unknown): string {
   return text;
 }
 
-export function extractAnthropicChatText(payload: unknown): string {
+export function extractAnthropicChatText(
+  payload: unknown,
+  secrets: readonly string[] = [],
+): string {
   if (!payload || typeof payload !== 'object') {
     throw new AiProviderError(
       'anthropic returned an unexpected response.',
@@ -206,7 +219,7 @@ export function extractAnthropicChatText(payload: unknown): string {
   }
   const data = payload as Record<string, unknown>;
   if (data.error) {
-    const detail = extractErrorMessage(JSON.stringify(data));
+    const detail = extractErrorMessage(JSON.stringify(data), secrets);
     throw new AiProviderError(
       `anthropic returned an error: ${detail || 'unknown error'}`,
       502,

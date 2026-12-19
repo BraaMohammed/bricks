@@ -18,6 +18,10 @@ import {
 
 export const runtime = 'nodejs';
 
+const MAX_MESSAGES = 100;
+const MAX_MESSAGE_CHARS = 32_000;
+const MAX_TOTAL_CONTENT_CHARS = 128_000;
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
@@ -64,7 +68,11 @@ function normalizeMessages(raw: unknown): ChatMessage[] | string {
   if (!Array.isArray(raw) || raw.length === 0) {
     return "Missing required field: 'messages'";
   }
+  if (raw.length > MAX_MESSAGES) {
+    return `messages must contain at most ${MAX_MESSAGES} entries.`;
+  }
   const messages: ChatMessage[] = [];
+  let totalChars = 0;
   for (let i = 0; i < raw.length; i++) {
     const entry = raw[i];
     if (!isRecord(entry)) return `messages[${i}] must be an object.`;
@@ -75,6 +83,13 @@ function normalizeMessages(raw: unknown): ChatMessage[] | string {
     const content = normalizeMessageContent(entry.content);
     if (content === null) {
       return `messages[${i}].content must be a string or text content parts.`;
+    }
+    if (content.length > MAX_MESSAGE_CHARS) {
+      return `messages[${i}].content must be at most ${MAX_MESSAGE_CHARS} characters.`;
+    }
+    totalChars += content.length;
+    if (totalChars > MAX_TOTAL_CONTENT_CHARS) {
+      return `Total message content must be at most ${MAX_TOTAL_CONTENT_CHARS} characters.`;
     }
     messages.push({ role, content });
   }
@@ -96,6 +111,9 @@ function parseResponseFormat(raw: unknown): ParsedResponseFormat | string {
         : null;
     if (!schema) {
       return 'response_format.json_schema.schema must be an object.';
+    }
+    if (schema.type !== 'object') {
+      return 'response_format.json_schema.schema.type must be "object".';
     }
     return { responseSchema: schema };
   }
@@ -179,6 +197,7 @@ export async function POST(
         ? { responseSchema: responseFormat.responseSchema }
         : {}),
       ...(responseFormat.jsonMode ? { jsonMode: true } : {}),
+      signal: request.signal,
     });
 
     return NextResponse.json(

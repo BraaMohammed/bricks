@@ -6,17 +6,12 @@
  * configured keys (raw and URL-encoded) and auth patterns are redacted.
  */
 
-import { redactSecrets } from '../redact';
+import { collectProviderSecrets, redactErrorDetail } from '../redact';
 import { AiProviderError, type AIProviderId } from './types';
 
-const MAX_DETAIL_CHARS = 300;
+export { redactErrorDetail } from '../redact';
 
-const AUTH_HEADER_NAMES = new Set([
-  'authorization',
-  'x-api-key',
-  'x-goog-api-key',
-  'api-key',
-]);
+const MAX_DETAIL_CHARS = 300;
 
 function readErrorField(value: unknown): string | null {
   if (!value || typeof value !== 'object') return null;
@@ -34,49 +29,6 @@ function readErrorField(value: unknown): string | null {
     return obj.detail.trim();
   }
   return null;
-}
-
-function collectProviderSecrets(
-  headers: Record<string, string>,
-  envVar?: string | null,
-): string[] {
-  const secrets: string[] = [];
-  const addSecret = (value: unknown): void => {
-    if (typeof value !== 'string') return;
-    const trimmed = value.trim();
-    if (!trimmed) return;
-    secrets.push(trimmed);
-    const bearer = /^Bearer\s+(.+)$/i.exec(trimmed);
-    if (bearer) {
-      const token = bearer[1].trim();
-      if (token) secrets.push(token);
-    }
-  };
-
-  if (envVar) addSecret(process.env[envVar]);
-  for (const [name, value] of Object.entries(headers)) {
-    if (AUTH_HEADER_NAMES.has(name.toLowerCase())) addSecret(value);
-  }
-  return secrets;
-}
-
-/** Redacts configured secrets and common auth patterns from error text. */
-export function redactErrorDetail(
-  text: string,
-  secrets: readonly string[] = [],
-): string {
-  return redactSecrets(text, [...secrets])
-    .replace(
-      /\b(authorization|x-api-key|x-goog-api-key|api[_-]?key)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|(?:[A-Za-z][A-Za-z0-9_-]*\s+)?[^\s"',;}]+)/gi,
-      '$1: [redacted]',
-    )
-    .replace(
-      /\b((?:api[_-]?key|apikey|key|access[_-]?token|token))\s*=\s*[^&\s"'<>]+/gi,
-      '$1=[redacted]',
-    )
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=%-]+/gi, 'Bearer [redacted]')
-    .replace(/\b(?:sk|gsk|pk|rk)[-_][A-Za-z0-9_-]{8,}\b/g, '[redacted]')
-    .replace(/\bAIza[0-9A-Za-z_-]{8,}\b/g, '[redacted]');
 }
 
 /** Pulls a short, redacted human message out of an upstream error body. */
@@ -105,13 +57,57 @@ export interface ProviderFetchOptions {
   headers: Record<string, string>;
   body?: unknown;
   timeoutMs: number;
+  signal?: AbortSignal;
+}
+
+function callerAbortError(provider: AIProviderId): AiProviderError {
+  return new AiProviderError(
+    `Failed to reach ${provider}: request aborted by caller`,
+    502,
+    'upstream_error',
+    provider,
+  );
+}
+
+function combineAbortSignals(
+  callerSignal: AbortSignal | undefined,
+  timeoutSignal: AbortSignal,
+): AbortSignal {
+  if (!callerSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([callerSignal, timeoutSignal]);
+  }
+  const controller = new AbortController();
+  for (const signal of [callerSignal, timeoutSignal]) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener('abort', () => controller.abort(signal.reason), {
+      once: true,
+    });
+  }
+  return controller.signal;
 }
 
 export async function fetchProviderJson(
   options: ProviderFetchOptions,
 ): Promise<unknown> {
-  const { provider, envVar, url, method, headers, body, timeoutMs } = options;
+  const {
+    provider,
+    envVar,
+    url,
+    method,
+    headers,
+    body,
+    timeoutMs,
+    signal: callerSignal,
+  } = options;
   const secrets = collectProviderSecrets(headers, envVar);
+  if (callerSignal?.aborted) throw callerAbortError(provider);
+
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = combineAbortSignals(callerSignal, timeoutSignal);
 
   let res: Response;
   let text: string;
@@ -124,17 +120,19 @@ export async function fetchProviderJson(
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       cache: 'no-store',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     });
     text = await res.text();
   } catch (error) {
+    if (callerSignal?.aborted) throw callerAbortError(provider);
     const timedOut =
-      error instanceof Error &&
-      (error.name === 'TimeoutError' || error.name === 'AbortError');
+      timeoutSignal.aborted ||
+      (error instanceof Error &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError'));
     const reason = timedOut
       ? `timed out after ${Math.round(timeoutMs / 1000)}s`
       : error instanceof Error
-        ? redactErrorDetail(error.message, secrets)
+        ? redactErrorDetail(error.message, secrets).slice(0, MAX_DETAIL_CHARS)
         : 'network error';
     throw new AiProviderError(
       `Failed to reach ${provider}: ${reason}`,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getBackendUrl } from '@/lib/deepResearch/backendUrl';
 
 export interface ProviderStatusEntry {
@@ -111,11 +111,24 @@ export function useProviderStatus(): ProviderStatusState {
     loading: !cache.loaded,
     error: cache.error,
   }));
+  const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
-    setState(previous => ({ ...previous, loading: true, error: null }));
+    const requestId = ++requestIdRef.current;
+    if (mountedRef.current) {
+      setState(previous => ({ ...previous, loading: true, error: null }));
+    }
 
     const next = await loadProviderStatus();
+    if (!mountedRef.current || requestIdRef.current !== requestId) return;
     setState({
       providers: next.providers,
       loading: false,

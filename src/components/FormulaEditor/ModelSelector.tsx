@@ -223,7 +223,7 @@ export const ModelSelector = ({
           {modelsLoading
             ? 'Loading models...'
             : provider === 'ollama'
-              ? 'No Ollama models available from the backend.'
+              ? 'No Ollama models available. Check that Ollama is running and configured.'
               : 'No models available'}
         </p>
       )}

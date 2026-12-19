@@ -119,10 +119,6 @@ export function getProvider(id: string): ProviderAdapter {
   return adapters[normalized as AIProviderId];
 }
 
-export function listProviders(): readonly ProviderAdapter[] {
-  return AI_PROVIDERS;
-}
-
 export function getProviderStatuses(): Record<
   AIProviderId,
   { configured: boolean; envVar: string | null }
@@ -171,6 +167,24 @@ export async function chatCompletion(
 ): Promise<string> {
   const provider = getProvider(request.provider);
   assertChatRequest(request, provider.id);
-  const { provider: _providerId, ...options } = request;
-  return provider.chatCompletion(options);
+  const {
+    model,
+    messages,
+    maxTokens,
+    temperature,
+    thinking,
+    responseSchema,
+    jsonMode,
+    signal,
+  } = request;
+  return provider.chatCompletion({
+    model,
+    messages,
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
+    ...(temperature !== undefined ? { temperature } : {}),
+    ...(thinking !== undefined ? { thinking } : {}),
+    ...(responseSchema !== undefined ? { responseSchema } : {}),
+    ...(jsonMode !== undefined ? { jsonMode } : {}),
+    ...(signal !== undefined ? { signal } : {}),
+  });
 }

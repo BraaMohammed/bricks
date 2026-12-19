@@ -7,19 +7,23 @@
  */
 
 import assert from 'node:assert/strict';
+import { NextRequest } from 'next/server';
 import {
   AiProviderError,
   chatCompletion,
   filterAnthropicModelIds,
   filterGeminiModelIds,
   filterGroqModelIds,
+  filterOllamaModelIds,
   filterOpenAiModelIds,
   getProvider,
   isReasoningModelId,
   usesMaxCompletionTokensField,
 } from '../lib/ai-providers';
+import { listOllamaModels } from '../lib/ai-providers/adapters/ollama';
 import { extractErrorMessage } from '../lib/ai-providers/http';
 import { runWriterAgent } from '../lib/writer-agent';
+import { POST as chatCompletionsRoute } from '../app/api/ai/providers/[provider]/v1/chat/completions/route';
 
 async function captureAiProviderError(
   fn: () => unknown | Promise<unknown>,
@@ -216,6 +220,101 @@ function testModelFilters(): void {
       'claude-opus-4-1-20250805',
       'claude-haiku-4-5',
     ],
+  );
+
+  // Gemini image-generation models (which also expose generateContent) are
+  // excluded, while multimodal chat models remain available.
+  assert.deepEqual(
+    filterGeminiModelIds([
+      {
+        name: 'models/gemini-2.5-flash-image',
+        supportedGenerationMethods: ['generateContent'],
+      },
+      {
+        name: 'models/gemini-3-pro-image-preview',
+        supportedGenerationMethods: ['generateContent'],
+      },
+      {
+        name: 'models/gemini-4-pro',
+        supportedGenerationMethods: ['generateContent'],
+      },
+      {
+        name: 'models/gemini-4-flash',
+        supportedGenerationMethods: ['generateContent'],
+      },
+    ]),
+    ['gemini-4-pro', 'gemini-4-flash'],
+  );
+
+  assert.deepEqual(
+    filterOllamaModelIds([
+      'llama3.2:latest',
+      'llama3.3:70b',
+      'gemma3:27b',
+      'llava:13b',
+      'qwen2.5vl:7b',
+      'deepseek-r1:14b',
+      '  mistral:7b  ',
+      'llama3.2:latest',
+      'nomic-embed-text:latest',
+      'mxbai-embed-large',
+      'bge-m3',
+      'all-minilm',
+      'snowflake-arctic-embed:33m',
+      'qwen3-embedding:8b',
+      'whisper:latest',
+      'tts-model',
+      'stable-diffusion-xl',
+      'flux.1-dev',
+      'imagegen',
+      'llama3.2:3b-audio',
+      'rerank-model',
+      null,
+      '',
+      42,
+    ]),
+    [
+      'llama3.2:latest',
+      'llama3.3:70b',
+      'gemma3:27b',
+      'llava:13b',
+      'qwen2.5vl:7b',
+      'deepseek-r1:14b',
+      'mistral:7b',
+    ],
+  );
+}
+
+async function testOllamaModelListingFilter(): Promise<void> {
+  const mockFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        data: [
+          { id: 'llama3.2:latest' },
+          { id: 'nomic-embed-text:latest' },
+          { id: 'mxbai-embed-large' },
+          { id: 'bge-m3' },
+          { id: 'all-minilm' },
+          { id: 'snowflake-arctic-embed:33m' },
+          { id: 'whisper:latest' },
+          { id: 'tts-model' },
+          { id: 'stable-diffusion-xl' },
+          { id: 'llava:13b' },
+          { id: 'llama3.2:latest' },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )) as typeof fetch;
+
+  await withEnvAndFetch(
+    { OLLAMA_BASE_URL: 'http://ollama.test:11434' },
+    mockFetch,
+    async () => {
+      assert.deepEqual(await listOllamaModels(), [
+        'llama3.2:latest',
+        'llava:13b',
+      ]);
+    },
   );
 }
 
@@ -623,6 +722,457 @@ async function testBodyReadErrorWrapping(): Promise<void> {
   });
 }
 
+async function testGeminiRequestConstruction(): Promise<void> {
+  let capturedUrl = '';
+  let capturedBody: Record<string, unknown> = {};
+  let capturedSignal: AbortSignal | undefined;
+  const schema = {
+    type: 'object',
+    properties: { message: { type: 'string' } },
+    required: ['message'],
+  };
+  const mockFetch = (async (
+    url: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    capturedUrl = String(url);
+    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<
+      string,
+      unknown
+    >;
+    capturedSignal = init?.signal ?? undefined;
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          { content: { parts: [{ text: '{"message":"ok"}' }] } },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const controller = new AbortController();
+  await withEnvAndFetch(
+    { GOOGLE_AI_STUDIO_API_KEY: 'AIzaTestGeminiRequestKey0001' },
+    mockFetch,
+    async () => {
+      const text = await chatCompletion({
+        provider: 'gemini',
+        model: 'gemini-2.5-pro',
+        messages: [
+          { role: 'system', content: 'You are concise.' },
+          { role: 'user', content: 'Draft it.' },
+          { role: 'assistant', content: 'Draft.' },
+          { role: 'user', content: 'Improve it.' },
+        ],
+        maxTokens: 500,
+        temperature: 0.4,
+        responseSchema: schema,
+        signal: controller.signal,
+      });
+      assert.equal(text, '{"message":"ok"}');
+    },
+  );
+
+  assert.match(capturedUrl, /models\/gemini-2\.5-pro:generateContent$/);
+  assert.deepEqual(capturedBody.systemInstruction, {
+    parts: [{ text: 'You are concise.' }],
+  });
+  assert.deepEqual(capturedBody.contents, [
+    { role: 'user', parts: [{ text: 'Draft it.' }] },
+    { role: 'model', parts: [{ text: 'Draft.' }] },
+    { role: 'user', parts: [{ text: 'Improve it.' }] },
+  ]);
+  const generationConfig = capturedBody.generationConfig as Record<
+    string,
+    unknown
+  >;
+  assert.equal(generationConfig.responseMimeType, 'application/json');
+  assert.deepEqual(generationConfig.responseSchema, schema);
+  assert.equal(generationConfig.maxOutputTokens, 500);
+  assert.equal(generationConfig.temperature, 0.4);
+  assert.ok(capturedSignal instanceof AbortSignal);
+}
+
+async function testHttp200ErrorPayloadRedaction(): Promise<void> {
+  const cases = [
+    {
+      provider: 'openai',
+      envVar: 'OPENAI_API_KEY',
+      model: 'gpt-5',
+      secret: 'sk-test-http200-secret+slash=1',
+    },
+    {
+      provider: 'gemini',
+      envVar: 'GOOGLE_AI_STUDIO_API_KEY',
+      model: 'gemini-2.5-pro',
+      secret: 'AIzaHttp200FakeGeminiKey0001',
+    },
+    {
+      provider: 'anthropic',
+      envVar: 'ANTHROPIC_API_KEY',
+      model: 'claude-sonnet-4-5',
+      secret: 'sk-ant-http200-secret+fake',
+    },
+  ];
+
+  for (const testCase of cases) {
+    const encoded = encodeURIComponent(testCase.secret);
+    const mockFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            message: `Bearer ${testCase.secret} raw=${testCase.secret} encoded=${encoded} extra sk-other-token-abcdefghij`,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    await withEnvAndFetch(
+      { [testCase.envVar]: testCase.secret },
+      mockFetch,
+      async () => {
+        const error = await captureAiProviderError(() =>
+          chatCompletion({
+            provider: testCase.provider,
+            model: testCase.model,
+            messages: [{ role: 'user', content: 'hello' }],
+          }),
+        );
+        assert.equal(error.status, 502);
+        assert.equal(error.type, 'upstream_error');
+        assert.equal(error.provider, testCase.provider);
+        assert.ok(
+          !error.message.includes(testCase.secret),
+          `${testCase.provider} configured secret must be redacted`,
+        );
+        assert.ok(
+          !error.message.includes(encoded),
+          `${testCase.provider} encoded secret must be redacted`,
+        );
+        assert.ok(
+          !error.message.includes('sk-other-token-abcdefghij'),
+          `${testCase.provider} token pattern must be redacted`,
+        );
+        assert.match(error.message, /returned an error:/);
+        assert.match(error.message, /\[redacted\]/);
+      },
+    );
+  }
+}
+
+async function testNetworkErrorReasonCappedAndRedacted(): Promise<void> {
+  const secret = 'sk-test-network-secret-abcdef';
+  const longReason = `connect failed using ${secret} Authorization: Bearer othertoken12345 ${'z'.repeat(800)}`;
+  const mockFetch = (async () => {
+    throw new Error(longReason);
+  }) as typeof fetch;
+
+  await withEnvAndFetch({ OPENAI_API_KEY: secret }, mockFetch, async () => {
+    const error = await captureAiProviderError(() =>
+      chatCompletion({
+        provider: 'openai',
+        model: 'gpt-5',
+        messages: [{ role: 'user', content: 'hello' }],
+      }),
+    );
+    assert.equal(error.status, 502);
+    assert.equal(error.type, 'upstream_error');
+    assert.match(
+      error.message,
+      /Failed to reach openai: connect failed using \[redacted\]/,
+    );
+    assert.ok(!error.message.includes(secret));
+    assert.ok(!error.message.includes('othertoken12345'));
+    assert.ok(
+      error.message.length <= 'Failed to reach openai: '.length + 300,
+      `network error reason must be capped at 300 chars, got ${error.message.length}`,
+    );
+  });
+}
+
+async function testAbortSignalPropagation(): Promise<void> {
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let fetchCalls = 0;
+  const failFetch = (async () => {
+    fetchCalls += 1;
+    throw new Error('fetch must not run for a pre-aborted request');
+  }) as typeof fetch;
+
+  await withEnvAndFetch(
+    { OPENAI_API_KEY: 'sk-test-abort-key-abcdef' },
+    failFetch,
+    async () => {
+      const error = await captureAiProviderError(() =>
+        chatCompletion({
+          provider: 'openai',
+          model: 'gpt-5',
+          messages: [{ role: 'user', content: 'hello' }],
+          signal: preAborted.signal,
+        }),
+      );
+      assert.equal(error.status, 502);
+      assert.equal(error.type, 'upstream_error');
+      assert.match(error.message, /abort/i);
+      assert.doesNotMatch(error.message, /timed out/);
+    },
+  );
+  assert.equal(fetchCalls, 0);
+
+  const controller = new AbortController();
+  let observedSignal: AbortSignal | undefined;
+  const hangingFetch = (async (
+    _url: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    observedSignal = init?.signal ?? undefined;
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        },
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  await withEnvAndFetch(
+    { OPENAI_API_KEY: 'sk-test-abort-key-abcdef' },
+    hangingFetch,
+    async () => {
+      const pending = captureAiProviderError(() =>
+        chatCompletion({
+          provider: 'openai',
+          model: 'gpt-5',
+          messages: [{ role: 'user', content: 'hello' }],
+          signal: controller.signal,
+        }),
+      );
+      assert.ok(observedSignal, 'fetch should receive the combined signal');
+      assert.equal(observedSignal!.aborted, false);
+      controller.abort();
+      const error = await pending;
+      assert.equal(error.status, 502);
+      assert.equal(error.type, 'upstream_error');
+      assert.match(error.message, /abort/i);
+      assert.doesNotMatch(error.message, /timed out/);
+    },
+  );
+  assert.equal(observedSignal?.aborted, true);
+}
+
+function buildChatRouteRequest(
+  body: unknown,
+  signal?: AbortSignal,
+): NextRequest {
+  return new NextRequest(
+    'http://localhost/api/ai/providers/openai/v1/chat/completions',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
+    },
+  );
+}
+
+async function callChatRoute(
+  body: unknown,
+  provider = 'openai',
+  signal?: AbortSignal,
+): Promise<Response> {
+  return chatCompletionsRoute(buildChatRouteRequest(body, signal), {
+    params: Promise.resolve({ provider }),
+  });
+}
+
+async function testGenericChatRouteCaps(): Promise<void> {
+  const failFetch = (async () => {
+    throw new Error('fetch must not run for rejected requests');
+  }) as typeof fetch;
+
+  await withEnvAndFetch(
+    { OPENAI_API_KEY: 'sk-test-route-key-abcdef' },
+    failFetch,
+    async () => {
+      const base = (messages: unknown[], extra?: Record<string, unknown>) => ({
+        model: 'gpt-5',
+        messages,
+        ...extra,
+      });
+
+      const tooMany = await callChatRoute(
+        base(
+          Array.from({ length: 101 }, () => ({
+            role: 'user',
+            content: 'hi',
+          })),
+        ),
+      );
+      assert.equal(tooMany.status, 400);
+      let json = (await tooMany.json()) as {
+        error: { message: string; type: string };
+      };
+      assert.equal(json.error.type, 'invalid_request_error');
+      assert.match(json.error.message, /100/);
+
+      const tooLongMessage = await callChatRoute(
+        base([{ role: 'user', content: 'x'.repeat(32_001) }]),
+      );
+      assert.equal(tooLongMessage.status, 400);
+      json = (await tooLongMessage.json()) as {
+        error: { message: string; type: string };
+      };
+      assert.equal(json.error.type, 'invalid_request_error');
+      assert.match(json.error.message, /32000/);
+
+      const tooLongTotal = await callChatRoute(
+        base(
+          Array.from({ length: 5 }, () => ({
+            role: 'user',
+            content: 'y'.repeat(26_000),
+          })),
+        ),
+      );
+      assert.equal(tooLongTotal.status, 400);
+      json = (await tooLongTotal.json()) as {
+        error: { message: string; type: string };
+      };
+      assert.equal(json.error.type, 'invalid_request_error');
+      assert.match(json.error.message, /128000/);
+
+      const nonObjectSchema = await callChatRoute(
+        base([{ role: 'user', content: 'hi' }], {
+          response_format: {
+            type: 'json_schema',
+            json_schema: {
+              name: 'out',
+              schema: { type: 'string' },
+            },
+          },
+        }),
+      );
+      assert.equal(nonObjectSchema.status, 400);
+      json = (await nonObjectSchema.json()) as {
+        error: { message: string; type: string };
+      };
+      assert.equal(json.error.type, 'invalid_request_error');
+      assert.match(json.error.message, /object/);
+
+      const missingTypeSchema = await callChatRoute(
+        base([{ role: 'user', content: 'hi' }], {
+          response_format: {
+            type: 'json_schema',
+            json_schema: { name: 'out', schema: { properties: {} } },
+          },
+        }),
+      );
+      assert.equal(missingTypeSchema.status, 400);
+    },
+  );
+
+  let capturedBody: Record<string, unknown> = {};
+  const okFetch = (async (
+    _url: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<
+      string,
+      unknown
+    >;
+    return new Response(
+      JSON.stringify({
+        choices: [
+          { finish_reason: 'stop', message: { content: '{"ok":true}' } },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  await withEnvAndFetch(
+    { OPENAI_API_KEY: 'sk-test-route-key-abcdef' },
+    okFetch,
+    async () => {
+      const schema = {
+        type: 'object',
+        properties: { ok: { type: 'boolean' } },
+        required: ['ok'],
+      };
+      const response = await callChatRoute({
+        model: 'gpt-5',
+        messages: [
+          { role: 'system', content: 'sys' },
+          { role: 'user', content: 'hi' },
+        ],
+        response_format: {
+          type: 'json_schema',
+          json_schema: { name: 'out', schema },
+        },
+      });
+      assert.equal(response.status, 200);
+      const json = (await response.json()) as {
+        choices: Array<{ message: { content: string } }>;
+      };
+      assert.equal(json.choices[0].message.content, '{"ok":true}');
+      assert.equal(
+        (capturedBody.response_format as Record<string, unknown>)?.type,
+        'json_object',
+      );
+    },
+  );
+}
+
+async function testGenericChatRouteAbortPropagation(): Promise<void> {
+  const controller = new AbortController();
+  let markStarted: (() => void) | undefined;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const mockFetch = (async (
+    _url: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    markStarted?.();
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        },
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  await withEnvAndFetch(
+    { OPENAI_API_KEY: 'sk-test-route-abort-key' },
+    mockFetch,
+    async () => {
+      const pending = callChatRoute(
+        {
+          model: 'gpt-5',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+        'openai',
+        controller.signal,
+      );
+      await started;
+      controller.abort();
+      const response = await pending;
+      assert.equal(response.status, 502);
+      const json = (await response.json()) as {
+        error: { message: string; type: string };
+      };
+      assert.equal(json.error.type, 'upstream_error');
+      assert.match(json.error.message, /abort/i);
+      assert.doesNotMatch(json.error.message, /timed out/);
+    },
+  );
+}
+
 async function testRunWriterAgentLoopWithMockedFetch(): Promise<void> {
   const writerPrompts: string[] = [];
   const responses = [
@@ -700,11 +1250,18 @@ async function testRunWriterAgentLoopWithMockedFetch(): Promise<void> {
 async function main(): Promise<void> {
   testModelFilters();
   testTokenFieldLogic();
+  await testOllamaModelListingFilter();
   await testMissingEnvKeyErrors();
   await testEmptyChatContentErrors();
   await testUpstreamErrorDetailRedaction();
   testErrorDetailCapAndStandaloneRedaction();
   await testBodyReadErrorWrapping();
+  await testGeminiRequestConstruction();
+  await testHttp200ErrorPayloadRedaction();
+  await testNetworkErrorReasonCappedAndRedacted();
+  await testAbortSignalPropagation();
+  await testGenericChatRouteCaps();
+  await testGenericChatRouteAbortPropagation();
   await testRunWriterAgentLoopWithMockedFetch();
   console.log('ai-writer-agent provider tests passed');
 }

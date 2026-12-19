@@ -39,7 +39,7 @@ export async function listOpenCodeGoModels(): Promise<string[]> {
 export async function openCodeGoChatCompletion(
   options: ChatCompletionOptions,
 ): Promise<string> {
-  requireEnv('opencode-go', 'OPENCODE_GO_API_KEY');
+  const key = requireEnv('opencode-go', 'OPENCODE_GO_API_KEY');
   const payload = await fetchProviderJson({
     provider: 'opencode-go',
     envVar: 'OPENCODE_GO_API_KEY',
@@ -51,6 +51,7 @@ export async function openCodeGoChatCompletion(
     },
     body: buildOpenAiCompatibleBody(options, options.model),
     timeoutMs: CHAT_TIMEOUT_MS,
+    signal: options.signal,
   });
-  return extractOpenAiChatText(payload, 'opencode-go');
+  return extractOpenAiChatText(payload, 'opencode-go', [key]);
 }

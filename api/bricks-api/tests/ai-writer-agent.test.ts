@@ -15,6 +15,7 @@ import {
   parseWriterMessage,
   prepareWriterAgentRequest,
   resolveRowTags,
+  runWriterAgent,
   ROLEPLAY_RESPONSE_SCHEMA,
   WRITER_RESPONSE_SCHEMA,
   type FeedbackRound,
@@ -30,6 +31,30 @@ async function captureAiProviderError(
     throw error;
   }
   throw new Error('Expected AiProviderError, but call succeeded');
+}
+
+async function withEnvAndFetch(
+  env: Record<string, string | undefined>,
+  fetchMock: typeof fetch,
+  fn: () => Promise<void>,
+): Promise<void> {
+  const savedFetch = globalThis.fetch;
+  const savedEnv = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(env)) {
+    savedEnv.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  globalThis.fetch = fetchMock;
+  try {
+    await fn();
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const [key, value] of savedEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 }
 
 function testResolveRowTagsSinglePass(): void {
@@ -117,6 +142,18 @@ function testWriterPromptPrecedenceRulesAndHistory(): void {
   assert.ok(prompt.indexOf('Round 1:') < prompt.indexOf('Round 2:'));
   assert.ok(prompt.indexOf('Round 2:') < prompt.indexOf('Round 3:'));
   assert.match(prompt, /Write the message now as JSON only\./);
+  assert.match(
+    prompt,
+    /Ban vague verbs such as helps, empowers, unlocks, streamlines, and specializes in;/,
+  );
+  assert.match(
+    prompt,
+    /Rapport priority: shared identity first, then a non-obvious pivot, then a specific in-the-trenches build story; otherwise omit rapport entirely\./,
+  );
+  assert.match(
+    prompt,
+    /Opener or rapport: optional; apply the rapport priority above and otherwise omit\./,
+  );
 
   const firstAttempt = buildWriterPrompt('   ', []);
   assert.match(firstAttempt, /No additional instructions\./);
@@ -153,6 +190,10 @@ function testRoleplayPromptRubric(): void {
   );
   assert.match(prompt, /Approve only when the score is 8 or higher/);
   assert.match(prompt, /Reject for any of these: generic openers/);
+  assert.match(
+    prompt,
+    /vague verbs such as helps, empowers, unlocks, streamlines, and specializes in\./,
+  );
   assert.ok(prompt.includes('  Lead is VP Ops at {Company}.  '));
   assert.match(
     prompt,
@@ -385,6 +426,35 @@ async function testConfigNormalization(): Promise<void> {
     'No additional instructions.',
   );
 
+  const disabledWithValidIterations = prepareWriterAgentRequest({
+    config: {
+      ...baseConfig,
+      roleplayEnabled: false,
+      maxIterations: 3,
+    },
+    row: {},
+  });
+  assert.equal(disabledWithValidIterations.config.maxIterations, 1);
+
+  for (const value of [999, 'x']) {
+    const error = await captureAiProviderError(() =>
+      prepareWriterAgentRequest({
+        config: {
+          ...baseConfig,
+          roleplayEnabled: false,
+          maxIterations: value,
+        },
+        row: {},
+      }),
+    );
+    assert.equal(error.status, 400);
+    assert.equal(error.type, 'invalid_request_error');
+    assert.match(
+      error.message,
+      /config\.maxIterations must be a positive integer between 1 and 10\./,
+    );
+  }
+
   const emptyCreatorInstructions = prepareWriterAgentRequest({
     config: { ...baseConfig, messageCreatorInstructions: '   ' },
     row: {},
@@ -477,6 +547,207 @@ async function testConfigNormalization(): Promise<void> {
     row: {},
   });
   assert.equal(nullIterations.config.maxIterations, 5);
+
+  const maxInstruction = 'x'.repeat(20_000);
+  const cappedInstructions = prepareWriterAgentRequest({
+    config: {
+      ...baseConfig,
+      messageCreatorInstructions: maxInstruction,
+      leadRoleplayInstructions: maxInstruction,
+    },
+    row: {},
+  });
+  assert.equal(cappedInstructions.config.messageCreatorInstructions, maxInstruction);
+  assert.equal(cappedInstructions.config.roleplayInstructions, maxInstruction);
+
+  for (const field of [
+    'messageCreatorInstructions',
+    'leadRoleplayInstructions',
+  ] as const) {
+    const error = await captureAiProviderError(() =>
+      prepareWriterAgentRequest({
+        config: { ...baseConfig, [field]: 'x'.repeat(20_001) },
+        row: {},
+      }),
+    );
+    assert.equal(error.status, 400);
+    assert.equal(error.type, 'invalid_request_error');
+    assert.match(
+      error.message,
+      new RegExp(`config\\.${field} must be at most 20000 characters\\.`),
+    );
+  }
+
+  const expandedInstructionError = await captureAiProviderError(() =>
+    prepareWriterAgentRequest({
+      config: {
+        ...baseConfig,
+        messageCreatorInstructions: '{Name} '.repeat(100),
+      },
+      row: { Name: 'x'.repeat(10_000) },
+    }),
+  );
+  assert.equal(expandedInstructionError.status, 400);
+  assert.equal(expandedInstructionError.type, 'invalid_request_error');
+  assert.match(
+    expandedInstructionError.message,
+    /config\.messageCreatorInstructions must be at most 20000 characters after resolving row tags\./,
+  );
+
+  const rowAtKeyLimit = Object.fromEntries(
+    Array.from({ length: 200 }, (_, index) => [`k${index}`, 'v']),
+  );
+  const cappedRow = prepareWriterAgentRequest({
+    config: baseConfig,
+    row: rowAtKeyLimit,
+  });
+  assert.equal(Object.keys(cappedRow.row).length, 200);
+
+  const tooManyRowKeys = await captureAiProviderError(() =>
+    prepareWriterAgentRequest({
+      config: baseConfig,
+      row: {
+        ...rowAtKeyLimit,
+        extra: 'v',
+      },
+    }),
+  );
+  assert.equal(tooManyRowKeys.status, 400);
+  assert.equal(tooManyRowKeys.type, 'invalid_request_error');
+  assert.match(tooManyRowKeys.message, /row must have at most 200 keys\./);
+
+  const keyAtLimit = 'k'.repeat(200);
+  const cappedKeyRow = prepareWriterAgentRequest({
+    config: baseConfig,
+    row: { [keyAtLimit]: 'v' },
+  });
+  assert.equal(cappedKeyRow.row[keyAtLimit], 'v');
+
+  const tooLongRowKey = await captureAiProviderError(() =>
+    prepareWriterAgentRequest({
+      config: baseConfig,
+      row: { ['k'.repeat(201)]: 'v' },
+    }),
+  );
+  assert.equal(tooLongRowKey.status, 400);
+  assert.equal(tooLongRowKey.type, 'invalid_request_error');
+  assert.match(
+    tooLongRowKey.message,
+    /row keys must be at most 200 characters\./,
+  );
+
+  const valueAtLimit = 'v'.repeat(10_000);
+  const cappedValueRow = prepareWriterAgentRequest({
+    config: baseConfig,
+    row: { Name: valueAtLimit },
+  });
+  assert.equal(cappedValueRow.row.Name, valueAtLimit);
+
+  const tooLongRowValue = await captureAiProviderError(() =>
+    prepareWriterAgentRequest({
+      config: baseConfig,
+      row: { Name: 'v'.repeat(10_001) },
+    }),
+  );
+  assert.equal(tooLongRowValue.status, 400);
+  assert.equal(tooLongRowValue.type, 'invalid_request_error');
+  assert.match(
+    tooLongRowValue.message,
+    /row\.Name must be at most 10000 characters\./,
+  );
+}
+
+async function testRunWriterAgentAbortAndDeadline(): Promise<void> {
+  const body = {
+    config: {
+      creatorProvider: 'openai',
+      roleplayProvider: 'openai',
+      messageCreatorModel: 'gpt-5',
+      leadRoleplayModel: 'gpt-5',
+      roleplayEnabled: true,
+      maxIterations: 2,
+    },
+    row: {},
+  };
+  const failFetch = (async () => {
+    throw new Error('fetch must not run before a pre-abort or expired deadline');
+  }) as typeof fetch;
+
+  const originalLog = console.log;
+  console.log = () => {};
+  try {
+    await withEnvAndFetch(
+      { OPENAI_API_KEY: 'sk-test-writer-abort-key-abcdef' },
+      failFetch,
+      async () => {
+        const preAborted = new AbortController();
+        preAborted.abort();
+        const abortError = await captureAiProviderError(() =>
+          runWriterAgent(body, { signal: preAborted.signal }),
+        );
+        assert.equal(abortError.status, 502);
+        assert.equal(abortError.type, 'upstream_error');
+        assert.equal(abortError.message, 'Writer agent request was aborted.');
+
+        const deadlineError = await captureAiProviderError(() =>
+          runWriterAgent(body, { deadlineMs: 0 }),
+        );
+        assert.equal(deadlineError.status, 502);
+        assert.equal(deadlineError.type, 'upstream_error');
+        assert.equal(deadlineError.message, 'Writer agent deadline exceeded.');
+      },
+    );
+
+    let fetchCalls = 0;
+    const delayedFetch = (async () => {
+      fetchCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: JSON.stringify({ message: 'Draft' }) },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    await withEnvAndFetch(
+      { OPENAI_API_KEY: 'sk-test-writer-deadline-key-abcdef' },
+      delayedFetch,
+      async () => {
+        const error = await captureAiProviderError(() =>
+          runWriterAgent(body, { deadlineMs: 5 }),
+        );
+        assert.equal(error.status, 502);
+        assert.equal(error.type, 'upstream_error');
+        assert.equal(error.message, 'Writer agent deadline exceeded.');
+        assert.equal(fetchCalls, 1);
+      },
+    );
+
+    fetchCalls = 0;
+    await withEnvAndFetch(
+      { OPENAI_API_KEY: 'sk-test-writer-abort-key-abcdef' },
+      delayedFetch,
+      async () => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(), 5);
+        const error = await captureAiProviderError(() =>
+          runWriterAgent(body, { signal: controller.signal }),
+        );
+        assert.equal(error.status, 502);
+        assert.equal(error.type, 'upstream_error');
+        assert.equal(error.message, 'Writer agent request was aborted.');
+        assert.equal(fetchCalls, 1);
+      },
+    );
+  } finally {
+    console.log = originalLog;
+  }
 }
 
 async function main(): Promise<void> {
@@ -486,6 +757,7 @@ async function main(): Promise<void> {
   await testParseWriterMessage();
   testParseRoleplayFeedback();
   await testConfigNormalization();
+  await testRunWriterAgentAbortAndDeadline();
   console.log('ai-writer-agent tests passed');
 }
 

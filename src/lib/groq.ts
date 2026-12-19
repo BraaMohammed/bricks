@@ -27,16 +27,6 @@ export function hasGroqApiKey(): boolean {
 }
 
 /**
- * Check if a model is a Groq model
- * Rate limits (Free tier):
- * - Most models: 30 requests/min, 1K requests/day
- * - Qwen/Kimi models: 60 requests/min, 1K requests/day
- */
-export function isGroqModel(model: string): boolean {
-  return /^(openai\/gpt-oss-|qwen\/|moonshotai\/|llama-|meta-models\/|minimaxai\/)/.test(model);
-}
-
-/**
  * Send a chat request to Groq API (OpenAI-compatible)
  */
 export async function sendGroqChatRequest(

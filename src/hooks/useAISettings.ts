@@ -30,7 +30,7 @@ import {
   ModelDefinition,
   CustomProvider
 } from '@/lib/constants/aiModels';
-import { detectThinkingSupport } from '@/lib/providers/aiProviders';
+import { detectThinkingSupport } from '@/lib/providers/modelCapabilities';
 import { toast } from '@/hooks/use-toast';
 
 export interface AISettings {

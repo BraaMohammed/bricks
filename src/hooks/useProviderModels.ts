@@ -4,11 +4,13 @@ import {
   AIProvider,
   ModelDefinition,
   DEFAULT_ANTHROPIC_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GROQ_MODEL,
   DEFAULT_OPENAI_MODEL,
   DEFAULT_OPENCODE_GO_MODEL,
   getProviderModels,
 } from '@/lib/constants/aiModels';
-import { detectThinkingSupport } from '@/lib/providers/aiProviders';
+import { detectThinkingSupport } from '@/lib/providers/modelCapabilities';
 import {
   isModelListLoading,
   LIVE_MODEL_PROVIDERS,
@@ -32,6 +34,8 @@ export function isLiveProvider(provider: AIProvider): provider is LiveProvider {
 export function getPreferredDefaultModel(provider: AIProvider): string | undefined {
   if (provider === 'opencode-go') return DEFAULT_OPENCODE_GO_MODEL;
   if (provider === 'openai') return DEFAULT_OPENAI_MODEL;
+  if (provider === 'gemini') return DEFAULT_GEMINI_MODEL;
+  if (provider === 'groq') return DEFAULT_GROQ_MODEL;
   if (provider === 'anthropic') return DEFAULT_ANTHROPIC_MODEL;
   return undefined;
 }
@@ -53,6 +57,11 @@ interface ProviderModelsCacheEntry {
   error: string | null;
 }
 
+/**
+ * Only successful live loads are cached as loaded. Failures return the static
+ * fallback models + error to the current hook but stay retryable on the next
+ * mount or explicit refresh.
+ */
 const cache = new Map<LiveProvider, ProviderModelsCacheEntry>();
 const pendingRequests = new Map<LiveProvider, Promise<ProviderModelsCacheEntry>>();
 
@@ -89,19 +98,6 @@ function toDisplayName(id: string): string {
     .join(' ');
 }
 
-function inferThinkingSupport(modelId: string): boolean {
-  const lower = modelId.toLowerCase();
-  if (
-    lower.includes('claude') ||
-    lower.includes('gpt-6') ||
-    lower.includes('thinking') ||
-    lower.includes('reasoning')
-  ) {
-    return true;
-  }
-  return /(?:^|[/-])o[1-9](?:$|[-.])/.test(lower);
-}
-
 function buildLiveModels(provider: LiveProvider, ids: string[]): ModelDefinition[] {
   const staticModels = getProviderModels(provider);
   const staticById = new Map(staticModels.map(model => [model.id, model]));
@@ -127,7 +123,7 @@ function buildLiveModels(provider: LiveProvider, ids: string[]): ModelDefinition
       models.push({
         id,
         name: toDisplayName(id),
-        supportsThinking: inferThinkingSupport(id),
+        supportsThinking: detectThinkingSupport(id),
         cost: 'Live',
       });
     }
@@ -170,7 +166,7 @@ async function fetchProviderModels(provider: LiveProvider): Promise<ProviderMode
       }
       return {
         models: staticModels,
-        loaded: true,
+        loaded: false,
         error: message,
       };
     }
@@ -180,7 +176,7 @@ async function fetchProviderModels(provider: LiveProvider): Promise<ProviderMode
     if (models.length === 0) {
       return {
         models: staticModels,
-        loaded: true,
+        loaded: false,
         error: `No live models returned for ${provider}`,
       };
     }
@@ -193,7 +189,7 @@ async function fetchProviderModels(provider: LiveProvider): Promise<ProviderMode
         : error.message
       : `Failed to load ${provider} models`;
 
-    return { models: staticModels, loaded: true, error: message };
+    return { models: staticModels, loaded: false, error: message };
   } finally {
     clearTimeout(timeoutId);
   }
@@ -205,17 +201,21 @@ async function loadProviderModels(provider: LiveProvider): Promise<ProviderModel
 
   const request = fetchProviderModels(provider)
     .then((entry) => {
-      cache.set(provider, entry);
+      if (entry.loaded && !entry.error) {
+        cache.set(provider, entry);
+      } else {
+        // Do not keep a failed load cached as loaded; retry on next mount/refresh.
+        cache.delete(provider);
+      }
       return entry;
     })
     .catch(() => {
-      const fallback: ProviderModelsCacheEntry = {
+      cache.delete(provider);
+      return {
         models: getProviderModels(provider),
-        loaded: true,
+        loaded: false,
         error: `Failed to load ${provider} models`,
       };
-      cache.set(provider, fallback);
-      return fallback;
     })
     .finally(() => {
       pendingRequests.delete(provider);
@@ -232,15 +232,35 @@ interface ProviderModelsHookState {
   error: string | null;
 }
 
-export function useProviderModels(provider: AIProvider): {
+export interface UseProviderModelsOptions {
+  /**
+   * Disables the backend live request (used by legacy browser-key modes that
+   * resolve models from the static catalog/client Ollama list instead).
+   */
+  enabled?: boolean;
+}
+
+export function useProviderModels(
+  provider: AIProvider,
+  options: UseProviderModelsOptions = {},
+): {
   models: ModelDefinition[];
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
 } {
-  const live = isLiveProvider(provider);
+  const enabled = options.enabled ?? true;
+  const live = enabled && isLiveProvider(provider);
   const staticModels = useMemo(() => getProviderModels(provider), [provider]);
   const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [state, setState] = useState<ProviderModelsHookState>(() => {
     if (!live) {
@@ -253,7 +273,7 @@ export function useProviderModels(provider: AIProvider): {
   useEffect(() => {
     const requestId = ++requestIdRef.current;
 
-    if (!isLiveProvider(provider)) {
+    if (!enabled || !isLiveProvider(provider)) {
       setState({ provider, models: getProviderModels(provider), loading: false, error: null });
       return;
     }
@@ -265,23 +285,29 @@ export function useProviderModels(provider: AIProvider): {
     }
 
     setState({ provider, models: entry.models, loading: true, error: null });
+    let cancelled = false;
     void loadProviderModels(provider).then((next) => {
-      if (requestIdRef.current !== requestId) return;
+      if (cancelled || requestIdRef.current !== requestId) return;
       setState({ provider, models: next.models, loading: false, error: next.error });
     });
-  }, [provider]);
+    return () => {
+      cancelled = true;
+    };
+  }, [provider, enabled]);
 
   const refresh = useCallback(async () => {
-    if (!isLiveProvider(provider)) return;
+    if (!enabled || !isLiveProvider(provider)) return;
 
     const requestId = ++requestIdRef.current;
     const current = getCacheEntry(provider);
-    setState({ provider, models: current.models, loading: true, error: null });
+    if (mountedRef.current) {
+      setState({ provider, models: current.models, loading: true, error: null });
+    }
 
     const next = await loadProviderModels(provider);
-    if (requestIdRef.current !== requestId) return;
+    if (!mountedRef.current || requestIdRef.current !== requestId) return;
     setState({ provider, models: next.models, loading: false, error: next.error });
-  }, [provider]);
+  }, [provider, enabled]);
 
   const cached = live ? getCacheEntry(provider) : null;
   const isCurrent = state.provider === provider;
@@ -299,6 +325,18 @@ export interface ProviderModelOptionsParams {
   ollamaChecking?: boolean;
   /** Pre-resolved static models (for selectors that receive an available list). */
   staticModels?: ModelDefinition[];
+  /**
+   * AI Writer Agent only: resolve openai/gemini/groq/anthropic from the backend
+   * live provider lists and surface backend errors/retries. Legacy browser-key
+   * modes keep using the static catalog silently.
+   */
+  liveModelsFromBackend?: boolean;
+  /**
+   * AI Writer Agent only: resolve Ollama from the backend live list using the
+   * backend's OLLAMA_BASE_URL. Legacy/global modes keep using the client
+   * Ollama list (localStorage base URL).
+   */
+  ollamaFromBackend?: boolean;
 }
 
 export interface ProviderModelOptionsResult {
@@ -314,9 +352,12 @@ export interface ProviderModelOptionsResult {
 }
 
 /**
- * Single resolved model source for a provider: live backend models for
- * openai/gemini/groq/anthropic/ollama, live OpenCode Go models for
- * opencode-go, and the static catalog (plus dynamic waterfall list) otherwise.
+ * Single resolved model source for a provider.
+ *
+ * Legacy browser-key editors use the static catalog, live backend waterfall
+ * list, client Ollama list, and live OpenCode Go models. Only the AI Writer
+ * Agent opts into backend provider model lists (`liveModelsFromBackend` and
+ * `ollamaFromBackend`) because its execution resolves providers server-side.
  */
 export function useProviderModelOptions(
   provider: AIProvider,
@@ -328,11 +369,17 @@ export function useProviderModelOptions(
     backendChecking = false,
     ollamaChecking = false,
     staticModels,
+    liveModelsFromBackend = false,
+    ollamaFromBackend = false,
   } = params;
-  const live = useProviderModels(provider);
+  const isOllama = provider === 'ollama';
+  const useBackendLive =
+    isLiveProvider(provider) &&
+    (isOllama ? ollamaFromBackend : liveModelsFromBackend);
+  const live = useProviderModels(provider, { enabled: useBackendLive });
   const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
 
-  if (isLiveProvider(provider)) {
+  if (useBackendLive) {
     return {
       models: live.models,
       loading: live.loading,

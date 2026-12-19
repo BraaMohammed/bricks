@@ -12,7 +12,11 @@ import {
 import { filterGeminiModelIds } from '../filters';
 import { fetchProviderJson } from '../http';
 import { extractGeminiChatText } from '../response';
-import type { ChatCompletionOptions } from '../types';
+import {
+  AiProviderError,
+  type ChatCompletionOptions,
+  type ChatMessage,
+} from '../types';
 
 export async function listGeminiModels(): Promise<string[]> {
   const key = requireEnv('gemini', 'GOOGLE_AI_STUDIO_API_KEY');
@@ -44,17 +48,54 @@ export async function listGeminiModels(): Promise<string[]> {
   return filterGeminiModelIds(entries);
 }
 
+interface GeminiContent {
+  role: 'user' | 'model';
+  parts: Array<{ text: string }>;
+}
+
+function buildGeminiContents(messages: ChatMessage[]): GeminiContent[] {
+  const contents: GeminiContent[] = [];
+  for (const message of messages) {
+    if (message.role === 'system') continue;
+    const role = message.role === 'assistant' ? 'model' : 'user';
+    const last = contents[contents.length - 1];
+    if (last && last.role === role) {
+      last.parts[0].text = `${last.parts[0].text}\n\n${message.content}`;
+    } else {
+      contents.push({ role, parts: [{ text: message.content }] });
+    }
+  }
+  return contents;
+}
+
 export async function geminiChatCompletion(
   options: ChatCompletionOptions,
 ): Promise<string> {
   const key = requireEnv('gemini', 'GOOGLE_AI_STUDIO_API_KEY');
   const model = options.model.trim().replace(/^models\//, '');
   const wantsJson = Boolean(options.responseSchema || options.jsonMode);
-  const joined = options.messages.map((m) => m.content).join('\n\n');
-  const text =
-    wantsJson && !options.responseSchema
-      ? `${joined}\n\nRespond with only a valid JSON object.`
-      : joined;
+
+  let systemInstruction = options.messages
+    .filter((message) => message.role === 'system')
+    .map((message) => message.content)
+    .filter((content) => content.trim().length > 0)
+    .join('\n\n');
+  if (wantsJson && !options.responseSchema) {
+    const jsonInstruction = 'Respond with only a valid JSON object.';
+    systemInstruction = systemInstruction
+      ? `${systemInstruction}\n\n${jsonInstruction}`
+      : jsonInstruction;
+  }
+
+  const contents = buildGeminiContents(options.messages);
+  if (contents.length === 0) {
+    throw new AiProviderError(
+      'gemini requires at least one user or assistant message.',
+      400,
+      'invalid_request_error',
+      'gemini',
+    );
+  }
 
   const generationConfig: Record<string, unknown> = {
     maxOutputTokens: options.maxTokens ?? DEFAULT_GEMINI_MAX_TOKENS,
@@ -68,6 +109,14 @@ export async function geminiChatCompletion(
   if (wantsJson) {
     generationConfig.responseMimeType = 'application/json';
   }
+  if (options.responseSchema) {
+    generationConfig.responseSchema = options.responseSchema;
+  }
+
+  const body: Record<string, unknown> = { contents, generationConfig };
+  if (systemInstruction) {
+    body.systemInstruction = { parts: [{ text: systemInstruction }] };
+  }
 
   const payload = await fetchProviderJson({
     provider: 'gemini',
@@ -78,11 +127,9 @@ export async function geminiChatCompletion(
       'x-goog-api-key': key,
       'Content-Type': 'application/json',
     },
-    body: {
-      contents: [{ parts: [{ text }] }],
-      generationConfig,
-    },
+    body,
     timeoutMs: CHAT_TIMEOUT_MS,
+    signal: options.signal,
   });
-  return extractGeminiChatText(payload);
+  return extractGeminiChatText(payload, [key]);
 }

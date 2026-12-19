@@ -17,6 +17,8 @@ import {
   useProviderModelOptions,
 } from '@/hooks/useProviderModels';
 import { getProviderModels, type AIProvider } from '@/lib/constants/aiModels';
+import { resolveRowTagsPreview } from '@/lib/aiAgents';
+import { RetryNotice } from '@/components/deepResearch/RetryNotice';
 import { ProviderSelector } from '../ProviderSelector';
 import { ModelSelector } from '../ModelSelector';
 
@@ -57,10 +59,14 @@ export const AIAgentsModeEditor = () => {
   const creatorModels = useProviderModelOptions(creatorProvider, {
     backendModels: backend.models,
     backendChecking: backend.checking,
+    liveModelsFromBackend: true,
+    ollamaFromBackend: true,
   });
   const roleplayModels = useProviderModelOptions(roleplayProvider, {
     backendModels: backend.models,
     backendChecking: backend.checking,
+    liveModelsFromBackend: true,
+    ollamaFromBackend: true,
   });
 
   const handleInputChange = () => {
@@ -105,27 +111,24 @@ export const AIAgentsModeEditor = () => {
 
   const handleCreatorProviderChange = (value: AIProvider) => {
     onCreatorProviderChange(value);
-    onMessageCreatorModelChange(
-      resolveDefaultModel(value, getProviderModels(value, [], backend.models))
-    );
+    const nextModel = resolveDefaultModel(value, getProviderModels(value, [], backend.models));
+    // Ollama resolves through the backend live list; keep the previous model
+    // instead of clearing it to '' while that list is unavailable/loading.
+    if (nextModel) onMessageCreatorModelChange(nextModel);
     handleInputChange();
   };
 
   const handleRoleplayProviderChange = (value: AIProvider) => {
     onRoleplayProviderChange(value);
-    onLeadRoleplayModelChange(
-      resolveDefaultModel(value, getProviderModels(value, [], backend.models))
-    );
+    const nextModel = resolveDefaultModel(value, getProviderModels(value, [], backend.models));
+    if (nextModel) onLeadRoleplayModelChange(nextModel);
     handleInputChange();
   };
 
-  const resolvePreview = (text: string) => {
-    if (!text || !firstRow) return text;
-    return text.replace(/\{([^}]+)\}/g, (match, columnName) => {
-      const value = firstRow[columnName.trim()];
-      return value ? String(value) : match;
-    });
-  };
+  const resolvePreview = (text: string) =>
+    firstRow ? resolveRowTagsPreview(text, firstRow) : text;
+  const ollamaHint =
+    providerStatusByProvider.ollama?.envVar || 'OLLAMA_BASE_URL';
 
   const creatorPreview = resolvePreview(messageCreatorInstructions);
   const roleplayPromptVisible = roleplayEnabled && roleplayPromptEnabled;
@@ -144,6 +147,23 @@ export const AIAgentsModeEditor = () => {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
+
+        {/* Backend provider status failure is relevant to the writer agent,
+            which resolves provider keys server-side. */}
+        {providerStatus.error && (
+          <p className="flex items-center justify-between gap-2 rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
+            <span className="break-words">
+              Backend provider status unavailable: {providerStatus.error}
+            </span>
+            <RetryNotice
+              onClick={() => void providerStatus.refresh()}
+              title="Retry provider status"
+              className="h-7 shrink-0 rounded-md border border-input bg-background px-3 font-mono text-[10px] text-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
+            >
+              Retry
+            </RetryNotice>
+          </p>
+        )}
 
         {/* Available columns */}
         <ColumnBadges
@@ -193,6 +213,12 @@ export const AIAgentsModeEditor = () => {
                 />
                 {creatorConfigHint && (
                   <p className="text-xs text-amber-600">{creatorConfigHint}</p>
+                )}
+                {creatorProvider === 'ollama' && (
+                  <p className="text-xs text-muted-foreground">
+                    Writer Agent uses the backend Ollama server ({ollamaHint} in
+                    api/bricks-api/.env.local); other modes use the Ollama URL from AI Settings.
+                  </p>
                 )}
               </div>
 
@@ -264,6 +290,12 @@ export const AIAgentsModeEditor = () => {
                   />
                   {roleplayConfigHint && (
                     <p className="text-xs text-amber-600">{roleplayConfigHint}</p>
+                  )}
+                  {roleplayProvider === 'ollama' && (
+                    <p className="text-xs text-muted-foreground">
+                      Writer Agent uses the backend Ollama server ({ollamaHint} in
+                      api/bricks-api/.env.local); other modes use the Ollama URL from AI Settings.
+                    </p>
                   )}
                 </div>
 

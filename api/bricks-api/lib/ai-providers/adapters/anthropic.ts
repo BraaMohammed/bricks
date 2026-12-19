@@ -131,6 +131,7 @@ export async function anthropicChatCompletion(
     },
     body,
     timeoutMs: CHAT_TIMEOUT_MS,
+    signal: options.signal,
   });
-  return extractAnthropicChatText(payload);
+  return extractAnthropicChatText(payload, [key]);
 }

@@ -71,13 +71,6 @@ export function hasGeminiApiKey(): boolean {
 }
 
 /**
- * Check if a model is a Gemini model
- */
-export function isGeminiModel(model: string): boolean {
-  return /^(gemini-|gemma-)/.test(model);
-}
-
-/**
  * Convert OpenAI-style messages to Gemini format
  * Note: Gemini doesn't have a separate 'system' role, so system messages
  * are prepended to the first user message

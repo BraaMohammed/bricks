@@ -34,7 +34,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   try {
-    const result = await runWriterAgent(body);
+    const result = await runWriterAgent(body, { signal: request.signal });
     return NextResponse.json(result, { status: 200, headers: corsHeaders });
   } catch (error) {
     if (error instanceof AiProviderError) {

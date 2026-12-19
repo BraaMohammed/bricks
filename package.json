@@ -16,7 +16,7 @@
     "test": "node scripts/run-repros.mjs",
     "test:repros": "node scripts/run-repros.mjs",
     "test:deep-research": "node .agents/skills/verify-deep-research/helpers/helpers.test.mjs && node api/bricks-api/node_modules/tsx/dist/cli.mjs tests/deep-research-store.test.ts && npm --prefix api/bricks-api run test:deep-research",
-    "test:ai-writer-agent": "npm --prefix api/bricks-api run test:ai-writer-agent"
+    "test:ai-writer-agent": "node api/bricks-api/node_modules/tsx/dist/cli.mjs tests/ai-writer-client.test.ts && npm --prefix api/bricks-api run test:ai-writer-agent"
   },
   "dependencies": {
     "@ai-sdk/google": "^3.0.34",

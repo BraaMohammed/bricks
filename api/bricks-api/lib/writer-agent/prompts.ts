@@ -81,10 +81,10 @@ PRE-WRITE ANALYSIS (do this silently before writing)
 - Infer the recipient's likely bottleneck from their stage and role.
 - Omit any element whose supporting fact is missing. Never invent, guess, or embellish facts.
 - Rephrase personalization in your own casual voice. Never quote a bio or headline verbatim.
-- Skip weak or generic rapport entirely. Avoid personal and religious topics. Mention education only when it creates a genuine contrast.
+- Rapport priority: shared identity first, then a non-obvious pivot, then a specific in-the-trenches build story; otherwise omit rapport entirely. Skip weak or generic rapport. Avoid personal and religious topics. Mention education only when it creates a genuine contrast.
 
 STRUCTURE
-- Opener or rapport: optional; omit if weak.
+- Opener or rapport: optional; apply the rapport priority above and otherwise omit.
 - One proof point with calibrated praise.
 - One short transition in your own words tying their current activity to a bottleneck.
 - Offer and value.
@@ -96,7 +96,7 @@ CALIBRATION
 - Match praise to the real size of the win.
 - When in doubt, understate one level: under-praising reads human, over-praising reads AI.
 - Never overpromise or state claims that cannot be verified.
-- Vague verbs such as helps, empowers, unlocks, streamlines, and specializes in are not achievements.
+- Ban vague verbs such as helps, empowers, unlocks, streamlines, and specializes in; state what was actually done and the concrete result instead.
 
 AVOID
 No generic openers, fake personalization, long paragraphs, weak or vague calls to action, spammy wording, stacked achievements, or direct quoting. Use only one hook per message.
@@ -141,7 +141,7 @@ Respond with ONLY a valid JSON object and no markdown, code fences, explanations
 
 SCORING (1-10)
 Score relevance, personalization, offer appeal, professionalism, and likelihood that you would respond.
-Reject for any of these: generic openers; fake personalization or quoted profile text; overpromising or unverifiable claims; spammy wording; long paragraphs; a weak or vague call to action; stacked achievements; mis-calibrated praise.
+Reject for any of these: generic openers; fake personalization or quoted profile text; overpromising or unverifiable claims; spammy wording; long paragraphs; a weak or vague call to action; stacked achievements; mis-calibrated praise; vague verbs such as helps, empowers, unlocks, streamlines, and specializes in.
 
 APPROVAL
 Approve only when the score is 8 or higher and the message is genuinely compelling. Otherwise set approved to false and give one concise sentence of feedback naming the most important fix.

@@ -15,6 +15,7 @@
  */
 
 import { Key, Sparks, Server, Flash } from 'iconoir-react';
+import { detectThinkingSupport } from '../providers/modelCapabilities';
 
 /**
  * Model definition interface
@@ -319,17 +320,6 @@ export function getProviderModels(
     default:
       return [];
   }
-}
-
-/**
- * Helper function to detect if an Ollama model supports thinking mode
- */
-function detectThinkingSupport(modelName: string): boolean {
-  const thinkingPatterns = [
-    'deepseek', 'r1', 'thinking', 'reasoning', 'o1', 'o3', 'qwq', 'qwen'
-  ];
-  const lowerModel = modelName.toLowerCase();
-  return thinkingPatterns.some(pattern => lowerModel.includes(pattern));
 }
 
 /**

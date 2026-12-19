@@ -6,6 +6,12 @@
  */
 
 import { getOpenCodeGoBaseUrl, getOpenCodeGoHeaders } from './opencodeGo';
+import {
+  detectThinkingSupport,
+  usesMaxCompletionTokensField,
+} from './modelCapabilities';
+
+export { detectThinkingSupport, usesMaxCompletionTokensField };
 
 /**
  * Detects if a model name belongs to Ollama
@@ -31,34 +37,6 @@ export const isOllamaModel = (modelName: string): boolean => {
   ];
 
   return ollamaPatterns.some(pattern => lowerModel.includes(pattern));
-};
-
-/**
- * Detects if a model supports thinking/reasoning mode
- * @param modelName - The name of the model to check
- * @returns true if the model supports thinking mode
- */
-export const detectThinkingSupport = (modelName: string): boolean => {
-  const thinkingPatterns = [
-    'deepseek', 'r1', 'thinking', 'reasoning', 'o1', 'o3', 'qwq', 'qwen'
-  ];
-  const lowerModel = modelName.toLowerCase();
-  return thinkingPatterns.some(pattern => lowerModel.includes(pattern));
-};
-
-/**
- * Models whose OpenAI-compatible API expects `max_completion_tokens` instead
- * of `max_tokens`. Mirrors the backend's provider-layer helper.
- */
-export const usesMaxCompletionTokensField = (model: string): boolean => {
-  const normalized = model.trim().toLowerCase();
-  const slash = normalized.lastIndexOf('/');
-  const id = slash === -1 ? normalized : normalized.slice(slash + 1);
-  return (
-    id.startsWith('gpt-5') ||
-    id.startsWith('gpt-6') ||
-    /^o[1-9]\d*(-|$)/.test(id)
-  );
 };
 
 /**

@@ -26,6 +26,7 @@ const OPENAI_EXCLUDED_TOKENS = [
 
 const GEMINI_EXCLUDED_TOKENS = [
   'imagen',
+  'image',
   'veo',
   'embedding',
   'tts',
@@ -43,6 +44,29 @@ const GROQ_EXCLUDED_TOKENS = [
   'safeguard',
   'embedding',
   'embed',
+];
+
+const OLLAMA_EXCLUDED_TOKENS = [
+  'embed',
+  'nomic-embed',
+  'mxbai-embed',
+  'bge',
+  'all-minilm',
+  'minilm',
+  'snowflake-arctic-embed',
+  'whisper',
+  'tts',
+  'speech',
+  'audio',
+  'stable-diffusion',
+  'diffusion',
+  'sdxl',
+  'flux',
+  'dall-e',
+  'dalle',
+  'image',
+  'rerank',
+  'moderation',
 ];
 
 function includesAny(value: string, tokens: readonly string[]): boolean {
@@ -100,6 +124,22 @@ export function filterGeminiModelIds(rawModels: readonly unknown[]): string[] {
     const id = model.name.trim().replace(/^models\//, '');
     if (!id) continue;
     if (includesAny(id.toLowerCase(), GEMINI_EXCLUDED_TOKENS)) continue;
+    candidates.push(id);
+  }
+  return dedupe(candidates);
+}
+
+/**
+ * Ollama chat models: keep chat/text and multimodal chat IDs, excluding
+ * embedding, speech, audio, image-generation and reranking models.
+ */
+export function filterOllamaModelIds(rawIds: readonly unknown[]): string[] {
+  const candidates: string[] = [];
+  for (const raw of rawIds) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (!id) continue;
+    if (includesAny(id.toLowerCase(), OLLAMA_EXCLUDED_TOKENS)) continue;
     candidates.push(id);
   }
   return dedupe(candidates);

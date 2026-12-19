@@ -33,6 +33,8 @@ export interface ChatCompletionOptions {
   responseSchema?: Record<string, unknown>;
   /** Requests JSON output without a schema (OpenAI response_format json_object). */
   jsonMode?: boolean;
+  /** Caller abort signal; cancels the upstream fetch when aborted. */
+  signal?: AbortSignal;
 }
 
 export interface ChatCompletionRequest extends ChatCompletionOptions {

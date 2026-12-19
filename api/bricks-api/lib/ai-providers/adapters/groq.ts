@@ -42,6 +42,7 @@ export async function groqChatCompletion(
     },
     body: buildOpenAiCompatibleBody(options, options.model, 2_048),
     timeoutMs: CHAT_TIMEOUT_MS,
+    signal: options.signal,
   });
-  return extractOpenAiChatText(payload, 'groq');
+  return extractOpenAiChatText(payload, 'groq', [key]);
 }

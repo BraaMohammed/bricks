@@ -17,6 +17,7 @@ import {
   waterfallModels,
   CustomProvider
 } from '@/lib/constants/aiModels';
+import { detectThinkingSupport } from '@/lib/providers/modelCapabilities';
 
 interface AISettingsState {
   aiProvider: AIProvider;
@@ -184,7 +185,7 @@ export const getAvailableModels = (
     return ollamaModels.map(modelName => ({
       id: modelName,
       name: modelName,
-      supportsThinking: false,
+      supportsThinking: detectThinkingSupport(modelName),
       cost: 'Free (Local)'
     }));
   }

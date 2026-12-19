@@ -17,6 +17,40 @@ export interface AgentConfig {
 
 type RowData = Record<string, string | number | boolean | null | undefined>;
 
+/** Minimum/maximum accepted iteration count (matches the UI slider and server). */
+export const MIN_AGENT_MAX_ITERATIONS = 1;
+export const MAX_AGENT_MAX_ITERATIONS = 10;
+const DEFAULT_AGENT_MAX_ITERATIONS = 5;
+
+/**
+ * Clamp a persisted maxIterations value into the supported 1..10 range.
+ * Invalid, missing, or non-positive values fall back to 5.
+ */
+export function normalizeAgentMaxIterations(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    return DEFAULT_AGENT_MAX_ITERATIONS;
+  }
+  return Math.min(value, MAX_AGENT_MAX_ITERATIONS);
+}
+
+/**
+ * Client-side preview of `{Column}` tags using the same semantics as the
+ * writer-agent backend: exact key lookup, own properties only, null/undefined
+ * render as '', other values (including 0 and false) render via String(value),
+ * and unknown tags stay literal.
+ */
+export function resolveRowTagsPreview(
+  template: string,
+  row: Record<string, unknown> | null | undefined
+): string {
+  if (!template || !row) return template;
+  return template.replace(/\{([^{}]+)\}/g, (tag, key: string) => {
+    if (!Object.prototype.hasOwnProperty.call(row, key)) return tag;
+    const value = row[key];
+    return value === null || value === undefined ? '' : String(value);
+  });
+}
+
 interface WriterAgentResponse {
   message?: string;
   approved?: boolean;
@@ -97,6 +131,7 @@ function stripTrailingCommas(json: string): string {
 function singleQuotedToJson(source: string): string | null {
   let output = '';
   let i = 0;
+  let lastSignificant = '';
 
   while (i < source.length) {
     const ch = source[i];
@@ -132,6 +167,7 @@ function singleQuotedToJson(source: string): string | null {
       }
       if (!closed) return null;
       output += JSON.stringify(value);
+      lastSignificant = '"';
       continue;
     }
     if (ch === '"') {
@@ -148,10 +184,27 @@ function singleQuotedToJson(source: string): string | null {
         j++;
       }
       output += source.slice(i, j);
+      lastSignificant = '"';
       i = j;
       continue;
     }
+    // Quote unquoted object-literal keys (legacy JS config objects), e.g.
+    // `{ maxIterations: 5 }` -> `{ "maxIterations": 5 }`, without evaluating code.
+    if (/[A-Za-z_$]/.test(ch) && (lastSignificant === '{' || lastSignificant === ',')) {
+      const match = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(source.slice(i));
+      if (match) {
+        let next = i + match[0].length;
+        while (next < source.length && /\s/.test(source[next])) next++;
+        if (source[next] === ':') {
+          output += JSON.stringify(match[0]);
+          lastSignificant = '"';
+          i += match[0].length;
+          continue;
+        }
+      }
+    }
     output += ch;
+    if (!/\s/.test(ch)) lastSignificant = ch;
     i++;
   }
 
@@ -206,13 +259,7 @@ export function decodeAIAgentsFormula(formula: string): AgentConfig | null {
   const parsed = parseConfigObject(literal);
   if (!parsed) return null;
 
-  const rawMaxIterations = parsed.maxIterations;
-  const maxIterations =
-    typeof rawMaxIterations === 'number' &&
-    Number.isInteger(rawMaxIterations) &&
-    rawMaxIterations >= 1
-      ? rawMaxIterations
-      : 5;
+  const maxIterations = normalizeAgentMaxIterations(parsed.maxIterations);
 
   const config: AgentConfig = {
     creatorProvider: normalizeProvider(parsed.creatorProvider),

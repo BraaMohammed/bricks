@@ -7,6 +7,7 @@ import {
   MODELS_TIMEOUT_MS,
   getOllamaBaseUrl,
 } from '../config';
+import { filterOllamaModelIds } from '../filters';
 import { fetchProviderJson } from '../http';
 import { buildOpenAiCompatibleBody } from '../request';
 import { extractDataModelIds, extractOpenAiChatText } from '../response';
@@ -35,14 +36,7 @@ export async function listOllamaModels(): Promise<string[]> {
   }).catch((error: unknown) => {
     throw addOllamaHint(error, baseUrl);
   });
-  const seen = new Set<string>();
-  const ids: string[] = [];
-  for (const id of extractDataModelIds(payload)) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    ids.push(id);
-  }
-  return ids;
+  return filterOllamaModelIds(extractDataModelIds(payload));
 }
 
 export async function ollamaChatCompletion(
@@ -56,6 +50,7 @@ export async function ollamaChatCompletion(
     headers: { 'Content-Type': 'application/json' },
     body: buildOpenAiCompatibleBody(options, options.model),
     timeoutMs: CHAT_TIMEOUT_MS,
+    signal: options.signal,
   }).catch((error: unknown) => {
     throw addOllamaHint(error, baseUrl);
   });

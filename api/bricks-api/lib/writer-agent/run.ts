@@ -46,6 +46,11 @@ export interface WriterAgentRequestBody {
   row: RowData;
 }
 
+export interface WriterAgentRunOptions {
+  signal?: AbortSignal;
+  deadlineMs?: number;
+}
+
 export interface WriterAgentResult {
   message: string;
   approved: boolean;
@@ -80,6 +85,12 @@ type NormalizedWriterAgentConfig =
 
 const DEFAULT_MAX_ITERATIONS = 5;
 const MAX_ITERATIONS = 10;
+const MAX_INSTRUCTION_CHARS = 20_000;
+const MAX_ROW_KEYS = 200;
+const MAX_ROW_KEY_CHARS = 200;
+const MAX_ROW_STRING_CHARS = 10_000;
+// Route maxDuration is 300s; leave a margin to return a clean error.
+export const WRITER_AGENT_DEADLINE_MS = 290_000;
 
 function invalid(message: string): never {
   throw new AiProviderError(message, 400, 'invalid_request_error');
@@ -93,8 +104,20 @@ function parseRow(raw: unknown): RowData {
   if (!isRecord(raw)) {
     invalid("Request body must include a 'row' object.");
   }
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_ROW_KEYS) {
+    invalid(`row must have at most ${MAX_ROW_KEYS} keys.`);
+  }
   const row: RowData = {};
-  for (const [key, value] of Object.entries(raw)) {
+  for (const [key, value] of entries) {
+    if (key.length > MAX_ROW_KEY_CHARS) {
+      invalid(`row keys must be at most ${MAX_ROW_KEY_CHARS} characters.`);
+    }
+    if (typeof value === 'string' && value.length > MAX_ROW_STRING_CHARS) {
+      invalid(
+        `row.${key} must be at most ${MAX_ROW_STRING_CHARS} characters.`,
+      );
+    }
     if (
       value === undefined ||
       value === null ||
@@ -115,7 +138,24 @@ function readOptionalString(value: unknown, field: string): string {
   if (typeof value !== 'string') {
     invalid(`${field} must be a string.`);
   }
+  if (value.length > MAX_INSTRUCTION_CHARS) {
+    invalid(`${field} must be at most ${MAX_INSTRUCTION_CHARS} characters.`);
+  }
   return value;
+}
+
+function resolveInstructionTags(
+  template: string,
+  row: RowData,
+  field: string,
+): string {
+  const resolved = resolveRowTags(template, row);
+  if (resolved.length > MAX_INSTRUCTION_CHARS) {
+    invalid(
+      `${field} must be at most ${MAX_INSTRUCTION_CHARS} characters after resolving row tags.`,
+    );
+  }
+  return resolved;
 }
 
 function readOptionalBoolean(
@@ -154,6 +194,22 @@ function parseConfig(
     true,
   );
 
+  let maxIterations = DEFAULT_MAX_ITERATIONS;
+  if (raw.maxIterations !== undefined && raw.maxIterations !== null) {
+    if (
+      typeof raw.maxIterations !== 'number' ||
+      !Number.isFinite(raw.maxIterations) ||
+      !Number.isInteger(raw.maxIterations) ||
+      raw.maxIterations < 1 ||
+      raw.maxIterations > MAX_ITERATIONS
+    ) {
+      invalid(
+        `config.maxIterations must be a positive integer between 1 and ${MAX_ITERATIONS}.`,
+      );
+    }
+    maxIterations = raw.maxIterations;
+  }
+
   const creatorProvider = requireProvider(
     raw.creatorProvider,
     'config.creatorProvider',
@@ -171,11 +227,16 @@ function parseConfig(
     raw.leadRoleplayInstructions,
     'config.leadRoleplayInstructions',
   );
-  const resolvedCreatorInstructions = resolveRowTags(
+  const resolvedCreatorInstructions = resolveInstructionTags(
     rawCreatorInstructions,
     row,
+    'config.messageCreatorInstructions',
   );
-  const resolvedLeadInstructions = resolveRowTags(rawLeadInstructions, row);
+  const resolvedLeadInstructions = resolveInstructionTags(
+    rawLeadInstructions,
+    row,
+    'config.leadRoleplayInstructions',
+  );
 
   const roleplayPromptEnabled = readOptionalBoolean(
     raw.roleplayPromptEnabled,
@@ -219,22 +280,6 @@ function parseConfig(
     'config.leadRoleplayModel',
   );
 
-  let maxIterations = DEFAULT_MAX_ITERATIONS;
-  if (raw.maxIterations !== undefined && raw.maxIterations !== null) {
-    if (
-      typeof raw.maxIterations !== 'number' ||
-      !Number.isFinite(raw.maxIterations) ||
-      !Number.isInteger(raw.maxIterations) ||
-      raw.maxIterations < 1 ||
-      raw.maxIterations > MAX_ITERATIONS
-    ) {
-      invalid(
-        `config.maxIterations must be a positive integer between 1 and ${MAX_ITERATIONS}.`,
-      );
-    }
-    maxIterations = raw.maxIterations;
-  }
-
   return {
     ...shared,
     roleplayEnabled: true,
@@ -272,9 +317,85 @@ function defaultTemperature(provider: AIProviderId): number | undefined {
   return provider === 'gemini' || provider === 'groq' ? 0.7 : undefined;
 }
 
+function abortedError(): AiProviderError {
+  return new AiProviderError(
+    'Writer agent request was aborted.',
+    502,
+    'upstream_error',
+  );
+}
+
+function deadlineExceededError(): AiProviderError {
+  return new AiProviderError(
+    'Writer agent deadline exceeded.',
+    502,
+    'upstream_error',
+  );
+}
+
+interface WriterAgentRunControl {
+  checkActive(): void;
+  run<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T>;
+}
+
+function createRunControl(options: WriterAgentRunOptions): WriterAgentRunControl {
+  const callerSignal = options.signal;
+  const deadlineMs =
+    typeof options.deadlineMs === 'number' &&
+    Number.isFinite(options.deadlineMs)
+      ? options.deadlineMs
+      : WRITER_AGENT_DEADLINE_MS;
+  const deadlineAt = Date.now() + deadlineMs;
+  let deadlineExceeded = false;
+
+  const checkActive = (): void => {
+    if (callerSignal?.aborted) throw abortedError();
+    if (deadlineExceeded || Date.now() >= deadlineAt) {
+      deadlineExceeded = true;
+      throw deadlineExceededError();
+    }
+  };
+
+  const run = async <T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> => {
+    checkActive();
+    const controller = new AbortController();
+    let timedOut = false;
+    const onCallerAbort = (): void => controller.abort();
+    if (callerSignal) {
+      if (callerSignal.aborted) controller.abort();
+      else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+    const remainingMs = Math.max(0, deadlineAt - Date.now());
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, remainingMs);
+    try {
+      const result = await operation(controller.signal);
+      checkActive();
+      return result;
+    } catch (error) {
+      if (callerSignal?.aborted) throw abortedError();
+      if (timedOut || deadlineExceeded || Date.now() >= deadlineAt) {
+        deadlineExceeded = true;
+        throw deadlineExceededError();
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    }
+  };
+
+  return { checkActive, run };
+}
+
 async function callWriter(
   config: NormalizedWriterAgentConfig,
   history: readonly FeedbackRound[],
+  signal: AbortSignal,
 ): Promise<string> {
   const prompt = buildWriterPrompt(config.messageCreatorInstructions, history);
   const temperature = defaultTemperature(config.creatorProvider);
@@ -285,6 +406,7 @@ async function callWriter(
     maxTokens: maxTokensForModel(config.messageCreatorModel),
     thinking: config.messageCreatorThinking,
     responseSchema: WRITER_RESPONSE_SCHEMA,
+    signal,
     ...(temperature !== undefined ? { temperature } : {}),
   });
   return parseWriterMessage(raw);
@@ -293,6 +415,7 @@ async function callWriter(
 async function callReviewer(
   config: RoleplayEnabledWriterAgentConfig,
   message: string,
+  signal: AbortSignal,
 ): Promise<{ approved: boolean; score: number; feedback: string }> {
   const prompt = buildRoleplayPrompt(config.roleplayInstructions, message);
   const temperature = defaultTemperature(config.roleplayProvider);
@@ -303,6 +426,7 @@ async function callReviewer(
     maxTokens: maxTokensForModel(config.leadRoleplayModel),
     thinking: config.leadRoleplayThinking,
     responseSchema: ROLEPLAY_RESPONSE_SCHEMA,
+    signal,
     ...(temperature !== undefined ? { temperature } : {}),
   });
   const feedback = parseRoleplayFeedback(raw);
@@ -312,8 +436,13 @@ async function callReviewer(
   };
 }
 
-export async function runWriterAgent(body: unknown): Promise<WriterAgentResult> {
+export async function runWriterAgent(
+  body: unknown,
+  options: WriterAgentRunOptions = {},
+): Promise<WriterAgentResult> {
   const { config } = prepareWriterAgentRequest(body);
+  const control = createRunControl(options);
+  control.checkActive();
   const totalIterations = config.roleplayEnabled ? config.maxIterations : 1;
 
   console.log(
@@ -325,7 +454,9 @@ export async function runWriterAgent(body: unknown): Promise<WriterAgentResult> 
   );
 
   if (!config.roleplayEnabled) {
-    const message = await callWriter(config, []);
+    const message = await control.run((signal) =>
+      callWriter(config, [], signal),
+    );
     console.log(
       `[writer-agent] iteration 1/1 — writer ${config.creatorProvider}/${config.messageCreatorModel} produced ${message.length} chars`,
     );
@@ -341,13 +472,18 @@ export async function runWriterAgent(body: unknown): Promise<WriterAgentResult> 
   let iterations = 0;
 
   for (let i = 1; i <= config.maxIterations; i++) {
+    control.checkActive();
     iterations = i;
-    currentMessage = await callWriter(config, history);
+    currentMessage = await control.run((signal) =>
+      callWriter(config, history, signal),
+    );
     console.log(
       `[writer-agent] iteration ${i}/${config.maxIterations} — writer ${config.creatorProvider}/${config.messageCreatorModel} produced ${currentMessage.length} chars feedbackRounds=${history.length}`,
     );
 
-    const feedback = await callReviewer(config, currentMessage);
+    const feedback = await control.run((signal) =>
+      callReviewer(config, currentMessage, signal),
+    );
     console.log(
       `[writer-agent] iteration ${i}/${config.maxIterations} — reviewer ${config.roleplayProvider}/${config.leadRoleplayModel} approved=${feedback.approved} score=${feedback.score}/10`,
     );
