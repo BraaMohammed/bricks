@@ -1,9 +1,11 @@
 ﻿# THREAT-MODEL.md
 
 Scope: the surfaces, principals, and invariants changed by PR #13
-(`fix(deep-research): post-merge review fixes for AI Deep Researcher`) and
-PR #14 (`feat(deep-research): support conversational run continuation`),
-merged together, and the Deep Research feature they harden. This is a
+(`fix(deep-research): post-merge review fixes for AI Deep Researcher`),
+PR #14 (`feat(deep-research): support conversational run continuation`), and
+PR #17 / BRA-10 (`feat(ai-writer-agent): move writer/reviewer agents
+server-side with reusable provider layer`), merged together, and the
+features they harden. This is a
 local-first tool; assumptions are stated explicitly so future changes do not
 silently cross them. Run lifecycle decisions (atomic claims, abort/cap
 semantics, boot sweep, provider-only retry) are recorded in
@@ -479,6 +481,199 @@ Invariant:
   behavior remains **needs-validation** with operator keys. Residual risk:
   multiple Node processes sharing one database are outside the process-local
   lock assumptions; prompt injection remains defense-in-depth.
+
+### 10. AI Writer Agent and provider model routes (PR #17 / BRA-10)
+
+Invariant:
+
+- Provider keys (`OPENAI_API_KEY`, `GOOGLE_AI_STUDIO_API_KEY`, `GROQ_API_KEY`,
+  `ANTHROPIC_API_KEY`, `OPENCODE_GO_API_KEY`) are read only from the backend
+  environment (`api/bricks-api/.env.local`) by the server-side provider layer
+  (`lib/ai-providers/registry.ts` and its adapters/`config.ts`).
+  `GET /api/ai/providers/status` returns only `{ configured, envVar }` per
+  provider; `/api/ai/providers/[provider]/models`,
+  `/api/ai/providers/[provider]/v1/chat/completions` and
+  `/api/ai/writer-agent/run` read provider keys server-side, and the browser
+  (`src/lib/aiAgents.ts`) posts only `{ config, row }` to the local backend.
+- Ollama endpoint source of truth is scoped per mode:
+  - AI Writer Agent runs — including legacy `runAIAgents` formulas — execute
+    server-side: the client wrapper `src/lib/aiAgents.ts` only POSTs
+    `{ config, row }` to `/api/ai/writer-agent/run`, so backend
+    `OLLAMA_BASE_URL` is authoritative for both the writer-agent loop and
+    backend live model listing (`/api/ai/providers/[provider]/models` with
+    `provider=ollama`, via `lib/ai-providers/adapters/ollama.ts`). It defaults
+    to `http://localhost:11434`, strips trailing slashes, and accepts no
+    caller-supplied base URL, so the browser cannot redirect the server-side
+    loop at another host.
+  - Other legacy browser-executed modes (AI prompt, Agent, Email Finder) and
+    the client provider router keep using their client-configured Ollama URL;
+    those separate paths do not change or override the backend source of truth
+    for the writer agent.
+- Provider ids are allowlisted server-side by `getProvider` (lowercased
+  own-property lookup; unknown ids fail closed). Provider id error messages
+  strip control characters and bound the echoed id to 64 characters, and writer
+  config provider ids are length-capped before lookup. Both `/api/ai/writer-agent/run`
+  and the generic provider chat route
+  (`/api/ai/providers/[provider]/v1/chat/completions`) read JSON through the
+  shared bounded body reader (`lib/http/readJsonBody.ts`: declared
+  `content-length` precheck plus streaming UTF-8 byte cap of 1,048,576 bytes).
+  The generic route validates body shape
+  before any upstream call: non-empty `model` up to 200
+  characters, non-empty `messages` with roles `system|user|assistant`
+  (`developer` normalized to `system`) and string or text-part content, bounded
+  messages and content (at most 100 messages, 32,000 characters per message,
+  128,000 characters total), integer `max_tokens`/`max_completion_tokens` in
+  `1..100000`, `temperature` in `0..2`, and `response_format` limited to `text`,
+  `json_object` or `json_schema` whose schema must be an object schema
+  (`schema.type === 'object'`) with serialized size at most 32,000 characters
+  and nesting depth at most 16; invalid, non-object and oversized inputs are
+  rejected with 400. For OpenAI-compatible calls, a supplied schema is forwarded
+  as named `response_format: { type: 'json_schema', json_schema: ... }` on
+  OpenAI/Groq; providers/fallbacks using `json_object` append a JSON-only system
+  instruction when no message already mentions JSON (waterfall adapter keeps
+  plain `json_object`).
+- Writer-agent config requires allowlisted providers, non-empty models (at most
+  200 characters), string instructions, and row values restricted to
+  string/number/boolean/null/undefined. `roleplayEnabled` and
+  `roleplayPromptEnabled` must be strict booleans when present (legacy omitted
+  values default to enabled roleplay / prompt enabled only when resolved
+  reviewer instructions are non-empty); legacy `messageCreatorThinking` /
+  `leadRoleplayThinking` fields are tolerated and ignored.
+  `maxIterations` defaults to 5 when missing or `null`; when present and
+  non-null it is validated unconditionally as an integer `1..10`. Values above
+  10, non-integers, non-numbers, `0` and negatives are rejected with 400 even
+  when `roleplayEnabled` is false (the normalized loop then still runs a single
+  writer pass with no reviewer call). Writer
+  instructions are capped at 20,000 characters (raw and after resolving row
+  tags), and rows are capped at 200 keys, 200-character keys and
+  10,000-character string values; oversized payloads are rejected with 400.
+- Live model lists are filtered to chat-capable text/multimodal families only
+  (`lib/ai-providers/filters.ts` and the Ollama listing): Gemini requires
+  `generateContent` and excludes image/Imagen/Veo, embeddings, TTS/audio/live
+  and other non-chat families; Ollama model listing filters out non-chat
+  embedding/audio/image/rerank models; OpenAI and Groq filters exclude their
+  non-chat families (embeddings, audio/TTS, media, moderation, etc.) and
+  Anthropic keeps active chat models only.
+- Structured-output schemas are provider-safe in `lib/ai-providers/schema.ts`:
+  `withAdditionalPropertiesFalse` adds `additionalProperties: false` only to
+  actual schema nodes (never to property-name maps or literal values such as
+  `default`/`enum`/`examples`/`const`) and does not mutate the input; Gemini
+  `responseSchema` is converted to Gemini's OpenAPI-subset schema (local `$ref`s
+  inlined, `const` mapped to `enum`, `oneOf`/`allOf` mapped to `anyOf` or merged
+  object properties, nullable/multi-type values mapped, and unsupported keys
+  such as `additionalProperties`, `$schema`, `$id`, `$defs`/`definitions`,
+  `default`, `examples` and `exclusiveMinimum`/`exclusiveMaximum` stripped).
+  Gemini conversion is bounded by memoized `$ref` expansion and a total
+  node/ref-expansion budget, so the request size/depth caps also bound
+  effective computation; overly complex schemas (including doubling `$defs`
+  chains) are rejected with 400 `invalid_request_error` (`response_format
+  schema is too complex`).
+- Provider fetches in `lib/ai-providers/http.ts` use `cache: 'no-store'` and
+  per-call timeouts (20s model listing, 120s chat) covering both response and
+  body-read phases. Fetches combine the caller abort signal with the per-call
+  timeout and distinguish caller abort from timeout in surfaced errors; a
+  pre-aborted caller signal skips the upstream fetch. `/api/ai/writer-agent/run`
+  passes `request.signal` into the writer loop, which enforces an overall
+  deadline of 290,000 ms (aligned with route `maxDuration = 300`, leaving
+  margin for a clean error), checks active/deadline state before each
+  writer/reviewer call, aborts in-flight provider calls on caller abort or
+  deadline, and propagates the signal through all adapters; the generic
+  provider chat route also forwards `request.signal`.
+- Redaction is centralized in `lib/redact.ts` (`redactSecrets`,
+  `collectEnvSecrets`, `collectProviderSecrets`, `redactErrorDetail`) and
+  applied across `lib/ai-providers/http.ts` and the response extractors
+  (`lib/ai-providers/response.ts`), including HTTP-200 upstream error payloads,
+  empty-response metadata/diagnostics (`finish_reason`, Gemini
+  `blockReason`/`finishReason`, Anthropic `stop_reason`, refusal) and
+  network/body-read error reasons; configured keys (raw and URL-encoded) and
+  auth/token patterns are redacted and error detail is bounded (300 characters
+  for error detail, 200 for diagnostic metadata) before return. Gemini
+  thought-only responses are rejected as empty-response errors rather than
+  surfacing hidden reasoning text. Ollama error handling strips/sanitizes
+  embedded URLs (userinfo/query/fragment) in both the appended hint and the
+  wrapped upstream error message, redacts `OLLAMA_BASE_URL` (including URL
+  userinfo/query components) and auth/token patterns via `redactErrorDetail`,
+  and caps the wrapped error detail at 300 characters; `OLLAMA_BASE_URL`
+  userinfo/query secrets are also included in provider fetch redaction.
+  Waterfall logs
+  and errors (`app/api/ai/waterfall.ts`, `lib/ai-providers/adapters/waterfall.ts`)
+  also redact via `lib/redact.ts` and bound detail (default 300-character cap,
+  200-character model display); `runWaterfall` accepts injectable
+  `redact`/`maxDetailChars`/`quiet` options and defaults redaction to configured
+  provider environment secrets plus auth/token patterns. 401/403 messages
+  include the redacted, bounded upstream detail plus a
+  `Check <ENV_VAR> in api/bricks-api/.env.local.` hint; configured keys are
+  never echoed. Writer-agent logs (`lib/writer-agent/run.ts`)
+  record only provider, model, iteration, message length, approval and score;
+  route failure logs record only status/type/provider (or error name), never
+  row data, instructions, messages or keys.
+- Writer/reviewer prompts (`lib/writer-agent/prompts.ts`) are rules-only, with
+  `{Column}` tags resolved single-pass from row values before prompting; vague
+  verbs (e.g. helps, empowers, unlocks, streamlines, specializes in) are
+  explicitly banned as achievements in writer rules and rejected by the
+  reviewer rubric, and the rapport priority rule (shared identity, then a
+  non-obvious pivot, then a specific build story, otherwise omit rapport) is
+  stated. Model output is
+  parsed in `lib/writer-agent/parse.ts` (reviewer score clamped 1–10) and
+  returned only as cell text plus in-loop reviewer feedback. The writer loop
+  exposes no tools, network fetches, shell or page-content execution to the
+  model, and with `roleplayEnabled` false a single writer pass runs with no
+  reviewer call.
+
+- **Coverage:** `.agents/skills/verify-bricks/` browser/API verification covers
+  the OpenCode Go writer/reviewer loop, all-round feedback, roleplay and
+  reviewer-prompt toggles, legacy `runAIAgents`, backend offline error,
+  provider status/model routes, missing-key errors, UI static fallback, and
+  static gates (`npm run build` clean; `npm run lint` compared against
+  pre-existing baseline debt — lint exits non-zero on untouched
+  `api/bricks-api/scripts/repro/*.ts` and unchanged source errors, with no new
+  lint debt from PR #17). Backend unit tests in
+  `api/bricks-api/tests/ai-writer-agent*.test.ts`
+  (`npm run test:ai-writer-agent`) cover model filters (including Gemini
+  image/embedding/audio exclusions and Ollama embedding/audio/image filtering),
+  Gemini request roles/systemInstruction/schema conversion to the
+  OpenAPI-subset `responseSchema` (local `$ref` inlining, enum/nullable/anyOf
+  mapping, unsupported key stripping, bounded `$ref` expansion rejecting a
+  doubling `$defs` chain with 400 `invalid_request_error`), Anthropic and Groq request shapes,
+  `withAdditionalPropertiesFalse` schema-node-only annotation (preserving
+  property maps and literal values without mutating input), writer/reviewer
+  JSON parsing, prompt rules wording (vague-verb ban, rapport priority) and
+  row-tag single-pass resolution, writer config validation (`maxIterations`
+  defaulting to 5 on missing/null and integer 1..10 incl. >10/non-integer with
+  roleplay disabled, strict booleans, model/instruction/row size caps), generic
+  chat route input caps (request body content-length/byte guard, model length,
+  message/content limits, integer token and temperature ranges, object-schema
+  size/depth caps), token-field/reasoning helpers, missing-key and
+  empty-response errors, redaction of non-OK/HTTP-200 error payloads and network
+  error reasons (bounded to 300 chars), sanitization of wrapped Ollama fetch
+  errors containing URL credentials/query tokens, waterfall log/error redaction and caps
+  (raw/URL-encoded keys, bearer tokens, model display, configurable detail cap),
+  body timeout/abort handling and abort-vs-timeout distinction, writer-loop
+  abort/deadline handling, and the mocked writer loop. Root client tests in
+  `tests/ai-writer-client.test.ts` cover decoder `maxIterations` clamping and
+  defaults, legacy single-quoted/inline formula flags, preferred model
+  defaults, token-field/thinking-capability helpers, row-tag preview semantics,
+  the `runAIAgents` wrapper request/error paths, and provider-status
+  normalization/fetch/loader retry+cache helpers; reviewer score clamping is
+  covered by backend `api/bricks-api/tests/ai-writer-agent.test.ts`, not the
+  client test. Root `npm test` baseline is 81/82: all 15 frontend repros pass;
+  the single known pre-existing failure is
+  `backend/repro-db-client-boot-sweep.ts` hitting its 6s guard timeout
+  (`getDbClient() never resolved on first boot`; file untouched by the AI Writer
+  Agent commits). OpenAI, Groq and Anthropic live
+  paths (keys unset on this machine) remain **needs-validation** with operator
+  keys. Residual risk: prompt injection via row values or writer/reviewer
+  instructions is not eliminated — instructions and resolved row tags enter the
+  prompts directly and reviewer feedback feeds later writer rounds — but output
+  is only returned as cell text with no server actions beyond configured
+  provider calls. All new routes are unauthenticated with CORS `*` and no rate
+  limit (same local-first boundary as §7): any local web page or process can
+  call them and spend configured provider credits, bounded by per-call provider
+  timeouts, the 290s writer-loop deadline (route `maxDuration` 300s),
+  request/instruction/row size caps, and the server-side iteration cap (10).
+  **Deferred/out-of-scope:**
+  multi-user or network-exposed deployment, auth, and rate limits belong to
+  deployment hardening, not this local-first PR.
 
 ## Accepted residual limits (deferred / needs-validation)
 

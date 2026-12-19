@@ -15,6 +15,11 @@ import {
   getOpenCodeGoHeaders,
   OPENCODE_GO_DEFAULT_MODEL,
 } from '../providers/opencodeGo';
+import {
+  DEFAULT_OPENAI_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GROQ_MODEL,
+} from '../constants/aiModels';
 
 export interface AgentProviderConfig {
   provider: 'openai' | 'gemini' | 'groq' | 'ollama' | 'opencode-go' | string;
@@ -60,7 +65,7 @@ export function getAgentModel(config: AgentProviderConfig): LanguageModel {
         throw new Error('OpenAI API key is required. Add it in AI Configuration.');
       }
       const client = createOpenAI({ apiKey: config.openaiKey });
-      return client(model || 'gpt-4o-mini');
+      return client(model || DEFAULT_OPENAI_MODEL);
     }
 
     case 'gemini': {
@@ -68,7 +73,7 @@ export function getAgentModel(config: AgentProviderConfig): LanguageModel {
         throw new Error('Gemini API key is required. Add it in AI Configuration.');
       }
       const client = createGoogleGenerativeAI({ apiKey: config.geminiKey });
-      return client(model || 'gemini-2.5-flash');
+      return client(model || DEFAULT_GEMINI_MODEL);
     }
 
     case 'groq': {
@@ -76,7 +81,7 @@ export function getAgentModel(config: AgentProviderConfig): LanguageModel {
         throw new Error('Groq API key is required. Add it in AI Configuration.');
       }
       const client = createGroq({ apiKey: config.groqKey });
-      return client(model || 'llama-3.3-70b-versatile');
+      return client(model || DEFAULT_GROQ_MODEL);
     }
 
     case 'ollama': {

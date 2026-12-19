@@ -1,537 +1,336 @@
-import { isGeminiModel, sendGeminiChatRequest } from './gemini';
-import { isGroqModel, sendGroqChatRequest } from './groq';
-import {
-  getOpenCodeGoBaseUrl,
-  getOpenCodeGoHeaders,
-  isOpenCodeGoModel,
-  stripOpenCodeGoPrefix,
-} from './providers/opencodeGo';
+import { getBackendUrl } from '@/lib/deepResearch/backendUrl';
 import type { AIProvider } from './constants/aiModels';
 
-interface AgentConfig {
+export interface AgentConfig {
   creatorProvider: AIProvider;
   roleplayProvider: AIProvider;
   messageCreatorModel: string;
   leadRoleplayModel: string;
-  messageCreatorThinking: boolean;
-  leadRoleplayThinking: boolean;
   messageCreatorInstructions: string;
   leadRoleplayInstructions: string;
   maxIterations: number;
-}
-
-// Helper function to detect if a model is from Ollama
-function isOllamaModel(modelName: string): boolean {
-  if (isOpenCodeGoModel(modelName)) {
-    return false;
-  }
-
-  // Check if model name matches typical Ollama patterns
-  const ollamaPatterns = [
-    'llama', 'mistral', 'codellama', 'vicuna', 'alpaca', 'orca', 
-    'phi', 'neural-chat', 'starling', 'openhermes', 'dolphin',
-    'wizardlm', 'evo', 'gemma', 'qwen', 'mixtral'
-  ];
-  
-  const lowerModel = modelName.toLowerCase();
-  return ollamaPatterns.some(pattern => lowerModel.includes(pattern)) ||
-         lowerModel.includes(':') && !lowerModel.startsWith('gpt'); // Ollama models often have version tags
-}
-
-function getModelProvider(modelName: string): AIProvider {
-  if (isGeminiModel(modelName)) {
-    return 'gemini';
-  } else if (isGroqModel(modelName)) {
-    return 'groq';
-  } else if (isOllamaModel(modelName)) {
-    return 'ollama';
-  } else {
-    // If it's none of the above, we'll let the calling code pass the explicit provider from config
-    return 'openai';
-  }
-}
-
-// Helper function to get API endpoint and headers
-function getApiConfig(modelName: string, provider: AIProvider) {
-  if (provider === 'waterfall') {
-    const backendBase = localStorage.getItem('backend_api_url') || 'http://localhost:3000';
-    return {
-      endpoint: `${backendBase.replace(/\/+$/, '')}/api/ai/v1/chat/completions`,
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      requiresApiKey: false,
-      provider: 'waterfall' as const,
-    };
-  } else if (provider === 'opencode-go') {
-    return {
-      endpoint: `${getOpenCodeGoBaseUrl()}/chat/completions`,
-      headers: getOpenCodeGoHeaders(),
-      requiresApiKey: false,
-      provider: 'opencode-go' as const,
-    };
-  } else if (provider === 'gemini') {
-    const apiKey = localStorage.getItem('gemini_api_key');
-    return {
-      endpoint: '', // Gemini uses custom API calls
-      headers: {},
-      requiresApiKey: true,
-      apiKey,
-      provider: 'gemini' as const
-    };
-  } else if (provider === 'groq') {
-    const apiKey = localStorage.getItem('groq_api_key');
-    return {
-      endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      requiresApiKey: true,
-      apiKey,
-      provider: 'groq' as const
-    };
-  } else if (provider === 'ollama') {
-    const baseUrl = localStorage.getItem('ollama_base_url') || 'http://localhost:11434';
-    return {
-      endpoint: `${baseUrl}/v1/chat/completions`,
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      requiresApiKey: false,
-      provider: 'ollama' as const
-    };
-  } else if (provider.startsWith('custom:')) {
-    // Handle custom providers
-    let customProvider;
-    try {
-      const raw = localStorage.getItem('custom_ai_providers');
-      if (raw) {
-        const providers = JSON.parse(raw);
-        customProvider = providers.find((p: any) => p.id === provider);
-      }
-    } catch (e) {
-      console.error('Failed to parse custom providers', e);
-    }
-
-    if (!customProvider) {
-      throw new Error(`Custom provider ${provider} not found`);
-    }
-
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json'
-    };
-    
-    if (customProvider.apiKey) {
-      headers['Authorization'] = `Bearer ${customProvider.apiKey}`;
-    }
-
-    return {
-      endpoint: `${customProvider.baseUrl}/chat/completions`,
-      headers,
-      requiresApiKey: false, // Don't enforce here, it might be a local model without auth
-      apiKey: customProvider.apiKey,
-      provider: provider as AIProvider
-    };
-  } else {
-    const apiKey = localStorage.getItem('openai_api_key');
-    return {
-      endpoint: 'https://api.openai.com/v1/chat/completions',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      requiresApiKey: true,
-      apiKey,
-      provider: 'openai' as const
-    };
-  }
-}
-
-interface MessageResult {
-  message: string;
-}
-
-interface FeedbackResult {
-  approved: boolean;
-  score: number;
-  feedback: string;
-}
-
-interface HistoryItem {
-  iteration: number;
-  created_message: string;
-  lead_feedback: FeedbackResult;
-  timestamp: string;
+  roleplayEnabled?: boolean;
+  roleplayPromptEnabled?: boolean;
 }
 
 type RowData = Record<string, string | number | boolean | null | undefined>;
 
-export async function runAIAgents(config: AgentConfig, row: RowData): Promise<string> {
-  // Check API requirements for both models
-  const creatorConfig = getApiConfig(config.messageCreatorModel, config.creatorProvider);
-  const roleplayConfig = getApiConfig(config.leadRoleplayModel, config.roleplayProvider);
-  
-  // Validate API keys for OpenAI models
-  if (creatorConfig.requiresApiKey && !creatorConfig.apiKey) {
-    return 'Please set OpenAI API key in AI Settings for Message Creator model';
+/** Maximum accepted iteration count (matches the UI slider and server). */
+const MAX_AGENT_MAX_ITERATIONS = 10;
+const DEFAULT_AGENT_MAX_ITERATIONS = 5;
+
+/**
+ * Clamp a persisted maxIterations value into the supported 1..10 range.
+ * Invalid, missing, or non-positive values fall back to 5.
+ */
+export function normalizeAgentMaxIterations(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    return DEFAULT_AGENT_MAX_ITERATIONS;
   }
-  if (roleplayConfig.requiresApiKey && !roleplayConfig.apiKey) {
-    return 'Please set OpenAI API key in AI Settings for Lead Roleplay model';
+  return Math.min(value, MAX_AGENT_MAX_ITERATIONS);
+}
+
+/**
+ * Client-side preview of `{Column}` tags using the same semantics as the
+ * writer-agent backend: exact key lookup, own properties only, null/undefined
+ * render as '', other values (including 0 and false) render via String(value),
+ * and unknown tags stay literal.
+ */
+export function resolveRowTagsPreview(
+  template: string,
+  row: Record<string, unknown> | null | undefined
+): string {
+  if (!template || !row) return template;
+  return template.replace(/\{([^{}]+)\}/g, (tag, key: string) => {
+    if (!Object.prototype.hasOwnProperty.call(row, key)) return tag;
+    const value = row[key];
+    return value === null || value === undefined ? '' : String(value);
+  });
+}
+
+interface WriterAgentResponse {
+  message?: string;
+  approved?: boolean;
+  iterations?: number;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function tryParseRecord(source: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(source);
+    return isPlainRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function findMatchingBrace(source: string, start: number): number {
+  let depth = 0;
+  let quote: '"' | "'" | '`' | null = null;
+  let escaped = false;
+
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+    if (quote) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function stripTrailingCommas(json: string): string {
+  let output = '';
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < json.length; i++) {
+    const ch = json[i];
+    if (inString) {
+      output += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      output += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let next = i + 1;
+      while (next < json.length && /\s/.test(json[next])) next++;
+      if (json[next] === '}' || json[next] === ']') continue;
+    }
+    output += ch;
+  }
+  return output;
+}
+
+function singleQuotedToJson(source: string): string | null {
+  let output = '';
+  let i = 0;
+  let lastSignificant = '';
+
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "'") {
+      let value = '';
+      let closed = false;
+      i++;
+      while (i < source.length) {
+        const c = source[i];
+        if (c === '\\') {
+          const next = source[i + 1];
+          if (next === undefined) return null;
+          if (next === 'n') value += '\n';
+          else if (next === 'r') value += '\r';
+          else if (next === 't') value += '\t';
+          else if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(source.slice(i + 2, i + 6))) {
+            value += String.fromCharCode(parseInt(source.slice(i + 2, i + 6), 16));
+            i += 4;
+          } else {
+            value += next;
+          }
+          i += 2;
+          continue;
+        }
+        if (c === "'") {
+          closed = true;
+          i++;
+          break;
+        }
+        if (c === '\n' || c === '\r') return null;
+        value += c;
+        i++;
+      }
+      if (!closed) return null;
+      output += JSON.stringify(value);
+      lastSignificant = '"';
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      let escaped = false;
+      while (j < source.length) {
+        const c = source[j];
+        if (escaped) escaped = false;
+        else if (c === '\\') escaped = true;
+        else if (c === '"') {
+          j++;
+          break;
+        }
+        j++;
+      }
+      output += source.slice(i, j);
+      lastSignificant = '"';
+      i = j;
+      continue;
+    }
+    // Quote unquoted object-literal keys (legacy JS config objects), e.g.
+    // `{ maxIterations: 5 }` -> `{ "maxIterations": 5 }`, without evaluating code.
+    if (/[A-Za-z_$]/.test(ch) && (lastSignificant === '{' || lastSignificant === ',')) {
+      const match = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(source.slice(i));
+      if (match) {
+        let next = i + match[0].length;
+        while (next < source.length && /\s/.test(source[next])) next++;
+        if (source[next] === ':') {
+          output += JSON.stringify(match[0]);
+          lastSignificant = '"';
+          i += match[0].length;
+          continue;
+        }
+      }
+    }
+    output += ch;
+    if (!/\s/.test(ch)) lastSignificant = ch;
+    i++;
   }
 
-  console.log('🤖 AI Copy Agents Starting...', { 
-    leadData: row, 
-    config,
+  return stripTrailingCommas(output);
+}
+
+function findConfigLiteral(formula: string): string | null {
+  const assignment = /\b(?:const|let|var)\s+config\s*=\s*/g.exec(formula);
+  if (assignment) {
+    const braceStart = formula.indexOf('{', assignment.index + assignment[0].length);
+    if (braceStart !== -1) {
+      const end = findMatchingBrace(formula, braceStart);
+      if (end !== -1) return formula.slice(braceStart, end + 1);
+    }
+  }
+
+  const inlineCall = /\brunAIAgents\s*\(\s*\{/.exec(formula);
+  if (inlineCall) {
+    const braceStart = formula.indexOf('{', inlineCall.index);
+    const end = findMatchingBrace(formula, braceStart);
+    if (end !== -1) return formula.slice(braceStart, end + 1);
+  }
+  return null;
+}
+
+function normalizeProvider(value: unknown): string {
+  return typeof value === 'string' && value.trim() ? value.trim() : 'openai';
+}
+
+function normalizeString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function parseConfigObject(literal: string): Record<string, unknown> | null {
+  const direct = tryParseRecord(literal);
+  if (direct) return direct;
+
+  // Legacy AI Copy Agents formulas used single-quoted JS object literals.
+  const jsonLike = singleQuotedToJson(literal);
+  return jsonLike ? tryParseRecord(jsonLike) : null;
+}
+
+/**
+ * Safely decode a generated (or legacy) AI Writer Agent formula into its
+ * config. Never executes formula code; returns null when no valid config
+ * object can be recovered.
+ */
+export function decodeAIAgentsFormula(formula: string): AgentConfig | null {
+  if (!formula || !/\brunAIAgents\s*\(/.test(formula)) return null;
+  const literal = findConfigLiteral(formula);
+  if (!literal) return null;
+  const parsed = parseConfigObject(literal);
+  if (!parsed) return null;
+
+  const maxIterations = normalizeAgentMaxIterations(parsed.maxIterations);
+
+  // Legacy formulas may still carry messageCreatorThinking/leadRoleplayThinking;
+  // those fields are intentionally ignored when decoding.
+  const config: AgentConfig = {
+    creatorProvider: normalizeProvider(parsed.creatorProvider),
+    roleplayProvider: normalizeProvider(parsed.roleplayProvider),
+    messageCreatorModel: normalizeString(parsed.messageCreatorModel),
+    leadRoleplayModel: normalizeString(parsed.leadRoleplayModel),
+    messageCreatorInstructions: normalizeString(parsed.messageCreatorInstructions),
+    leadRoleplayInstructions: normalizeString(parsed.leadRoleplayInstructions),
+    maxIterations,
+  };
+  if (typeof parsed.roleplayEnabled === 'boolean') {
+    config.roleplayEnabled = parsed.roleplayEnabled;
+  }
+  if (typeof parsed.roleplayPromptEnabled === 'boolean') {
+    config.roleplayPromptEnabled = parsed.roleplayPromptEnabled;
+  }
+  return config;
+}
+
+export async function runAIAgents(config: AgentConfig, row: RowData): Promise<string> {
+  console.log('🤖 AI Writer Agent starting...', {
     creatorProvider: config.creatorProvider,
-    roleplayProvider: config.roleplayProvider
+    roleplayEnabled: config.roleplayEnabled !== false,
   });
 
-  const chatHistory: HistoryItem[] = [];
-  let currentMessage = '';
-  let approved = false;
-  let finalResult = '';
-
   try {
-    for (let i = 0; i < config.maxIterations && !approved; i++) {
-      console.log(`\n🔄 Iteration ${i + 1}/${config.maxIterations}`);
-      
-      // Message Creator Agent
-      console.log('✍️ Message Creator Agent working...');
-      const lastIteration = chatHistory.length > 0 ? chatHistory[chatHistory.length - 1] : null;
-      const messageResult = await callMessageCreator(config, row, lastIteration);
-      currentMessage = messageResult.message || messageResult.toString();
-      
-      console.log('📝 Created message:', messageResult);
-      
-      // Lead Roleplay Agent
-      console.log('🎭 Lead Roleplay Agent evaluating...');
-      const feedback = await callLeadRoleplay(config, row, currentMessage);
-      
-      console.log('🎯 Lead feedback:', feedback);
-      
-      // Add to chat history
-      const historyItem: HistoryItem = {
-        iteration: i + 1,
-        created_message: currentMessage,
-        lead_feedback: feedback,
-        timestamp: new Date().toISOString()
-      };
-      
-      chatHistory.push(historyItem);
-      approved = feedback.approved;
-      
-      if (approved) {
-        console.log('✅ Message APPROVED by lead agent!');
-        finalResult = currentMessage;
-      } else {
-        console.log(`❌ Message rejected (Score: ${feedback.score}/10). Continuing...`);
+    const response = await fetch(`${getBackendUrl()}/api/ai/writer-agent/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config, row }),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      let errorMessage = `Writer Agent request failed (${response.status})`;
+
+      try {
+        const errorData = JSON.parse(errorText) as {
+          error?: string | { message?: string };
+          message?: string;
+        };
+        const nestedError =
+          typeof errorData?.error === 'string' ? errorData.error : errorData?.error?.message;
+        if (nestedError?.trim()) {
+          errorMessage = nestedError.trim();
+        } else if (errorData?.message?.trim()) {
+          errorMessage = errorData.message.trim();
+        }
+      } catch {
+        if (errorText.trim()) {
+          errorMessage = errorText.trim();
+        }
       }
+
+      console.error('❌ AI Writer Agent request failed:', response.status, errorMessage);
+      return `Error: ${errorMessage}`;
     }
-    
-    if (!approved) {
-      console.log(`⚠️ Max iterations reached without approval. Using last message.`);
-      finalResult = currentMessage || 'Failed to generate message';
+
+    const data = (await response.json()) as WriterAgentResponse;
+    if (!data || typeof data.message !== 'string' || !data.message.trim()) {
+      console.error('❌ AI Writer Agent returned no message');
+      return 'Error: Writer Agent returned no message';
     }
-    
-    console.log('🏁 Final result:', finalResult);
-    console.log('📊 Full chat history:', chatHistory);
-    
-    return finalResult;
-    
+
+    console.log('✅ AI Writer Agent completed', {
+      approved: data.approved,
+      iterations: data.iterations,
+    });
+    return data.message;
   } catch (error) {
-    console.error('❌ AI Copy Agents Error:', error);
-    return `Error: ${error instanceof Error ? error.message : 'Unknown error'}`;
-  }
-}
-
-async function callMessageCreator(
-  config: AgentConfig, 
-  row: RowData, 
-  lastIteration: HistoryItem | null
-): Promise<MessageResult> {
-  const apiConfig = getApiConfig(config.messageCreatorModel, config.creatorProvider);
-  
-  const baseCreatorInstructions = `You are an expert copywriter creating personalized DM messages. 
-
-CRITICAL: You MUST respond with ONLY a valid JSON object. Do NOT include explanations, reasoning, markdown formatting, or any other text. Output ONLY the raw JSON object.
-
-REQUIRED JSON FORMAT:
-{
-  "message": "Your personalized message here"
-}
-
-CONTEXT:
-- Previous Attempt Feedback: {previousFeedback}
-- Instructions: {customInstructions}
-
-GUIDELINES:
-- Keep under 200 characters for DMs
-- Integrate offer naturally
-- Personalize using the lead context provided in instructions
-- Fix the issues mentioned in the previous attempt feedback (if any)
-- Follow user's additional instructions
-- Include clear value proposition
-- End with soft CTA`;
-
-  // Resolve {ColumnName} in creator instructions
-  let resolvedCreatorInstructions = config.messageCreatorInstructions || 'No additional instructions.';
-  for (const [key, value] of Object.entries(row)) {
-    resolvedCreatorInstructions = resolvedCreatorInstructions.replace(new RegExp(`\\{${key}\\}`, 'g'), String(value || ''));
-  }
-
-  const previousFeedbackStr = lastIteration 
-    ? `Failed Message: "${lastIteration.created_message}"\nFeedback: "${lastIteration.lead_feedback.feedback}"\nScore: ${lastIteration.lead_feedback.score}/10` 
-    : 'None (First attempt)';
-
-  const creatorPrompt = baseCreatorInstructions
-    .replace('{previousFeedback}', previousFeedbackStr)
-    .replace('{customInstructions}', resolvedCreatorInstructions);
-
-  const creatorModelId = apiConfig.provider === 'opencode-go'
-    ? stripOpenCodeGoPrefix(config.messageCreatorModel)
-    : config.messageCreatorModel;
-
-  const creatorRequestBody = {
-    model: config.messageCreatorModel,
-    messages: [{
-      role: 'user',
-      content: creatorPrompt
-    }],
-    response_format: { type: "json_object" as const },
-    // GPT-5 and reasoning models need much higher token limits (reasoning + output)
-    ...(creatorModelId.startsWith('gpt-5') || creatorModelId.startsWith('o3') || creatorModelId.startsWith('o4'))
-      ? { max_completion_tokens: 25000 } 
-      : { max_tokens: 500 }
-  };
-
-  console.log('📤 Creator request:', JSON.stringify(creatorRequestBody, null, 2));
-
-  let rawCreatorContent: string;
-
-  // Handle Gemini API calls differently
-  if (apiConfig.provider === 'gemini') {
-    try {
-      rawCreatorContent = await sendGeminiChatRequest(
-        config.messageCreatorModel as any,
-        [{ role: 'user', content: creatorPrompt }],
-        { temperature: 0.7, maxOutputTokens: 2048 }
-      );
-      console.log('📥 Gemini creator response:', rawCreatorContent);
-    } catch (error) {
-      throw new Error(`Gemini Creator API error: ${error instanceof Error ? error.message : 'Unknown error'}`);
-    }
-  } else if (apiConfig.provider === 'groq') {
-    try {
-      rawCreatorContent = await sendGroqChatRequest(
-        config.messageCreatorModel as any,
-        [{ role: 'user', content: creatorPrompt }],
-        { temperature: 0.7, maxTokens: 2048 }
-      );
-      console.log('📥 Groq creator response:', rawCreatorContent);
-    } catch (error) {
-      throw new Error(`Groq Creator API error: ${error instanceof Error ? error.message : 'Unknown error'}`);
-    }
-  } else {
-    // OpenAI and Ollama use standard chat completions API
-    const creatorResponse = await fetch(apiConfig.endpoint, {
-      method: 'POST',
-      headers: apiConfig.headers,
-      body: JSON.stringify(creatorRequestBody)
-    });
-    
-    if (!creatorResponse.ok) {
-      const errorText = await creatorResponse.text();
-      console.error('Creator API Error Response:', errorText);
-      
-      // Provide specific error messages for different scenarios
-      if (isOllamaModel(config.messageCreatorModel)) {
-        if (creatorResponse.status === 0 || errorText.includes('fetch')) {
-          throw new Error(`Ollama connection failed. Make sure Ollama is running on localhost:11434`);
-        } else if (creatorResponse.status === 404) {
-          throw new Error(`Model '${config.messageCreatorModel}' not found in Ollama. Run: ollama pull ${config.messageCreatorModel}`);
-        }
-      }
-      
-      throw new Error(`Creator API error: ${creatorResponse.status} - ${errorText}`);
-    }
-    
-    const creatorData = await creatorResponse.json();
-    console.log('📥 Creator response:', creatorData);
-    
-    // Check if response has the expected structure
-    if (!creatorData.choices || !creatorData.choices[0]) {
-      console.error('Unexpected API response structure:', creatorData);
-      throw new Error(`Unexpected API response structure: ${JSON.stringify(creatorData)}`);
-    }
-    
-    // Handle different response structures for newer models
-    const choice = creatorData.choices[0];
-    rawCreatorContent = choice.message?.content || choice.content || '';
-    console.log('📄 Raw creator content:', rawCreatorContent);
-    console.log('📄 Full choice object:', choice);
-    
-    if (!rawCreatorContent || rawCreatorContent.trim() === '') {
-      console.error('Empty content from Creator API. Full response:', JSON.stringify(creatorData, null, 2));
-      throw new Error(`Empty response from Creator API. Response: ${JSON.stringify(creatorData)}`);
-    }
-  }
-  
-  try {
-    return JSON.parse(rawCreatorContent) as MessageResult;
-  } catch (parseError) {
-    console.error('JSON parse error for creator response:', parseError);
-    console.error('Raw content that failed to parse:', rawCreatorContent);
-    // If JSON parsing fails, try to extract message from raw text
-    return { message: rawCreatorContent };
-  }
-}
-
-async function callLeadRoleplay(
-  config: AgentConfig, 
-  row: RowData, 
-  currentMessage: string
-): Promise<FeedbackResult> {
-  const apiConfig = getApiConfig(config.leadRoleplayModel, config.roleplayProvider);
-  
-  const baseRoleplayInstructions = `You roleplay as this lead prospect. Evaluate the message critically and decide approval.
-
-CRITICAL: You MUST respond with ONLY a valid JSON object. Do NOT include explanations, reasoning, markdown formatting, or any other text. Output ONLY the raw JSON object.
-
-REQUIRED JSON FORMAT:
-{
-  "approved": true/false,
-  "score": 1-10,
-  "feedback": "Exactly one concise sentence of feedback explaining your decision."
-}
-
-CONTEXT:
-- Message to Evaluate: {message}
-- Instructions: {customInstructions}
-
-ROLEPLAY AS: The person described in the instructions.
-ONLY approve (true) if message is 8+ score and genuinely compelling.
-Consider: relevance, personalization, offer appeal, professionalism, likelihood to respond.`;
-
-  // Resolve {ColumnName} in roleplay instructions
-  let resolvedRoleplayInstructions = config.leadRoleplayInstructions || 'No additional instructions.';
-  for (const [key, value] of Object.entries(row)) {
-    resolvedRoleplayInstructions = resolvedRoleplayInstructions.replace(new RegExp(`\\{${key}\\}`, 'g'), String(value || ''));
-  }
-
-  const roleplayPrompt = baseRoleplayInstructions
-    .replace('{message}', currentMessage)
-    .replace('{customInstructions}', resolvedRoleplayInstructions);
-
-  const roleplayModelId = apiConfig.provider === 'opencode-go'
-    ? stripOpenCodeGoPrefix(config.leadRoleplayModel)
-    : config.leadRoleplayModel;
-
-  const roleplayRequestBody = {
-    model: config.leadRoleplayModel,
-    messages: [{
-      role: 'user',
-      content: roleplayPrompt
-    }],
-    response_format: { type: "json_object" as const },
-    // GPT-5 and reasoning models need much higher token limits (reasoning + output)
-    ...(roleplayModelId.startsWith('gpt-5') || roleplayModelId.startsWith('o3') || roleplayModelId.startsWith('o4'))
-      ? { max_completion_tokens: 25000 } 
-      : { max_tokens: 500 }
-  };
-
-  console.log('📤 Roleplay request:', JSON.stringify(roleplayRequestBody, null, 2));
-
-  let rawRoleplayContent: string;
-
-  // Handle Gemini API calls differently
-  if (apiConfig.provider === 'gemini') {
-    try {
-      rawRoleplayContent = await sendGeminiChatRequest(
-        config.leadRoleplayModel as any,
-        [{ role: 'user', content: roleplayPrompt }],
-        { temperature: 0.7, maxOutputTokens: 2048 }
-      );
-      console.log('📥 Gemini roleplay response:', rawRoleplayContent);
-    } catch (error) {
-      throw new Error(`Gemini Roleplay API error: ${error instanceof Error ? error.message : 'Unknown error'}`);
-    }
-  } else if (apiConfig.provider === 'groq') {
-    try {
-      rawRoleplayContent = await sendGroqChatRequest(
-        config.leadRoleplayModel as any,
-        [{ role: 'user', content: roleplayPrompt }],
-        { temperature: 0.7, maxTokens: 2048 }
-      );
-      console.log('📥 Groq roleplay response:', rawRoleplayContent);
-    } catch (error) {
-      throw new Error(`Groq Roleplay API error: ${error instanceof Error ? error.message : 'Unknown error'}`);
-    }
-  } else {
-    // OpenAI and Ollama use standard chat completions API
-    const roleplayResponse = await fetch(apiConfig.endpoint, {
-      method: 'POST',
-      headers: apiConfig.headers,
-      body: JSON.stringify(roleplayRequestBody)
-    });
-    
-    if (!roleplayResponse.ok) {
-      const errorText = await roleplayResponse.text();
-      console.error('Roleplay API Error Response:', errorText);
-      
-      // Provide specific error messages for different scenarios
-      if (isOllamaModel(config.leadRoleplayModel)) {
-        if (roleplayResponse.status === 0 || errorText.includes('fetch')) {
-          throw new Error(`Ollama connection failed. Make sure Ollama is running on localhost:11434`);
-        } else if (roleplayResponse.status === 404) {
-          throw new Error(`Model '${config.leadRoleplayModel}' not found in Ollama. Run: ollama pull ${config.leadRoleplayModel}`);
-        }
-      }
-      
-      throw new Error(`Roleplay API error: ${roleplayResponse.status} - ${errorText}`);
-    }
-    
-    const roleplayData = await roleplayResponse.json();
-    console.log('📥 Roleplay response:', roleplayData);
-    
-    // Check if response has the expected structure
-    if (!roleplayData.choices || !roleplayData.choices[0]) {
-      console.error('Unexpected API response structure:', roleplayData);
-      throw new Error(`Unexpected API response structure: ${JSON.stringify(roleplayData)}`);
-    }
-    
-    // Handle different response structures for newer models
-    const choice = roleplayData.choices[0];
-    rawRoleplayContent = choice.message?.content || choice.content || '';
-    console.log('📄 Raw roleplay content:', rawRoleplayContent);
-    console.log('📄 Full choice object:', choice);
-    
-    if (!rawRoleplayContent || rawRoleplayContent.trim() === '') {
-      console.error('Empty content from Roleplay API. Full response:', JSON.stringify(roleplayData, null, 2));
-      throw new Error(`Empty response from Roleplay API. Response: ${JSON.stringify(roleplayData)}`);
-    }
-  }
-  
-  try {
-    const feedback = JSON.parse(rawRoleplayContent) as FeedbackResult;
-    
-    // Ensure feedback has required fields
-    if (typeof feedback.approved === 'undefined') {
-      feedback.approved = false;
-    }
-    if (typeof feedback.score === 'undefined') {
-      feedback.score = 5;
-    }
-    
-    return feedback;
-  } catch (parseError) {
-    console.error('JSON parse error for roleplay response:', parseError);
-    console.error('Raw content that failed to parse:', rawRoleplayContent);
-    // If JSON parsing fails, create a fallback feedback object
-    return { 
-      approved: false, 
-      score: 5, 
-      feedback: rawRoleplayContent
-    };
+    const message = error instanceof Error ? error.message : 'Unknown error';
+    console.error('❌ AI Writer Agent error:', message);
+    return `Error: ${message}`;
   }
 }

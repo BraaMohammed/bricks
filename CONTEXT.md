@@ -55,3 +55,17 @@ _Avoid_: Primary key, dedup key
 **Record**:
 One row of the resulting table.
 _Avoid_: Lead, result, item
+
+## AI Writer Agent
+
+**AI Writer Agent**:
+The formula mode that drafts personalized outreach messages from row data and has a Roleplay Agent pressure-test them before returning a final message.
+_Avoid_: AI Copy Agents, Copy Agents
+
+**Writer Agent**:
+The agent that creates and revises outreach messages using the row data and writer instructions.
+_Avoid_: Message Creator, Message Creator Agent
+
+**Roleplay Agent**:
+The agent that role-plays the lead and critiques the Writer Agent's draft. "Lead Roleplay Agent" is an accepted synonym.
+_Avoid_: Prospect Agent, Reviewer Agent

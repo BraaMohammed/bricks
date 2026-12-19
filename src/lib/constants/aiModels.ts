@@ -15,6 +15,7 @@
  */
 
 import { Key, Sparks, Server, Flash } from 'iconoir-react';
+import { detectThinkingSupport } from '../providers/modelCapabilities';
 
 /**
  * Model definition interface
@@ -50,6 +51,7 @@ export const PROVIDERS = [
     icon: Flash,
     requiresApiKey: false,
     supportsLocalModels: true,
+    writerAgentOnly: false,
   },
   {
     id: 'opencode-go',
@@ -57,6 +59,7 @@ export const PROVIDERS = [
     icon: Key,
     requiresApiKey: false,
     supportsLocalModels: false,
+    writerAgentOnly: false,
   },
   {
     id: 'openai',
@@ -64,6 +67,7 @@ export const PROVIDERS = [
     icon: Key,
     requiresApiKey: true,
     supportsLocalModels: false,
+    writerAgentOnly: false,
   },
   {
     id: 'gemini',
@@ -71,6 +75,7 @@ export const PROVIDERS = [
     icon: Sparks,
     requiresApiKey: true,
     supportsLocalModels: false,
+    writerAgentOnly: false,
   },
   {
     id: 'groq',
@@ -78,6 +83,15 @@ export const PROVIDERS = [
     icon: Flash,
     requiresApiKey: true,
     supportsLocalModels: false,
+    writerAgentOnly: false,
+  },
+  {
+    id: 'anthropic',
+    name: 'Anthropic (Claude)',
+    icon: Key,
+    requiresApiKey: true,
+    supportsLocalModels: false,
+    writerAgentOnly: true,
   },
   {
     id: 'ollama',
@@ -85,6 +99,7 @@ export const PROVIDERS = [
     icon: Server,
     requiresApiKey: false,
     supportsLocalModels: true,
+    writerAgentOnly: false,
   },
 ] as const;
 
@@ -111,58 +126,54 @@ export function getProviderById(providerId: AIProvider) {
  * Available OpenAI models with metadata
  */
 export const openAIModels: ModelDefinition[] = [
-  { id: 'gpt-5', name: 'GPT-5 (Flagship)', supportsThinking: false, cost: 'TBD' },
-  { id: 'gpt-5-mini', name: 'GPT-5 Mini', supportsThinking: false, cost: 'TBD' },
-  { id: 'gpt-4o', name: 'GPT-4o (Latest)', supportsThinking: false, cost: '$5.00/$15.00 per 1M tokens' },
-  { id: 'gpt-4o-mini', name: 'GPT-4o Mini', supportsThinking: false, cost: '$0.15/$0.60 per 1M tokens' },
-  { id: 'o3', name: 'OpenAI o3 (Reasoning)', supportsThinking: true, cost: 'TBD' },
-  { id: 'o3-pro', name: 'OpenAI o3-pro (Reasoning)', supportsThinking: true, cost: 'TBD' },
-  { id: 'o4-mini', name: 'OpenAI o4-mini (Reasoning)', supportsThinking: true, cost: 'TBD' },
+  { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra (Flagship)', supportsThinking: true, cost: '$8.00/$40.00 per 1M tokens' },
+  { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', supportsThinking: true, cost: '$2.00/$10.00 per 1M tokens' },
+  { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', supportsThinking: true, cost: '$1.00/$5.00 per 1M tokens' },
+  { id: 'gpt-6-luna', name: 'GPT-6 Luna (Fast & Cheap)', supportsThinking: true, cost: '$0.10/$0.50 per 1M tokens' },
 ];
 
 /**
  * Available Gemini models with metadata
- * Note: Gemini 3 models are in preview as of Feb 2026
  */
 export const geminiModels: ModelDefinition[] = [
-  { id: 'gemini-3-pro-preview', name: 'Gemini 3 Pro (Preview)', supportsThinking: false, cost: 'Variable pricing' },
-  { id: 'gemini-3-flash-preview', name: 'Gemini 3 Flash (Preview)', supportsThinking: false, cost: 'Variable pricing' },
-  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', supportsThinking: false, cost: '$1.25/M tokens' },
-  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', supportsThinking: false, cost: '$0.40/M tokens' },
-  { id: 'gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite', supportsThinking: false, cost: '$0.10/M tokens' },
-  { id: "gemma-4-31b-it", name: "Gemma 4 31B (Reasoning)", supportsThinking: true, cost: 'TBD' },
-  { id: "gemini-3.1-flash-lite", name: "Gemini 3.1 flash lite (preview)", supportsThinking: true, cost: 'TBD' }
+  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon (Flagship Reasoning)', supportsThinking: true, cost: 'TBD' },
+  { id: 'gemini-4-neon', name: 'Gemini 4 Neon', supportsThinking: true, cost: 'TBD' },
+  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen (Everyday)', supportsThinking: true, cost: 'TBD' },
+  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', supportsThinking: true, cost: 'TBD' },
+  { id: 'gemini-3.6-flash', name: 'Gemini 3.6 Flash', supportsThinking: true, cost: '$1.50/$7.50 per 1M tokens' },
+  { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite', supportsThinking: true, cost: '$0.30/$2.50 per 1M tokens' },
+  { id: 'gemini-3.1-flash-lite', name: 'Gemini 3.1 Flash Lite', supportsThinking: true, cost: 'TBD' },
+  { id: 'gemini-3.1-pro-preview', name: 'Gemini 3.1 Pro (Preview)', supportsThinking: true, cost: '$2.00/$12.00 per 1M tokens (<=200k)' },
+  { id: 'gemini-3-flash-preview', name: 'Gemini 3 Flash (Preview)', supportsThinking: true, cost: 'TBD' },
+  { id: 'gemma-4-31b-it', name: 'Gemma 4 31B (Reasoning)', supportsThinking: true, cost: 'TBD' },
 ];
 
 /**
  * Available Groq models with metadata
- * Note: Free tier has rate limits - 30 RPM for most models, 60 RPM for Qwen/Kimi
  */
 export const groqModels: ModelDefinition[] = [
-  {
-    id: 'llama-3.3-70b-versatile',
-    name: 'Llama 3.3 70B Versatile (Recommended)',
-    supportsThinking: false,
-    cost: 'Free tier: 30 RPM, 1K RPD'
-  },
-  {
-    id: 'qwen/qwen3-32b',
-    name: 'Qwen 3 32B (Reasoning)',
-    supportsThinking: true,
-    cost: 'Free tier: 60 RPM, 1K RPD'
-  },
-  {
-    id: 'moonshotai/kimi-k2-instruct',
-    name: 'Kimi K2 Instruct (Fast)',
-    supportsThinking: false,
-    cost: 'Free tier: 60 RPM, 1K RPD'
-  },
-  {
-    id: 'openai/gpt-oss-120b',
-    name: 'GPT OSS 120B (Largest)',
-    supportsThinking: false,
-    cost: 'Free tier: 30 RPM, 1K RPD'
-  },
+  { id: 'openai/gpt-oss-120b', name: 'GPT OSS 120B (Flagship Reasoning)', supportsThinking: true, cost: '$0.33/$0.71 per 1M tokens' },
+  { id: 'openai/gpt-oss-20b', name: 'GPT OSS 20B (Fast)', supportsThinking: true, cost: '$0.17/$0.36 per 1M tokens' },
+  { id: 'qwen/qwen3.8-27b', name: 'Qwen 3.8 27B (Preview)', supportsThinking: true, cost: '$0.80/$4.00 per 1M tokens', labels: ['preview'] },
+  { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile (Enterprise)', supportsThinking: false, cost: 'Enterprise: Contact Sales' },
+  { id: 'llama-3.1-8b-instant', name: 'Llama 3.1 8B Instant (Enterprise)', supportsThinking: false, cost: 'Enterprise: Contact Sales' },
+];
+
+/**
+ * Available Anthropic models with metadata
+ */
+export const anthropicModels: ModelDefinition[] = [
+  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5 (Flagship)', supportsThinking: true, cost: '$4.00/$20.00 per 1M tokens' },
+  { id: 'claude-fable-5-2', name: 'Claude Fable 5.2 (Max Reasoning)', supportsThinking: true, cost: '$8.00/$40.00 per 1M tokens' },
+  { id: 'claude-mythos-5-2', name: 'Claude Mythos 5.2 (Limited Access)', supportsThinking: true, cost: '$8.00/$40.00 per 1M tokens', labels: ['limited'] },
+  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5 (Balanced)', supportsThinking: true, cost: '$2.00/$10.00 per 1M tokens' },
+  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5 (Fast & Cheap)', supportsThinking: true, cost: '$0.10/$0.50 per 1M tokens (<=100k prompt)' },
+  { id: 'claude-sonnet-5', name: 'Claude Sonnet 5', supportsThinking: true, cost: '$2.00/$10.00 per 1M tokens' },
+  { id: 'claude-opus-5', name: 'Claude Opus 5', supportsThinking: true, cost: '$5.00/$25.00 per 1M tokens' },
+  { id: 'claude-opus-4-8', name: 'Claude Opus 4.8', supportsThinking: true, cost: '$5.00/$25.00 per 1M tokens' },
+  { id: 'claude-opus-4-7', name: 'Claude Opus 4.7', supportsThinking: true, cost: '$5.00/$25.00 per 1M tokens' },
+  { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', supportsThinking: true, cost: '$3.00/$15.00 per 1M tokens' },
+  { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', supportsThinking: true, cost: '$1.00/$5.00 per 1M tokens' },
 ];
 
 /**
@@ -297,6 +308,8 @@ export function getProviderModels(
       return geminiModels;
     case 'groq':
       return groqModels;
+    case 'anthropic':
+      return anthropicModels;
     case 'ollama':
       return ollamaModels.map(model => ({
         id: model,
@@ -310,17 +323,6 @@ export function getProviderModels(
 }
 
 /**
- * Helper function to detect if an Ollama model supports thinking mode
- */
-function detectThinkingSupport(modelName: string): boolean {
-  const thinkingPatterns = [
-    'deepseek', 'r1', 'thinking', 'reasoning', 'o1', 'o3', 'qwq', 'qwen'
-  ];
-  const lowerModel = modelName.toLowerCase();
-  return thinkingPatterns.some(pattern => lowerModel.includes(pattern));
-}
-
-/**
  * ==========================================
  * DEFAULT VALUES
  * ==========================================
@@ -329,7 +331,22 @@ function detectThinkingSupport(modelName: string): boolean {
 /**
  * Default OpenAI model to use when none is selected
  */
-export const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini' as const;
+export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna' as const;
+
+/**
+ * Default Gemini model to use when none is selected
+ */
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite' as const;
+
+/**
+ * Default Groq model to use when none is selected
+ */
+export const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b' as const;
+
+/**
+ * Default Anthropic model to use when none is selected
+ */
+export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5' as const;
 
 /**
  * Default OpenCode Go model to use when none is selected
@@ -349,73 +366,6 @@ export const DEFAULT_AI_SETTINGS = {
   maxTokens: 2048,
   topK: 40,
 } as const;
-
-/**
- * ==========================================
- * AI AGENTS DEFAULT INSTRUCTIONS
- * ==========================================
- */
-
-/**
- * Default Message Creator instructions for AI Agents mode
- */
-export const defaultMessageCreatorInstructions = `You are an expert copywriter creating personalized DM messages. 
-
-CRITICAL: You MUST respond with ONLY a valid JSON object. No other text before or after.
-
-REQUIRED JSON FORMAT:
-{
-  "message": "Your personalized message here",
-  "reasoning": "Why this approach was chosen",
-  "improvements_made": ["List of improvements based on previous feedback"],
-  "personalization_used": ["Specific data points used for personalization"]
-}
-
-CONTEXT:
-- Lead Data: {columns}
-- User's Offer: {userOfferDetails}
-- Chat History: {previousIterations}
-- Additional Instructions: {customInstructions}
-
-GUIDELINES:
-- Keep under 200 characters for DMs
-- Integrate user's offer naturally
-- Personalize using lead data
-- Learn from chat history feedback
-- Follow user's additional instructions
-- Include clear value proposition
-- End with soft CTA
-
-REMEMBER: Output ONLY the JSON object, nothing else.`;
-
-/**
- * Default Lead Roleplay instructions for AI Agents mode
- */
-export const defaultLeadRoleplayInstructions = `You roleplay as this lead prospect. Evaluate the message critically and decide approval.
-
-CRITICAL: You MUST respond with ONLY a valid JSON object. No other text before or after.
-
-REQUIRED JSON FORMAT:
-{
-  "approved": true/false,
-  "score": 1-10,
-  "feedback": "Your honest reaction as the lead",
-  "specific_issues": ["List specific problems"],
-  "suggested_improvements": ["Specific actionable suggestions"],
-  "decision_reasoning": "Why you approved/rejected this message"
-}
-
-CONTEXT:
-- Your Profile: {columns}
-- Message to Evaluate: {message}
-- Previous Iterations: {chatHistory}
-- Additional Instructions: {customInstructions}
-
-ROLEPLAY AS: {lead characteristics based on data}
-ONLY approve (true) if message is 8+ score and genuinely compelling.
-Consider: relevance, personalization, offer appeal, professionalism, likelihood to respond.
-
-REMEMBER: Output ONLY the JSON object, nothing else.`;
 
 /**
  * ==========================================
@@ -458,87 +408,31 @@ export const STORAGE_KEYS = {
  */
 
 /**
- * Legacy OpenAI models list (kept for backwards compatibility)
- */
-export const OPENAI_MODELS = [
-  'gpt-3.5-turbo',
-  'gpt-4',
-  'gpt-4-turbo',
-  'gpt-4o',
-  'gpt-4o-mini',
-  'gpt-5',
-  'gpt-5-mini',
-  'o3',
-  'o3-pro',
-  'o4-mini'
-] as const;
-
-/**
- * Legacy Gemini models list (kept for backwards compatibility)
+ * Gemini models list (for validation and type safety)
  */
 export const GEMINI_MODELS = [
-  'gemini-3-pro-preview',
+  'gemini-4-carbon',
+  'gemini-4-neon',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.1-pro-preview',
   'gemini-3-flash-preview',
-  'gemini-2.5-pro',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite'
+  'gemma-4-31b-it'
 ] as const;
 
 /**
  * Groq models list (for validation and type safety)
  */
 export const GROQ_MODELS = [
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'qwen/qwen3.8-27b',
   'llama-3.3-70b-versatile',
-  'qwen/qwen3-32b',
-  'moonshotai/kimi-k2-instruct',
-  'openai/gpt-oss-120b'
+  'llama-3.1-8b-instant'
 ] as const;
-
-/**
- * Gemini model information with metadata
- */
-export const GEMINI_MODEL_INFO = {
-  'gemini-3-pro-preview': {
-    name: 'Gemini 3 Pro',
-    description: 'Most capable model, 50%+ better than 2.5 Pro (Preview)',
-    contextWindow: '2M tokens',
-    pricing: 'Variable pricing',
-    tier: 'preview'
-  },
-  'gemini-3-flash-preview': {
-    name: 'Gemini 3 Flash',
-    description: 'Fast with advanced reasoning (Preview)',
-    contextWindow: '1M tokens',
-    pricing: 'Variable pricing',
-    tier: 'preview'
-  },
-  'gemini-2.5-pro': {
-    name: 'Gemini 2.5 Pro',
-    description: 'Stable production model with high capability',
-    contextWindow: '1M tokens',
-    pricing: '$1.25/M input (≤200k)',
-    tier: 'stable'
-  },
-  'gemini-2.5-flash': {
-    name: 'Gemini 2.5 Flash',
-    description: 'Fast and efficient for most tasks',
-    contextWindow: '1M tokens',
-    pricing: '$0.40/M input (≤200k)',
-    tier: 'stable'
-  },
-  'gemini-2.5-flash-lite': {
-    name: 'Gemini 2.5 Flash Lite',
-    description: 'Best value option for high-volume tasks',
-    contextWindow: '1M tokens',
-    pricing: '$0.10/M input',
-    tier: 'stable'
-  }
-} as const;
-
-/**
- * OpenAI model type
- */
-export type OpenAIModel = typeof OPENAI_MODELS[number];
 
 /**
  * Gemini model type

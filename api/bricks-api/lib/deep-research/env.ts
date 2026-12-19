@@ -57,10 +57,7 @@ export function getDeepResearchCaps(): DeepResearchCaps {
 }
 
 /** Base URL the backend uses to call its own tool routes over HTTP. */
-export function getSelfBaseUrl(): string {
-  const raw = process.env.SELF_BASE_URL?.trim() || 'http://127.0.0.1:3000';
-  return raw.replace(/\/+$/, '');
-}
+export { getSelfBaseUrl } from '../selfUrl';
 
 export const DEFAULT_DEEP_RESEARCH_MODEL = 'deepseek-v4.1-flash';
 
