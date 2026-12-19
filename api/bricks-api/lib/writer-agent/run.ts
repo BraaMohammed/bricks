@@ -90,6 +90,7 @@ const MAX_ROW_KEYS = 200;
 const MAX_ROW_KEY_CHARS = 200;
 const MAX_ROW_STRING_CHARS = 10_000;
 const MAX_MODEL_CHARS = 200;
+const MAX_PROVIDER_ID_CHARS = 64;
 // Route maxDuration is 300s; leave a margin to return a clean error.
 export const WRITER_AGENT_DEADLINE_MS = 290_000;
 
@@ -175,7 +176,13 @@ function requireProvider(value: unknown, field: string): AIProviderId {
   if (typeof value !== 'string' || !value.trim()) {
     invalid(`${field} is required.`);
   }
-  return getProvider(value.trim()).id;
+  const provider = value.trim();
+  if (provider.length > MAX_PROVIDER_ID_CHARS) {
+    invalid(
+      `${field} must be at most ${MAX_PROVIDER_ID_CHARS} characters.`,
+    );
+  }
+  return getProvider(provider).id;
 }
 
 function requireModel(value: unknown, field: string): string {

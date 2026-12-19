@@ -20,7 +20,9 @@ import {
   type ChatMessage,
 } from '../types';
 
-export async function listAnthropicModels(): Promise<string[]> {
+export async function listAnthropicModels(
+  signal?: AbortSignal,
+): Promise<string[]> {
   const key = requireEnv('anthropic', 'ANTHROPIC_API_KEY');
   const entries: unknown[] = [];
   let afterId: string | undefined;
@@ -38,6 +40,7 @@ export async function listAnthropicModels(): Promise<string[]> {
         'anthropic-version': ANTHROPIC_VERSION,
       },
       timeoutMs: MODELS_TIMEOUT_MS,
+      signal,
     });
     const record =
       payload && typeof payload === 'object'

@@ -46,7 +46,7 @@ export interface ProviderAdapter {
   /** Env var that configures this provider, or null when it uses several. */
   readonly envVar: string | null;
   isConfigured(): boolean;
-  listModels(): Promise<string[]>;
+  listModels(signal?: AbortSignal): Promise<string[]>;
   chatCompletion(options: ChatCompletionOptions): Promise<string>;
 }
 

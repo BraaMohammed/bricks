@@ -14,7 +14,9 @@ import { buildOpenAiCompatibleBody } from '../request';
 import { extractDataModelIds, extractOpenAiChatText } from '../response';
 import type { ChatCompletionOptions } from '../types';
 
-export async function listOpenAiModels(): Promise<string[]> {
+export async function listOpenAiModels(
+  signal?: AbortSignal,
+): Promise<string[]> {
   const key = requireEnv('openai', 'OPENAI_API_KEY');
   const payload = await fetchProviderJson({
     provider: 'openai',
@@ -23,6 +25,7 @@ export async function listOpenAiModels(): Promise<string[]> {
     method: 'GET',
     headers: { Authorization: `Bearer ${key}` },
     timeoutMs: MODELS_TIMEOUT_MS,
+    signal,
   });
   return filterOpenAiModelIds(extractDataModelIds(payload));
 }
@@ -40,7 +43,9 @@ export async function openAiChatCompletion(
       Authorization: `Bearer ${key}`,
       'Content-Type': 'application/json',
     },
-    body: buildOpenAiCompatibleBody(options, options.model),
+    body: buildOpenAiCompatibleBody(options, options.model, undefined, {
+      supportsJsonSchema: true,
+    }),
     timeoutMs: CHAT_TIMEOUT_MS,
     signal: options.signal,
   });

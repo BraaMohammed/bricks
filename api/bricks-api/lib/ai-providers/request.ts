@@ -48,10 +48,45 @@ export function toOpenAiMessage(message: ChatMessage): {
   return { role: message.role, content: message.content };
 }
 
+export interface OpenAiCompatibleBodyOptions {
+  /** Provider accepts `response_format: { type: 'json_schema', ... }`. */
+  supportsJsonSchema?: boolean;
+}
+
+const JSON_ONLY_INSTRUCTION =
+  'Respond with only a valid JSON object and no extra text.';
+
+function appendJsonOnlyInstruction(
+  messages: ChatMessage[],
+): ChatMessage[] {
+  const alreadyMentionsJson = messages.some((message) =>
+    /json/i.test(message.content),
+  );
+  if (alreadyMentionsJson) return messages;
+  const systemIndex = messages.findIndex((message) => message.role === 'system');
+  if (systemIndex === -1) {
+    return [
+      { role: 'system', content: JSON_ONLY_INSTRUCTION },
+      ...messages,
+    ];
+  }
+  return messages.map((message, index) =>
+    index === systemIndex
+      ? {
+          ...message,
+          content: message.content.trim()
+            ? `${message.content}\n\n${JSON_ONLY_INSTRUCTION}`
+            : JSON_ONLY_INSTRUCTION,
+        }
+      : message,
+  );
+}
+
 export function buildOpenAiCompatibleBody(
   options: ChatCompletionOptions,
   modelForFamily: string,
   defaultMaxTokens: number = DEFAULT_NON_REASONING_MAX_TOKENS,
+  bodyOptions: OpenAiCompatibleBodyOptions = {},
 ): Record<string, unknown> {
   const reasoning = isReasoningModelId(modelForFamily);
   const maxTokens =
@@ -61,9 +96,27 @@ export function buildOpenAiCompatibleBody(
   const tokenField = usesMaxCompletionTokensField(modelForFamily)
     ? 'max_completion_tokens'
     : 'max_tokens';
+
+  let messages = options.messages.map(toOpenAiMessage);
+  let responseFormat: Record<string, unknown> | undefined;
+  if (options.responseSchema || options.jsonMode) {
+    if (options.responseSchema && bodyOptions.supportsJsonSchema) {
+      responseFormat = {
+        type: 'json_schema',
+        json_schema: {
+          name: 'response',
+          schema: options.responseSchema,
+        },
+      };
+    } else {
+      responseFormat = { type: 'json_object' };
+      messages = appendJsonOnlyInstruction(messages).map(toOpenAiMessage);
+    }
+  }
+
   const body: Record<string, unknown> = {
     model: options.model,
-    messages: options.messages.map(toOpenAiMessage),
+    messages,
     [tokenField]: maxTokens,
   };
   if (
@@ -72,8 +125,8 @@ export function buildOpenAiCompatibleBody(
   ) {
     body.temperature = options.temperature;
   }
-  if (options.responseSchema || options.jsonMode) {
-    body.response_format = { type: 'json_object' };
+  if (responseFormat) {
+    body.response_format = responseFormat;
   }
   return body;
 }

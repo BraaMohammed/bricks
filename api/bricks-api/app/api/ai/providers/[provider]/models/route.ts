@@ -31,14 +31,14 @@ function jsonError(status: number, message: string, type: string): NextResponse 
 }
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: RouteContext,
 ): Promise<NextResponse> {
   const { provider: rawProvider } = await context.params;
   const provider = rawProvider?.trim().toLowerCase() ?? '';
 
   try {
-    const modelIds = await listModels(provider);
+    const modelIds = await listModels(provider, request.signal);
     return NextResponse.json(
       {
         object: 'list',

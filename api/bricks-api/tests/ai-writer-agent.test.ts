@@ -349,6 +349,41 @@ async function testConfigNormalization(): Promise<void> {
     );
   }
 
+  for (const field of ['creatorProvider', 'roleplayProvider'] as const) {
+    const error = await captureAiProviderError(() =>
+      prepareWriterAgentRequest({
+        config: { ...baseConfig, [field]: 'p'.repeat(65) },
+        row: {},
+      }),
+    );
+    assert.equal(error.status, 400);
+    assert.equal(error.type, 'invalid_request_error');
+    assert.match(
+      error.message,
+      new RegExp(`config\\.${field} must be at most 64 characters\\.`),
+    );
+  }
+
+  const controlCharProviderError = await captureAiProviderError(() =>
+    prepareWriterAgentRequest({
+      config: { ...baseConfig, creatorProvider: 'bad\u0000provider' },
+      row: {},
+    }),
+  );
+  assert.equal(controlCharProviderError.status, 400);
+  assert.equal(controlCharProviderError.type, 'invalid_request_error');
+  assert.ok(!controlCharProviderError.message.includes('\u0000'));
+
+  const longWithinCapProviderError = await captureAiProviderError(() =>
+    prepareWriterAgentRequest({
+      config: { ...baseConfig, creatorProvider: `unknown-${'q'.repeat(60)}` },
+      row: {},
+    }),
+  );
+  assert.equal(longWithinCapProviderError.status, 400);
+  assert.equal(longWithinCapProviderError.type, 'invalid_request_error');
+  assert.ok(!longWithinCapProviderError.message.includes('q'.repeat(60)));
+
   const legacy = prepareWriterAgentRequest({
     config: {
       creatorProvider: 'openai',

@@ -14,7 +14,7 @@ import { buildOpenAiCompatibleBody } from '../request';
 import { extractDataModelIds, extractOpenAiChatText } from '../response';
 import type { ChatCompletionOptions } from '../types';
 
-export async function listGroqModels(): Promise<string[]> {
+export async function listGroqModels(signal?: AbortSignal): Promise<string[]> {
   const key = requireEnv('groq', 'GROQ_API_KEY');
   const payload = await fetchProviderJson({
     provider: 'groq',
@@ -23,6 +23,7 @@ export async function listGroqModels(): Promise<string[]> {
     method: 'GET',
     headers: { Authorization: `Bearer ${key}` },
     timeoutMs: MODELS_TIMEOUT_MS,
+    signal,
   });
   return filterGroqModelIds(extractDataModelIds(payload));
 }
@@ -40,7 +41,9 @@ export async function groqChatCompletion(
       Authorization: `Bearer ${key}`,
       'Content-Type': 'application/json',
     },
-    body: buildOpenAiCompatibleBody(options, options.model, 2_048),
+    body: buildOpenAiCompatibleBody(options, options.model, 2_048, {
+      supportsJsonSchema: true,
+    }),
     timeoutMs: CHAT_TIMEOUT_MS,
     signal: options.signal,
   });

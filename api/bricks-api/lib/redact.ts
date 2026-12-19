@@ -13,6 +13,17 @@ const AUTH_HEADER_NAMES = new Set([
   'api-key',
 ]);
 
+/** Strips ASCII/Unicode C0/C1 control characters without a control regex. */
+export function stripControlChars(value: string): string {
+  let out = '';
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
+    out += value[index];
+  }
+  return out;
+}
+
 function pushSecretVariants(secrets: string[], value: unknown): void {
   if (typeof value !== 'string') return;
   const trimmed = value.trim();

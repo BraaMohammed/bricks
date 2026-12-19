@@ -14,7 +14,9 @@ import { buildOpenAiCompatibleBody } from '../request';
 import { extractDataModelIds, extractOpenAiChatText } from '../response';
 import type { ChatCompletionOptions } from '../types';
 
-export async function listOpenCodeGoModels(): Promise<string[]> {
+export async function listOpenCodeGoModels(
+  signal?: AbortSignal,
+): Promise<string[]> {
   requireEnv('opencode-go', 'OPENCODE_GO_API_KEY');
   const payload = await fetchProviderJson({
     provider: 'opencode-go',
@@ -25,6 +27,7 @@ export async function listOpenCodeGoModels(): Promise<string[]> {
       'x-bricks-session': OPENCODE_GO_SESSION_ID,
     },
     timeoutMs: MODELS_TIMEOUT_MS,
+    signal,
   });
   const seen = new Set<string>();
   const ids: string[] = [];

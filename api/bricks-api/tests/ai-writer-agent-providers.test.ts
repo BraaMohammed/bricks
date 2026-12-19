@@ -18,17 +18,25 @@ import {
   filterOpenAiModelIds,
   getProvider,
   isReasoningModelId,
+  listModels,
   usesMaxCompletionTokensField,
 } from '../lib/ai-providers';
 import { listOllamaModels } from '../lib/ai-providers/adapters/ollama';
 import { extractErrorMessage } from '../lib/ai-providers/http';
+import { buildOpenAiCompatibleBody } from '../lib/ai-providers/request';
 import {
   toGeminiResponseSchema,
   withAdditionalPropertiesFalse,
 } from '../lib/ai-providers/schema';
 import { redactErrorDetail } from '../lib/redact';
+import {
+  BoundedJsonBodyError,
+  readJsonBody,
+} from '../lib/http/readJsonBody';
 import { runWriterAgent } from '../lib/writer-agent';
 import { POST as chatCompletionsRoute } from '../app/api/ai/providers/[provider]/v1/chat/completions/route';
+import { GET as listModelsRoute } from '../app/api/ai/providers/[provider]/models/route';
+import { POST as writerRunRoute } from '../app/api/ai/writer-agent/run/route';
 import { isWaterfallError, runWaterfall } from '../app/api/ai/waterfall';
 import { health } from '../app/api/ai/provider-health';
 
@@ -1179,7 +1187,17 @@ async function testGroqRequestConstruction(): Promise<void> {
   assert.equal(capturedBody.max_tokens, 300);
   assert.equal('max_completion_tokens' in capturedBody, false);
   assert.equal(capturedBody.temperature, 0.2);
-  assert.deepEqual(capturedBody.response_format, { type: 'json_object' });
+  assert.deepEqual(capturedBody.response_format, {
+    type: 'json_schema',
+    json_schema: {
+      name: 'response',
+      schema: {
+        type: 'object',
+        properties: { message: { type: 'string' } },
+        required: ['message'],
+      },
+    },
+  });
 }
 
 async function testHttp200ErrorPayloadRedaction(): Promise<void> {
@@ -1610,10 +1628,10 @@ async function testGenericChatRouteCaps(): Promise<void> {
         choices: Array<{ message: { content: string } }>;
       };
       assert.equal(json.choices[0].message.content, '{"ok":true}');
-      assert.equal(
-        (capturedBody.response_format as Record<string, unknown>)?.type,
-        'json_object',
-      );
+      assert.deepEqual(capturedBody.response_format, {
+        type: 'json_schema',
+        json_schema: { name: 'response', schema },
+      });
     },
   );
 }
@@ -1869,12 +1887,518 @@ async function testRunWriterAgentLoopWithMockedFetch(): Promise<void> {
   assert.match(writerPrompts[1], /Feedback: Add a concrete proof point\./);
 }
 
+async function testResponseFormatShapes(): Promise<void> {
+  const schema = {
+    type: 'object',
+    properties: { ok: { type: 'boolean' } },
+    required: ['ok'],
+  };
+
+  const fallbackBody = buildOpenAiCompatibleBody(
+    {
+      model: 'llama-3.3-70b-versatile',
+      messages: [{ role: 'user', content: 'say ok' }],
+      responseSchema: schema,
+    },
+    'llama-3.3-70b-versatile',
+    2_048,
+  );
+  assert.deepEqual(fallbackBody.response_format, { type: 'json_object' });
+  const fallbackMessages = fallbackBody.messages as Array<{
+    role: string;
+    content: string;
+  }>;
+  assert.equal(fallbackMessages.length, 2);
+  assert.equal(fallbackMessages[0].role, 'system');
+  assert.match(fallbackMessages[0].content, /JSON/);
+  assert.deepEqual(fallbackMessages[1], { role: 'user', content: 'say ok' });
+
+  const alreadyJsonMessages = [
+    { role: 'system' as const, content: 'Return JSON only.' },
+    { role: 'user' as const, content: 'say ok' },
+  ];
+  const alreadyJsonBody = buildOpenAiCompatibleBody(
+    {
+      model: 'llama-3.3-70b-versatile',
+      messages: alreadyJsonMessages,
+      jsonMode: true,
+    },
+    'llama-3.3-70b-versatile',
+    2_048,
+  );
+  assert.deepEqual(alreadyJsonBody.messages, alreadyJsonMessages);
+
+  const schemaBody = buildOpenAiCompatibleBody(
+    {
+      model: 'gpt-5',
+      messages: [{ role: 'user', content: 'say ok' }],
+      responseSchema: schema,
+    },
+    'gpt-5',
+    undefined,
+    { supportsJsonSchema: true },
+  );
+  assert.deepEqual(schemaBody.response_format, {
+    type: 'json_schema',
+    json_schema: { name: 'response', schema },
+  });
+  assert.deepEqual(schemaBody.messages, [
+    { role: 'user', content: 'say ok' },
+  ]);
+
+  let capturedBody: Record<string, unknown> = {};
+  const mockFetch = (async (
+    _url: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<
+      string,
+      unknown
+    >;
+    return new Response(
+      JSON.stringify({
+        choices: [
+          { finish_reason: 'stop', message: { content: '{"ok":true}' } },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  await withEnvAndFetch(
+    { GROQ_API_KEY: 'gsk_test_route_shape_key_0001' },
+    mockFetch,
+    async () => {
+      const response = await callChatRoute(
+        {
+          model: 'llama-3.3-70b-versatile',
+          messages: [{ role: 'user', content: 'hi' }],
+          response_format: {
+            type: 'json_schema',
+            json_schema: { name: 'out', schema },
+          },
+        },
+        'groq',
+      );
+      assert.equal(response.status, 200);
+    },
+  );
+  assert.deepEqual(capturedBody.response_format, {
+    type: 'json_schema',
+    json_schema: { name: 'response', schema },
+  });
+
+  let jsonObjectBody: Record<string, unknown> = {};
+  const jsonObjectFetch = (async (
+    _url: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    jsonObjectBody = JSON.parse(String(init?.body ?? '{}')) as Record<
+      string,
+      unknown
+    >;
+    return new Response(
+      JSON.stringify({
+        choices: [
+          { finish_reason: 'stop', message: { content: '{"ok":true}' } },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  await withEnvAndFetch(
+    { OPENAI_API_KEY: 'sk-test-route-json-object-key' },
+    jsonObjectFetch,
+    async () => {
+      const response = await callChatRoute({
+        model: 'gpt-5',
+        messages: [{ role: 'user', content: 'hi' }],
+        response_format: { type: 'json_object' },
+      });
+      assert.equal(response.status, 200);
+    },
+  );
+  assert.deepEqual(jsonObjectBody.response_format, { type: 'json_object' });
+  const jsonObjectMessages = jsonObjectBody.messages as Array<{
+    role: string;
+    content: string;
+  }>;
+  assert.equal(jsonObjectMessages[0].role, 'system');
+  assert.match(jsonObjectMessages[0].content, /JSON/);
+  assert.deepEqual(jsonObjectMessages[1], { role: 'user', content: 'hi' });
+}
+
+async function testGeminiThoughtOnlyResponseRejected(): Promise<void> {
+  const geminiThoughtFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [{ text: 'hidden chain of thought', thought: true }],
+            },
+            finishReason: 'STOP',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )) as typeof fetch;
+
+  await withEnvAndFetch(
+    { GOOGLE_AI_STUDIO_API_KEY: 'AIzaTestFakeGeminiKey0001' },
+    geminiThoughtFetch,
+    async () => {
+      const error = await captureAiProviderError(() =>
+        chatCompletion({
+          provider: 'gemini',
+          model: 'gemini-2.5-pro',
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+      );
+      assert.equal(error.status, 502);
+      assert.equal(error.type, 'upstream_error');
+      assert.match(error.message, /gemini returned an empty chat response/);
+      assert.match(error.message, /reasoning present but no final content/);
+      assert.ok(!error.message.includes('hidden chain of thought'));
+    },
+  );
+}
+
+async function testEmptyResponseDiagnosticRedaction(): Promise<void> {
+  const longMarker = 'z'.repeat(300);
+  const cases = [
+    {
+      provider: 'openai',
+      envVar: 'OPENAI_API_KEY',
+      key: 'sk-test-empty-diag-openai-secret',
+      model: 'gpt-5',
+      expectedDetail: /finish_reason:/,
+      fetchMock: (key: string) =>
+        (async () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  finish_reason: `${key} Authorization: Bearer standalone-token-123456 ${longMarker}`,
+                  message: { role: 'assistant', content: '' },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )) as typeof fetch,
+    },
+    {
+      provider: 'gemini',
+      envVar: 'GOOGLE_AI_STUDIO_API_KEY',
+      key: 'AIzaTestEmptyDiagGeminiKey0001',
+      model: 'gemini-2.5-pro',
+      expectedDetail: /finish_reason:/,
+      fetchMock: (key: string) =>
+        (async () =>
+          new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: { parts: [] },
+                  finishReason: `${key} ${longMarker}`,
+                },
+              ],
+              promptFeedback: { blockReason: `${key} ${longMarker}` },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )) as typeof fetch,
+    },
+    {
+      provider: 'anthropic',
+      envVar: 'ANTHROPIC_API_KEY',
+      key: 'sk-ant-empty-diag-secret-0001',
+      model: 'claude-sonnet-4-5',
+      expectedDetail: /stop_reason:/,
+      fetchMock: (key: string) =>
+        (async () =>
+          new Response(
+            JSON.stringify({
+              content: [],
+              stop_reason: `${key} ${longMarker}`,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )) as typeof fetch,
+    },
+  ];
+
+  for (const testCase of cases) {
+    await withEnvAndFetch(
+      { [testCase.envVar]: testCase.key },
+      testCase.fetchMock(testCase.key),
+      async () => {
+        const error = await captureAiProviderError(() =>
+          chatCompletion({
+            provider: testCase.provider,
+            model: testCase.model,
+            messages: [{ role: 'user', content: 'hello' }],
+          }),
+        );
+        assert.equal(error.status, 502);
+        assert.equal(error.type, 'upstream_error');
+        assert.match(error.message, testCase.expectedDetail);
+        assert.ok(
+          !error.message.includes(testCase.key),
+          `${testCase.provider} configured key must be redacted in diagnostics`,
+        );
+        assert.ok(
+          !error.message.includes('standalone-token-123456'),
+          `${testCase.provider} bearer token must be redacted in diagnostics`,
+        );
+        assert.ok(
+          !error.message.includes('z'.repeat(201)),
+          `${testCase.provider} diagnostics must be capped at 200 chars`,
+        );
+        assert.match(error.message, /\[redacted\]/);
+      },
+    );
+  }
+}
+
+function hasControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+async function testProviderIdHygiene(): Promise<void> {
+  const maliciousId = `bad\u0000\u001bprovider-${'x'.repeat(300)}`;
+  const error = await captureAiProviderError(() => getProvider(maliciousId));
+  assert.equal(error.status, 400);
+  assert.equal(error.type, 'invalid_request_error');
+  assert.match(error.message, /Unknown AI provider/);
+  const echoed = /Unknown AI provider "([^"]*)"/.exec(error.message)?.[1];
+  assert.ok(echoed !== undefined, 'error should echo a sanitized provider id');
+  assert.ok(
+    echoed.length <= 64,
+    `echoed provider id must be at most 64 chars, got ${echoed.length}`,
+  );
+  assert.ok(
+    !hasControlChar(echoed),
+    'echoed provider id must strip control characters',
+  );
+  assert.ok(!echoed.includes('x'.repeat(100)));
+
+  const response = await callChatRoute(
+    { model: 'gpt-5', messages: [{ role: 'user', content: 'hi' }] },
+    maliciousId,
+  );
+  assert.equal(response.status, 400);
+  const json = (await response.json()) as {
+    error: { message: string; type: string };
+  };
+  assert.equal(json.error.type, 'invalid_request_error');
+  assert.ok(!hasControlChar(json.error.message));
+  assert.ok(!json.error.message.includes('x'.repeat(100)));
+}
+
+async function testModelsListingAbort(): Promise<void> {
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let fetchCalls = 0;
+  const failFetch = (async () => {
+    fetchCalls += 1;
+    throw new Error('fetch must not run for an aborted model listing');
+  }) as typeof fetch;
+
+  await withEnvAndFetch(
+    { OPENAI_API_KEY: 'sk-test-models-abort-key-abcdef' },
+    failFetch,
+    async () => {
+      const error = await captureAiProviderError(() =>
+        listModels('openai', preAborted.signal),
+      );
+      assert.equal(error.status, 502);
+      assert.equal(error.type, 'upstream_error');
+      assert.match(error.message, /abort/i);
+    },
+  );
+  assert.equal(fetchCalls, 0);
+
+  const controller = new AbortController();
+  let markStarted: (() => void) | undefined;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  let observedSignal: AbortSignal | undefined;
+  const hangingFetch = (async (
+    _url: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    observedSignal = init?.signal ?? undefined;
+    markStarted?.();
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        },
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  await withEnvAndFetch(
+    { OPENAI_API_KEY: 'sk-test-models-abort-key-abcdef' },
+    hangingFetch,
+    async () => {
+      const pending = listModelsRoute(
+        new NextRequest('http://localhost/api/ai/providers/openai/models', {
+          signal: controller.signal,
+        }),
+        { params: Promise.resolve({ provider: 'openai' }) },
+      );
+      await started;
+      assert.ok(observedSignal, 'models fetch should receive a signal');
+      assert.equal(observedSignal!.aborted, false);
+      controller.abort();
+      const response = await pending;
+      assert.equal(response.status, 502);
+      const json = (await response.json()) as {
+        error: { message: string; type: string };
+      };
+      assert.equal(json.error.type, 'upstream_error');
+      assert.match(json.error.message, /abort/i);
+      assert.doesNotMatch(json.error.message, /timed out/);
+    },
+  );
+  assert.equal(observedSignal?.aborted, true);
+}
+
+async function testOllamaErrorBaseUrlRedaction(): Promise<void> {
+  const failFetch = (async () => {
+    throw new Error('connect ECONNREFUSED');
+  }) as typeof fetch;
+
+  for (const baseUrl of [
+    'http://user:super-secret-pass@ollama.test:11434/?token=query-secret-token',
+    'http://user:super-secret-pass@ollama.test:11434',
+  ]) {
+    await withEnvAndFetch({ OLLAMA_BASE_URL: baseUrl }, failFetch, async () => {
+      const error = await captureAiProviderError(() =>
+        chatCompletion({
+          provider: 'ollama',
+          model: 'llama3.2:latest',
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+      );
+      assert.equal(error.status, 502);
+      assert.equal(error.type, 'upstream_error');
+      assert.equal(error.provider, 'ollama');
+      assert.ok(!error.message.includes('super-secret-pass'));
+      assert.ok(!error.message.includes('user:'));
+      assert.ok(!error.message.includes('query-secret-token'));
+      assert.ok(error.message.includes('http://ollama.test:11434'));
+      assert.ok(error.message.includes('OLLAMA_BASE_URL'));
+    });
+  }
+
+  const invalidBase =
+    'ollama-secret-user@localhost:11434?token=query-secret-token';
+  await withEnvAndFetch({ OLLAMA_BASE_URL: invalidBase }, failFetch, async () => {
+    const error = await captureAiProviderError(() =>
+      chatCompletion({
+        provider: 'ollama',
+        model: 'llama3.2:latest',
+        messages: [{ role: 'user', content: 'hello' }],
+      }),
+    );
+    assert.equal(error.status, 502);
+    assert.ok(!error.message.includes('ollama-secret-user'));
+    assert.ok(!error.message.includes('query-secret-token'));
+    assert.ok(error.message.includes('localhost:11434'));
+  });
+}
+
+async function testWriterRouteBoundedBody(): Promise<void> {
+  const failFetch = (async () => {
+    throw new Error('fetch must not run for a rejected writer request');
+  }) as typeof fetch;
+
+  await withEnvAndFetch(
+    { OPENAI_API_KEY: 'sk-test-writer-route-key' },
+    failFetch,
+    async () => {
+      const oversizedBody = JSON.stringify({
+        config: {
+          creatorProvider: 'openai',
+          messageCreatorModel: 'gpt-5',
+          roleplayEnabled: false,
+        },
+        row: { Payload: 'b'.repeat(1_048_577) },
+      });
+      const response = await writerRunRoute(
+        new NextRequest('http://localhost/api/ai/writer-agent/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: oversizedBody,
+        }),
+      );
+      assert.equal(response.status, 400);
+      const json = (await response.json()) as {
+        error: { message: string; type: string };
+      };
+      assert.equal(json.error.type, 'invalid_request_error');
+      assert.match(json.error.message, /bytes/);
+      assert.ok(!json.error.message.includes('Payload'));
+
+      const invalidResponse = await writerRunRoute(
+        new NextRequest('http://localhost/api/ai/writer-agent/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{"config":',
+        }),
+      );
+      assert.equal(invalidResponse.status, 400);
+      const invalidJson = (await invalidResponse.json()) as {
+        error: { message: string; type: string };
+      };
+      assert.equal(invalidJson.error.type, 'invalid_request_error');
+      assert.match(invalidJson.error.message, /Invalid JSON body/);
+    },
+  );
+}
+
+async function testBoundedJsonBodyContentLengthGuard(): Promise<void> {
+  let readCalled = false;
+  const fakeRequest = {
+    headers: new Headers({ 'content-length': '1048577' }),
+    body: {
+      getReader() {
+        readCalled = true;
+        throw new Error('body must not be read when content-length exceeds cap');
+      },
+    },
+  } as unknown as Request;
+
+  try {
+    await readJsonBody(fakeRequest);
+    assert.fail('expected oversize content-length to be rejected');
+  } catch (error) {
+    assert.ok(error instanceof BoundedJsonBodyError);
+    assert.equal(error.status, 400);
+    assert.equal(error.type, 'invalid_request_error');
+    assert.match(error.message, /1048576 bytes/);
+  }
+  assert.equal(readCalled, false);
+}
+
 async function main(): Promise<void> {
   testModelFilters();
   testTokenFieldLogic();
+  await testBoundedJsonBodyContentLengthGuard();
   await testOllamaModelListingFilter();
   await testMissingEnvKeyErrors();
   await testEmptyChatContentErrors();
+  await testGeminiThoughtOnlyResponseRejected();
+  await testEmptyResponseDiagnosticRedaction();
   await testUpstreamErrorDetailRedaction();
   testErrorDetailCapAndStandaloneRedaction();
   await testBodyReadErrorWrapping();
@@ -1888,6 +2412,11 @@ async function main(): Promise<void> {
   await testAbortSignalPropagation();
   await testGenericChatRouteCaps();
   await testGenericChatRouteAbortPropagation();
+  await testResponseFormatShapes();
+  await testProviderIdHygiene();
+  await testModelsListingAbort();
+  await testOllamaErrorBaseUrlRedaction();
+  await testWriterRouteBoundedBody();
   await testWaterfallRedactionAndCap();
   await testRunWriterAgentLoopWithMockedFetch();
   console.log('ai-writer-agent provider tests passed');

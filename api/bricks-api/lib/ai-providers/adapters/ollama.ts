@@ -2,6 +2,7 @@
  * Ollama adapter (OpenAI-compatible local endpoint).
  */
 
+import { collectEnvSecrets, redactErrorDetail, stripControlChars } from '../../redact';
 import {
   CHAT_TIMEOUT_MS,
   MODELS_TIMEOUT_MS,
@@ -13,10 +14,38 @@ import { buildOpenAiCompatibleBody } from '../request';
 import { extractDataModelIds, extractOpenAiChatText } from '../response';
 import { AiProviderError, type ChatCompletionOptions } from '../types';
 
+const MAX_BASE_URL_DISPLAY_CHARS = 200;
+
+/**
+ * Strips credentials, query tokens, fragments and control characters before
+ * a configured Ollama base URL appears in an error message.
+ */
+export function sanitizeOllamaBaseUrlForError(baseUrl: string): string {
+  let sanitized: string;
+  try {
+    const url = new URL(baseUrl);
+    sanitized = `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    sanitized = baseUrl
+      .replace(/(^|\/\/)[^/@\s]+@/g, '$1')
+      .replace(/[?#][\s\S]*$/, '');
+  }
+  const redacted = stripControlChars(
+    redactErrorDetail(
+      sanitized,
+      collectEnvSecrets(['OLLAMA_BASE_URL']),
+    ),
+  );
+  return redacted.length > MAX_BASE_URL_DISPLAY_CHARS
+    ? `${redacted.slice(0, MAX_BASE_URL_DISPLAY_CHARS - 3)}...`
+    : redacted;
+}
+
 function addOllamaHint(error: unknown, baseUrl: string): unknown {
   if (error instanceof AiProviderError) {
+    const safeBaseUrl = sanitizeOllamaBaseUrlForError(baseUrl);
     return new AiProviderError(
-      `${error.message}. Make sure Ollama is running at ${baseUrl} or set OLLAMA_BASE_URL in api/bricks-api/.env.local.`,
+      `${error.message}. Make sure Ollama is running at ${safeBaseUrl} or set OLLAMA_BASE_URL in api/bricks-api/.env.local.`,
       error.status,
       error.type,
       'ollama',
@@ -25,7 +54,9 @@ function addOllamaHint(error: unknown, baseUrl: string): unknown {
   return error;
 }
 
-export async function listOllamaModels(): Promise<string[]> {
+export async function listOllamaModels(
+  signal?: AbortSignal,
+): Promise<string[]> {
   const baseUrl = getOllamaBaseUrl();
   const payload = await fetchProviderJson({
     provider: 'ollama',
@@ -33,6 +64,7 @@ export async function listOllamaModels(): Promise<string[]> {
     method: 'GET',
     headers: {},
     timeoutMs: MODELS_TIMEOUT_MS,
+    signal,
   }).catch((error: unknown) => {
     throw addOllamaHint(error, baseUrl);
   });

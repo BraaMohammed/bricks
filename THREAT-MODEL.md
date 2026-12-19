@@ -510,10 +510,15 @@ Invariant:
     those separate paths do not change or override the backend source of truth
     for the writer agent.
 - Provider ids are allowlisted server-side by `getProvider` (lowercased
-  own-property lookup; unknown ids fail closed). The generic provider chat route
-  (`/api/ai/providers/[provider]/v1/chat/completions`) validates body shape
-  before any upstream call: request body at most 1,048,576 bytes (checked from
-  declared `content-length` and actual UTF-8 bytes), non-empty `model` up to 200
+  own-property lookup; unknown ids fail closed). Provider id error messages
+  strip control characters and bound the echoed id to 64 characters, and writer
+  config provider ids are length-capped before lookup. Both `/api/ai/writer-agent/run`
+  and the generic provider chat route
+  (`/api/ai/providers/[provider]/v1/chat/completions`) read JSON through the
+  shared bounded body reader (`lib/http/readJsonBody.ts`: declared
+  `content-length` precheck plus streaming UTF-8 byte cap of 1,048,576 bytes).
+  The generic route validates body shape
+  before any upstream call: non-empty `model` up to 200
   characters, non-empty `messages` with roles `system|user|assistant`
   (`developer` normalized to `system`) and string or text-part content, bounded
   messages and content (at most 100 messages, 32,000 characters per message,
@@ -522,7 +527,11 @@ Invariant:
   `json_object` or `json_schema` whose schema must be an object schema
   (`schema.type === 'object'`) with serialized size at most 32,000 characters
   and nesting depth at most 16; invalid, non-object and oversized inputs are
-  rejected with 400.
+  rejected with 400. For OpenAI-compatible calls, a supplied schema is forwarded
+  as named `response_format: { type: 'json_schema', json_schema: ... }` on
+  OpenAI/Groq; providers/fallbacks using `json_object` append a JSON-only system
+  instruction when no message already mentions JSON (waterfall adapter keeps
+  plain `json_object`).
 - Writer-agent config requires allowlisted providers, non-empty models (at most
   200 characters), string instructions, and row values restricted to
   string/number/boolean/null/undefined. `roleplayEnabled` and
@@ -568,9 +577,14 @@ Invariant:
   `collectEnvSecrets`, `collectProviderSecrets`, `redactErrorDetail`) and
   applied across `lib/ai-providers/http.ts` and the response extractors
   (`lib/ai-providers/response.ts`), including HTTP-200 upstream error payloads,
-  empty-response refusal diagnostics and network/body-read error reasons;
-  configured keys (raw and URL-encoded) and auth/token patterns are redacted
-  and error detail is bounded to 300 characters before return. Waterfall logs
+  empty-response metadata/diagnostics (`finish_reason`, Gemini
+  `blockReason`/`finishReason`, Anthropic `stop_reason`, refusal) and
+  network/body-read error reasons; configured keys (raw and URL-encoded) and
+  auth/token patterns are redacted and error detail is bounded (300 characters
+  for error detail, 200 for diagnostic metadata) before return. Gemini
+  thought-only responses are rejected as empty-response errors rather than
+  surfacing hidden reasoning text, and Ollama error hints strip URL
+  credentials/query/fragment before redaction. Waterfall logs
   and errors (`app/api/ai/waterfall.ts`, `lib/ai-providers/adapters/waterfall.ts`)
   also redact via `lib/redact.ts` and bound detail (default 300-character cap,
   200-character model display); `runWaterfall` accepts injectable

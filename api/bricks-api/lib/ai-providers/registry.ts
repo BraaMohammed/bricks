@@ -8,6 +8,7 @@
  * logged.
  */
 
+import { stripControlChars } from '../redact';
 import { ENV_VARS, readEnv } from './config';
 import { listOpenAiModels, openAiChatCompletion } from './adapters/openai';
 import { listGeminiModels, geminiChatCompletion } from './adapters/gemini';
@@ -38,6 +39,21 @@ import {
 
 export { getOllamaBaseUrl } from './config';
 export { isReasoningModelId, usesMaxCompletionTokensField } from './request';
+
+const MAX_PROVIDER_ID_ECHO_CHARS = 64;
+
+/**
+ * Normalizes an untrusted provider id before echoing it in an error message:
+ * strips control characters, collapses whitespace, and bounds length.
+ */
+export function sanitizeProviderIdForError(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const cleaned = stripControlChars(value)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length <= MAX_PROVIDER_ID_ECHO_CHARS) return cleaned;
+  return `${cleaned.slice(0, MAX_PROVIDER_ID_ECHO_CHARS - 3)}...`;
+}
 
 // ── Adapter registry ─────────────────────────────────────────────────────────
 
@@ -111,7 +127,7 @@ export function getProvider(id: string): ProviderAdapter {
     !Object.prototype.hasOwnProperty.call(adapters, normalized)
   ) {
     throw new AiProviderError(
-      `Unknown AI provider "${String(id)}". Supported providers: ${AI_PROVIDER_IDS.join(', ')}.`,
+      `Unknown AI provider "${sanitizeProviderIdForError(id)}". Supported providers: ${AI_PROVIDER_IDS.join(', ')}.`,
       400,
       'invalid_request_error',
     );
@@ -136,8 +152,11 @@ export function getProviderStatuses(): Record<
   return statuses;
 }
 
-export async function listModels(providerId: string): Promise<string[]> {
-  return getProvider(providerId).listModels();
+export async function listModels(
+  providerId: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  return getProvider(providerId).listModels(signal);
 }
 
 function assertChatRequest(

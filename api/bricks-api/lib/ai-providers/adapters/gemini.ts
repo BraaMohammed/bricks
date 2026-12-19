@@ -19,7 +19,9 @@ import {
   type ChatMessage,
 } from '../types';
 
-export async function listGeminiModels(): Promise<string[]> {
+export async function listGeminiModels(
+  signal?: AbortSignal,
+): Promise<string[]> {
   const key = requireEnv('gemini', 'GOOGLE_AI_STUDIO_API_KEY');
   const entries: unknown[] = [];
   let pageToken: string | undefined;
@@ -35,6 +37,7 @@ export async function listGeminiModels(): Promise<string[]> {
       method: 'GET',
       headers: { 'x-goog-api-key': key },
       timeoutMs: MODELS_TIMEOUT_MS,
+      signal,
     });
     const record =
       payload && typeof payload === 'object'

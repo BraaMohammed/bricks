@@ -31,6 +31,18 @@ export function extractDataModelIds(payload: unknown): string[] {
   return ids.filter((id) => id.length > 0);
 }
 
+const MAX_DIAGNOSTIC_DETAIL_CHARS = 200;
+
+function redactedDiagnostic(
+  value: string,
+  secrets: readonly string[],
+): string {
+  return redactErrorDetail(value, secrets).slice(
+    0,
+    MAX_DIAGNOSTIC_DETAIL_CHARS,
+  );
+}
+
 function describeEmptyOpenAiChoice(
   choiceRecord: Record<string, unknown> | null,
   messageRecord: Record<string, unknown> | null,
@@ -39,13 +51,14 @@ function describeEmptyOpenAiChoice(
   const details: string[] = [];
   const finishReason = choiceRecord?.finish_reason;
   if (typeof finishReason === 'string' && finishReason.trim()) {
-    details.push(`finish_reason: ${finishReason.trim()}`);
+    details.push(
+      `finish_reason: ${redactedDiagnostic(finishReason.trim(), secrets)}`,
+    );
   }
   const refusal = messageRecord?.refusal;
   if (typeof refusal === 'string' && refusal.trim()) {
-    const text = redactErrorDetail(refusal.trim(), secrets);
     details.push(
-      `refusal: ${text.length > 200 ? `${text.slice(0, 200)}…` : text}`,
+      `refusal: ${redactedDiagnostic(refusal.trim(), secrets)}`,
     );
   }
   const hasReasoning =
@@ -177,22 +190,29 @@ export function extractGeminiChatText(
     .filter((part) => !part.thought)
     .map((part) => part.text)
     .join('');
-  const text = visibleText.trim()
-    ? visibleText
-    : textParts.map((part) => part.text).join('');
 
-  if (!text.trim()) {
+  if (!visibleText.trim()) {
     const feedback =
       data.promptFeedback && typeof data.promptFeedback === 'object'
         ? (data.promptFeedback as Record<string, unknown>)
         : null;
     const details: string[] = [];
-    if (typeof feedback?.blockReason === 'string' && feedback.blockReason.trim()) {
-      details.push(`blocked: ${feedback.blockReason.trim()}`);
+    if (
+      typeof feedback?.blockReason === 'string' &&
+      feedback.blockReason.trim()
+    ) {
+      details.push(
+        `blocked: ${redactedDiagnostic(feedback.blockReason.trim(), secrets)}`,
+      );
     }
     const finishReason = firstRecord?.finishReason;
     if (typeof finishReason === 'string' && finishReason.trim()) {
-      details.push(`finish_reason: ${finishReason.trim()}`);
+      details.push(
+        `finish_reason: ${redactedDiagnostic(finishReason.trim(), secrets)}`,
+      );
+    }
+    if (textParts.some((part) => part.thought)) {
+      details.push('reasoning present but no final content');
     }
     const reason = details.length > 0 ? ` (${details.join('; ')})` : '';
     throw new AiProviderError(
@@ -202,7 +222,7 @@ export function extractGeminiChatText(
       'gemini',
     );
   }
-  return text;
+  return visibleText;
 }
 
 export function extractAnthropicChatText(
@@ -242,7 +262,9 @@ export function extractAnthropicChatText(
   if (!text.trim()) {
     const details: string[] = [];
     if (typeof data.stop_reason === 'string' && data.stop_reason.trim()) {
-      details.push(`stop_reason: ${data.stop_reason.trim()}`);
+      details.push(
+        `stop_reason: ${redactedDiagnostic(data.stop_reason.trim(), secrets)}`,
+      );
     }
     const hasReasoning = blocks.some((block) => {
       if (!block || typeof block !== 'object') return false;

@@ -15,6 +15,10 @@ import {
   getProvider,
   type ChatMessage,
 } from '@/lib/ai-providers';
+import {
+  BoundedJsonBodyError,
+  readJsonBody,
+} from '@/lib/http/readJsonBody';
 
 export const runtime = 'nodejs';
 
@@ -169,37 +173,16 @@ export async function POST(
     throw error;
   }
 
-  const contentLength = request.headers.get('content-length');
-  if (contentLength !== null) {
-    const declaredBytes = Number(contentLength);
-    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_REQUEST_BODY_BYTES) {
-      return jsonError(
-        400,
-        `Request body must be at most ${MAX_REQUEST_BODY_BYTES} bytes.`,
-        'invalid_request_error',
-      );
-    }
-  }
-
-  let rawBody: string;
-  try {
-    rawBody = await request.text();
-  } catch {
-    return jsonError(400, 'Invalid JSON body', 'invalid_request_error');
-  }
-  if (Buffer.byteLength(rawBody, 'utf8') > MAX_REQUEST_BODY_BYTES) {
-    return jsonError(
-      400,
-      `Request body must be at most ${MAX_REQUEST_BODY_BYTES} bytes.`,
-      'invalid_request_error',
-    );
-  }
-
   let body: unknown;
   try {
-    body = JSON.parse(rawBody);
-  } catch {
-    return jsonError(400, 'Invalid JSON body', 'invalid_request_error');
+    body = await readJsonBody(request, {
+      maxBytes: MAX_REQUEST_BODY_BYTES,
+    });
+  } catch (error) {
+    if (error instanceof BoundedJsonBodyError) {
+      return jsonError(error.status, error.message, error.type);
+    }
+    throw error;
   }
   if (!isRecord(body)) {
     return jsonError(400, 'Request body must be a JSON object.', 'invalid_request_error');

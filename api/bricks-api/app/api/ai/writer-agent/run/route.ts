@@ -7,6 +7,10 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { AiProviderError } from '@/lib/ai-providers';
+import {
+  BoundedJsonBodyError,
+  readJsonBody,
+} from '@/lib/http/readJsonBody';
 import { runWriterAgent } from '@/lib/writer-agent';
 
 export const runtime = 'nodejs';
@@ -28,9 +32,12 @@ function jsonError(status: number, message: string, type: string): NextResponse 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   let body: unknown;
   try {
-    body = await request.json();
-  } catch {
-    return jsonError(400, 'Invalid JSON body', 'invalid_request_error');
+    body = await readJsonBody(request);
+  } catch (error) {
+    if (error instanceof BoundedJsonBodyError) {
+      return jsonError(error.status, error.message, error.type);
+    }
+    throw error;
   }
 
   try {
