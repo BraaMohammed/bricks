@@ -13,7 +13,8 @@ Runs separately from the Vite frontend. Handles anything that can't run client-s
 - **Autonomous Web Search (`/api/search`)** — Routes queries through Serper → TinyFish → Exa → Tavily → DuckDuckGo (free fallback). Used as the search layer for web research agents.
 - **Web Content Reader (`/api/reader`)** — 4-layer fallback chain (Fetch → Puppeteer → TinyFish → ScraperAPI) that converts any URL into clean, AI-ready markdown, including JS-rendered SPAs.
 - **Serverless Page Fetcher (`/api/fetch-page`)** — Puppeteer-free URL reading waterfall: Fetch → Firecrawl → TinyFish → scrape.do → ScraperAPI → Diffbot → Tavily → Scrapfly.
-- **Email Validation Cascade (`/api/validate-email`)** — Routes email validation through Hunter → MillionVerifier → QuickEmailVerification in sequence to maximize accuracy and stay within free tiers.
+- **Email Validation Cascade (`/api/validate-email`)** — Routes email validation through the configured validation providers (QuickEmailVerification, Verifalia, MillionVerifier, ZeroBounce, Emailable, Hunter, BillionVerify, Reoon, and Icypeas) in sequence to maximize accuracy and stay within free tiers.
+- **Provider Waterfall Routes (`/api/find-email`, `/api/find-phone`, `/api/find-people`)** — Server-side enrichment waterfalls with Icypeas as the first provider. Routes are built on a shared extensible provider runner, and `GET /api/provider-tools` tells the frontend which options are enabled and configured so agents only receive available tools.
 
 ---
 
@@ -57,6 +58,15 @@ READER_USE_FETCH_PAGE="false"
 HUNTER_KEY=your_hunter_key_here
 MILLION_VERIFIER_KEY=your_million_verifier_key_here
 QUICK_EMAIL_VERIFICATION_KEY=your_key_here
+ICYPEAS_API_KEY=your_icypeas_key_here
+
+# Provider Tools (/api/find-email, /api/find-phone, /api/find-people)
+# Each option is exposed to agents only when its flag is enabled AND at least one
+# provider key for that route is configured. Set a flag to "false" to disable it.
+FIND_PEOPLE_ENABLED=true
+FIND_EMAIL_ENABLED=true
+FIND_PHONE_ENABLED=true
+VERIFY_EMAIL_ENABLED=true
 
 # ── Puppeteer Settings ────────────────────────────────────────────────────────
 # Max concurrent browser instances (default: 5)
@@ -96,7 +106,11 @@ npm run dev
 - **`POST /api/search`** — Takes `{ query }`, returns URL and snippet results. Tries Serper → Exa → Tavily → DuckDuckGo.
 - **`POST /api/reader`** — Takes `{ url }`, returns `{ content, title, provider, error }`. See fallback chain below.
 - **`POST /api/fetch-page`** — Puppeteer-free URL reader with multi-provider fallback stack.
-- **`POST /api/validate-email`** — Takes `{ email }`, cascades through validation providers, returns deliverability status.
+- **`POST /api/validate-email`** — Takes `{ email }`, cascades through validation providers (Icypeas last), returns deliverability status.
+- **`POST /api/find-email`** — Takes `{ firstname?, lastname?, domainOrCompany }`, returns found emails with normalized `status` (`verified`/`catch_all`/`risky`/`invalid`/`unknown`) plus raw `certainty` and optional `mxProvider`.
+- **`POST /api/find-phone`** — Takes `{ email }` or `{ profileUrl }`, returns normalized phone numbers.
+- **`POST /api/find-people`** — Takes `{ query, pagination? }`, searches a B2B people database and returns leads normalized to `{ fullName, firstName, lastName, headline, profileUrl, jobTitle, companyName, companyWebsite, companyLinkedin, location }`, plus total and pagination (page size default 10, max 25). Provider Mode always requests size 1 and writes the single lead as plain text lines.
+- **`GET /api/provider-tools`** — Returns `{ findPeople, findEmail, findPhone, verifyEmail }` capability booleans for the frontend; no keys are exposed.
 
 ### AI Waterfall Gateway
 - **`POST /api/ai/v1/chat/completions`** — Standard OpenAI chat completion body. Tries each configured provider in priority order until one succeeds. Extra response headers: `x-provider-used`, `x-attempts`.

@@ -27,6 +27,7 @@ import { useAIAgentsStore } from '@/stores/editor/useAIAgentsStore';
 import { usePuppeteerStore } from '@/stores/editor/usePuppeteerStore';
 import { useAgentStore } from '@/stores/editor/useAgentStore';
 import { useEmailFinderStore } from '@/stores/editor/useEmailFinderStore';
+import { useProviderModeStore } from '@/stores/editor/useProviderModeStore';
 
 // Custom Hooks
 import { useAISettings } from '@/hooks/useAISettings';
@@ -44,6 +45,7 @@ import { AIAgentsModeEditor } from '@/components/FormulaEditor/modes/AIAgentsMod
 import { PuppeteerModeEditor } from '@/components/FormulaEditor/modes/PuppeteerModeEditor';
 import { AgentModeEditor } from '@/components/FormulaEditor/modes/AgentModeEditor';
 import { EmailFinderModeEditor } from '@/components/FormulaEditor/modes/EmailFinderModeEditor';
+import { ProviderModeEditor } from '@/components/FormulaEditor/modes/ProviderModeEditor';
 import { SlashMenu } from '@/components/SlashMenu';
 
 // Utilities
@@ -52,6 +54,7 @@ import { defaultMessageCreatorInstructions, defaultLeadRoleplayInstructions, AIP
 import type { FormulaMode } from '@/lib/constants/formulaModes';
 import { encodeAgentFormula, decodeAgentFormula } from '@/lib/agents/agentFormula';
 import { encodeEmailFinderFormula, decodeEmailFinderFormula } from '@/lib/agents/emailFinderFormula';
+import { encodeProviderFormula, decodeProviderFormula, validateProviderConfig } from '@/lib/providers/providerMode';
 
 // Extend window interface for Puppeteer logging
 declare global {
@@ -106,6 +109,9 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
 
   // Mode-specific state (Email Finder mode)
   const { emailProvider, emailModel, emailMaxSteps, emailTemperature, emailThinkingMode, emailContext, setEmailProvider, setEmailModel, setEmailMaxSteps, setEmailTemperature, setEmailThinkingMode, setEmailContext } = useEmailFinderStore();
+
+  // Mode-specific state (Provider mode)
+  const { resetFromConfig: resetProviderFromConfig, toConfig: getProviderConfig } = useProviderModeStore();
 
   // ============================================================
   // COMPUTED VALUES
@@ -176,6 +182,11 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
           if (emailConfig.temperature !== undefined) setEmailTemperature(emailConfig.temperature);
           setEmailContext(emailConfig.context);
         }
+      }
+
+      // Parse provider mode config
+      if (detectedMode === 'provider') {
+        resetProviderFromConfig(decodeProviderFormula(existingFormula));
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -335,6 +346,21 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
           break;
         }
 
+        case 'provider': {
+          const providerConfig = getProviderConfig();
+          const validationError = validateProviderConfig(providerConfig);
+          if (validationError) {
+            toast({
+              title: 'Validation Error',
+              description: validationError,
+              variant: 'destructive',
+            });
+            return;
+          }
+          finalFormula = encodeProviderFormula(providerConfig);
+          break;
+        }
+
         default:
           console.error('Unknown mode:', mode);
           return;
@@ -444,6 +470,10 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
 
               <TabsContent value="email-finder" className="space-y-4">
                 <EmailFinderModeEditor />
+              </TabsContent>
+
+              <TabsContent value="provider" className="space-y-4">
+                <ProviderModeEditor />
               </TabsContent>
             </Tabs>
 

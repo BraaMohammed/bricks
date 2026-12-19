@@ -11,13 +11,13 @@
 
 import { tool } from 'ai';
 import { z } from 'zod';
-
-const API_BASE = 'http://localhost:3000';
+import { DEFAULT_CAPABILITIES, resolveProviderBaseUrl, type ProviderCapabilities } from '../providers/providerCapabilities';
+import { buildProviderTools } from '../providers/providerTools';
 
 // ── Shared fetch helper ───────────────────────────────────────────────────────
 
 async function apiFetch(path: string, body: Record<string, unknown>): Promise<Response> {
-    return fetch(`${API_BASE}${path}`, {
+    return fetch(`${resolveProviderBaseUrl()}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -50,11 +50,13 @@ interface ParallelReadResult {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Build all search tools. Pass the returned object directly to generateText({ tools }).
- * No API key required — keys are managed server-side.
+ * Build all search tools plus enabled provider tools. Pass the returned object
+ * directly to generateText({ tools }). No API key required — keys are managed
+ * server-side.
  */
-export function buildSearchTools() {
+export function buildSearchTools(capabilities: ProviderCapabilities = DEFAULT_CAPABILITIES) {
     return {
+        ...buildProviderTools(capabilities),
 
         search_web: tool({
             description:

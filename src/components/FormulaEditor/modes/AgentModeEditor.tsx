@@ -99,6 +99,14 @@ export const AgentModeEditor = () => {
         </div>
       </Card>
 
+      {headers.length > 0 && (
+        <ColumnBadges
+          headers={headers}
+          onColumnClick={insertColumnPlaceholder}
+          helpText="Click a column to insert it into your research instruction:"
+        />
+      )}
+
       <div className="grid grid-cols-2 gap-4">
         <ProviderSelector
           provider={provider}
@@ -193,24 +201,6 @@ export const AgentModeEditor = () => {
           Use <code className="bg-muted px-1 rounded">{'{ColumnName}'}</code> to inject cell values from any column.
         </p>
       </div>
-
-      {headers.length > 0 && (
-        <div className="space-y-2">
-          <Label className="text-sm font-medium text-muted-foreground">Insert column</Label>
-          <div className="flex flex-wrap gap-1.5">
-            {headers.map((col) => (
-              <Badge
-                key={col}
-                variant="outline"
-                className="cursor-pointer hover:bg-primary hover:text-primary-foreground transition-colors"
-                onClick={() => insertColumnPlaceholder(col)}
-              >
-                {col}
-              </Badge>
-            ))}
-          </div>
-        </div>
-      )}
 
       {instruction && (
         <Card className="p-3 bg-muted/20">

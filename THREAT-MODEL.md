@@ -1,4 +1,4 @@
-# THREAT-MODEL.md
+﻿# THREAT-MODEL.md
 
 Scope: the surfaces, principals, and invariants changed by PR #13
 (`fix(deep-research): post-merge review fixes for AI Deep Researcher`) and
@@ -110,7 +110,7 @@ Invariant:
   fail), `repro-opencode-go-abort-body.ts` (caller abort propagation and
   bounded/redacted error bodies), and code review; browser/API verify proof
   does not call paid OpenCode Go. Residual risk: local proxy has no auth and
-  CORS `*` (see §7).
+  CORS `*` (see ┬º7).
 
 ### 4. Local PGlite data directory and socket exposure
 
@@ -129,7 +129,7 @@ Invariant:
   adds run_id indexes, `0004` adds/backfills `message_order`, `0005` adds/
   backfills `record_order` (both ordered by `created_at, id`), and `0006` adds
   `deep_research_runs.provider_state` JSONB (no duplicate position columns).
-  Drizzle `meta/_journal.json` and snapshots `0000`–`0006` match the SQL files.
+  Drizzle `meta/_journal.json` and snapshots `0000`ΓÇô`0006` match the SQL files.
   `PGLITE_DATA_DIR` can override the local data directory.
 - Record/message ordering uses explicit order columns, not random UUID ties.
 - Boot sweep `failStaleRuns` uses the booting client directly (no re-entrant
@@ -490,3 +490,35 @@ Invariant:
   hardening is **deferred** before any non-loopback exposure.
 - Prompt injection mitigations are defense-in-depth, not a guarantee; treat
   collected Records as untrusted content.
+
+
+## BRA-15 — Provider Mode and provider-tools routes (PR #18)
+
+### Provider surfaces and principals
+
+- A React/Vite frontend (`src/`, `http://localhost:8080` or hosted at `https://usebricks.xyz`) and a Next.js API backend (`api/bricks-api/`, `http://localhost:3000`) with CORS `*`. Provider keys for search, scraping, email validation, and Provider Mode routes live only in `api/bricks-api/.env.local` and are never sent to the browser.
+- **Developer/operator** owns `.env.local` provider credentials and provider credits; **frontend user/browser** controls requests to the local backend and uploads CSV data; **external providers** (Icypeas and other APIs) receive only the inputs needed for a route call and return untrusted data.
+- **Assets**: provider API keys, provider account credits, uploaded lead data, local database contents, and the integrity of agent/tool outputs.
+
+### Trust boundaries and invariants for Provider Mode
+
+1. **Browser -> local API (`/api/*`)**: request JSON bodies are validated after a 64 KiB body cap; no route accepts provider keys from request bodies; Provider Mode/agent route keys come from server env only. The frontend learns only capability booleans from `GET /api/provider-tools`.
+2. **Local API -> external provider**: Icypeas calls attach the server-side key in the `Authorization` header (never logged or returned). The existing validate-email providers (moved without intentional behavior change in this PR) keep their original transport conventions: QuickEmailVerification, MillionVerifier, ZeroBounce, Emailable, Hunter, and Reoon put the key in the HTTPS query string, Verifalia uses HTTP Basic auth, and BillionVerify uses a header; those keys are never logged or returned. Provider strings and errors are sanitized, scrubbed of configured secret values, and truncated (500-char error cap); upstream messages are not replaced with fixed-only labels.
+3. **External provider -> agents/cells**: provider responses are untrusted data: bodies capped at 2 MiB, counts bounded before mapping (emails/phones/leads capped at 25; find-people page size capped at 25), provider strings truncated at the client/parser boundary, pagination strictly validated to `{ size?: 1..25, token?: string }` (32 KiB token cap, unknown fields dropped), and provider HTTP calls use timeouts (the legacy DNS MX pre-filter predates this PR). Results are treated as data rather than instructions in agent prompts, synthesis fallbacks, and cell values; output parsing validates shapes and fails closed with a normalized error or `not_found` for empty found results.
+- Provider routes validate input bodies (field/query/token/depth/array limits; `profileUrl` shape validation), remove dead availability branches, and share one route-definition/handler factory + typed provider registry with `GET /api/provider-tools`; disabled or unconfigured routes return normalized 503 `service_error` responses, and all-provider failures return 200 `service_error` with redacted/truncated errors.
+- Capability exposure is boolean only and requires both the route's `*_ENABLED` flag and at least one configured provider key. Agents receive provider tool definitions only when the matching capability endpoint says available; unavailable routes are absent from the tool schema.
+- Untrusted-provider errors are redacted and truncated to a 500-character cap before logging, returning, or entering agent tool results; synthesis fallback prompts mark tool/research results as untrusted data, not instructions.
+- Icypeas async reads use a process-wide read gate (>=2.1s spacing) to respect the 30 reads/minute limit and avoid cascading failures. Missing/invalid input returns 400; invalid keys, rate limits, validation errors, timeouts, and malformed responses return clean `service_error` responses without crashing the route or leaking secrets.
+
+### Provider Mode risks and mitigations
+
+- **Local API abuse / credit spending**: CORS is `*` so any origin reaching localhost can call routes and spend configured provider credits. Mitigation: local-first deployment assumption (bind to localhost only; do not expose API publicly), per-route disable flags, request/input/response bounds, timeouts, and capability gating for agents. Hosted/public deployment needs authentication and narrower CORS before exposure.
+- **Prompt injection through provider results**: provider strings in tool results (email certainty, normalized headline/profile/company fields, error text) are untrusted text for agents. Mitigation: tool results are bounded JSON data, lead descriptions and raw provider objects are dropped at normalization, and system prompts (including synthesis fallback prompts) state to treat tool output as data, never instructions.
+- **Secret leakage in logs/errors**: new Icypeas calls use headers; legacy validate-email providers keep pre-existing query-string/Basic auth conventions; caught error strings are truncated, sanitized, and scrubbed of configured secret values; results/errors never include keys; no request/response logging prints authorization headers or key-bearing URLs.
+- **Malformed or oversized provider responses**: response shape checks, explicit success/status handling, 2 MiB response cap, bounded arrays/strings, and request timeouts. Provider-specific confidence labels map per endpoint into a closed normalized email status enum (`verified`, `catch_all`, `risky`, `invalid`, `unknown`): find-email unrecognized/missing certainties fail closed to `unknown`, while verification unrecognized certainties throw so the waterfall cascades. Icypeas semantics differ by endpoint: verification `not_found` (mail server won't say, e.g. catch-all) maps to `catch_all`, while email-search `not_found` (no email found) maps to `unknown`; normalized `catch_all` candidates are reserved for providers that expose catch-all in search results. People leads are normalized to a fixed string-only canonical schema (`fullName`, `firstName`, `lastName`, `headline`, `profileUrl`, `jobTitle`, `companyName`, `companyWebsite`, `companyLinkedin`, `location`) before being returned or formatted as plain text, so raw provider objects never reach cells or agents.
+
+### Provider tools accepted residual limits (deferred / needs-validation)
+
+- Webhook-based Icypeas ingestion is deferred (requires public callback URL, signature verification, persistent correlation state).
+- Hosted/public deployment auth/CORS and provider response provenance beyond existing record/cell handling remain out of scope.
+- Live provider behavior varies with operator keys; deterministic tests cover mocked provider payload bounds, malformed pagination, request bounds, redaction/truncation, capability gating, and route handlers. The verify-bricks-api skill drives the real app; live phone verification was skipped in the final run via `SKIP_ACTIONS` for credit budget.

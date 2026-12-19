@@ -71,6 +71,13 @@ export const AIModeEditor = () => {
 
   return (
     <div className="space-y-6">
+      {/* Available columns */}
+      <ColumnBadges
+        headers={headers}
+        onColumnClick={handleColumnClick}
+        helpText="Click on a column to add it to your prompt. The AI will have access to all this data for each row:"
+      />
+
       {/* Provider Selection */}
       <ProviderSelector
         provider={provider}
@@ -90,13 +97,6 @@ export const AIModeEditor = () => {
           onBaseUrlChange(url);
           handleInputChange();
         }}
-      />
-
-      {/* Available columns */}
-      <ColumnBadges
-        headers={headers}
-        onColumnClick={handleColumnClick}
-        helpText="Click on a column to add it to your prompt. The AI will have access to all this data for each row:"
       />
 
       {/* Model Selection */}

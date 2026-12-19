@@ -27,6 +27,13 @@ No third-party email tool needed. The agent takes the lead's data, systematicall
 
 Using the free tiers of the validation stack, you can find and verify roughly 2,000–3,000 emails/month at $0.
 
+### Provider Mode
+A table column can call your configured data providers directly — no LLM required. Provider Mode offers four options: **Find People**, **Find Email**, **Find Phone Number**, and **Verify Email**. Each option is a server-side waterfall route (`/api/find-people`, `/api/find-email`, `/api/find-phone`, `/api/validate-email`) that reads provider keys from the backend `.env.local`, so keys stay off the browser. Icypeas powers the email search, phone search, and people search routes; the validate-email waterfall includes Icypeas verification alongside the existing validation providers.
+
+The frontend asks `GET /api/provider-tools` which options are available and only offers those as agent tools. An option is available when its `FIND_PEOPLE_ENABLED` / `FIND_EMAIL_ENABLED` / `FIND_PHONE_ENABLED` / `VERIFY_EMAIL_ENABLED` flag is enabled (default `true`) and at least one provider key for that route is set.
+
+Provider Mode is deterministic (no AI ranking). Find People filters include Job title, Company, Company domain, Company LinkedIn / ID, Location, Keyword, and optional Advanced Query JSON; it always returns one most-relevant lead per row as normalized plain text (`Name — Headline`, `Company: ...`, `Location: ...`, `LinkedIn: ...`), never JSON. Find Email outputs each candidate as `email + status` using normalized statuses (`verified`, `catch_all`, `risky`, `invalid`, `unknown`).
+
 ### Dual-Agent Outreach System
 Standard AI outreach tools use a single prompt and return a draft. This is different.
 
@@ -50,6 +57,7 @@ Every column is programmable. Click a column header to open the Formula Editor, 
 - Puppeteer script mapping
 - Autonomous web search agents
 - AI email finder
+- Provider Mode (find people, find email, find phone number, verify email)
 - Firecrawl integrations
 
 ### Ollama Compatible — Almost 100% Free
