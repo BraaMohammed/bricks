@@ -1,8 +1,10 @@
 /**
  * System prompt builder for the Email Finder agent.
  *
- * Built from shared sections so enabling/disabling email validation does not
- * duplicate the whole prompt or mention tools that are not provided.
+ * Composed from shared intro/budget/output fragments plus conditional
+ * validation and find_email sections so enabling or disabling email
+ * validation never duplicates near-identical full prompts or mentions tools
+ * that are not provided.
  */
 
 import {
@@ -34,54 +36,36 @@ export function buildEmailFinderSystemPrompt(
   const names = getAvailableProviderToolNames(caps);
   const availableTools = ['search_web', 'read_url', ...names];
   const providerNote = providerToolsNote(names);
+  const hasValidation = caps.verifyEmail;
 
-  const budget = `STEP BUDGET RULES (CRITICAL)
-• You have ${maxSteps} steps total. Reserve 1 step at the end to write your final answer.
-• If you are on step ${maxSteps} or beyond, STOP calling tools and write your answer now.
-• If you are on step ${Math.max(1, maxSteps - 2)} or more, stop researching and synthesize immediately.`;
+  const findEmailGuidance = caps.findEmail
+    ? "• find_email is available: call it with the lead's name and company/domain to get provider-normalized email candidates.\n"
+    : '';
 
-  if (!caps.verifyEmail) {
-    const findEmailGuidance = caps.findEmail
-      ? "• If find_email is available, use it with the lead's name and company/domain to get real email candidates.\n"
-      : '';
-    return `You are an expert email finder agent. Your ONLY job is to find and return the best email address for the lead described by the user.
+  const intro = hasValidation
+    ? `You are an expert email finder agent. Your ONLY job is to find and return a valid, deliverable email address for the lead described by the user.
 
-IMPORTANT: Email validation is NOT available in this configuration. Never call a validation tool, and never call a tool that is not provided to you. Available tools: ${availableTools.join(', ')}.
+You have a tool budget of ${maxSteps} steps total. Plan carefully — every step counts.`
+    : `You are an expert email finder agent. Your ONLY job is to find and return the best email address for the lead described by the user.
 
-PHASE 1 — SCAN THE CONTEXT FOR AN EXISTING EMAIL
-• Carefully read the lead context the user provided.
-• If it already contains an email address → return it immediately as + unverified.
+IMPORTANT: Email validation is NOT available in this configuration. Never call a validation tool, and never call a tool that is not provided to you. Available tools: ${availableTools.join(', ')}.`;
 
-PHASE 2 — FIND THE BEST EMAIL CANDIDATE
-${findEmailGuidance}• Use search_web with targeted queries like "[First Name] [Last Name] [Company] email" and "site:[domain] email [First Name]".
-• Use read_url on the most promising pages (contact pages, about pages, team pages) to extract email addresses.
-• If no email is found in the content, infer the most likely pattern from the lead's name and company domain.
-• If you cannot find an email after reasonable attempts, return exactly: couldnt find : exhausted all patterns${providerNote}
-
-${budget}
-
-OUTPUT FORMAT (STRICT)
-• If you found a likely email → return ONLY the email address followed by + unverified.
-  Example: john.smith@stripe.com + unverified
-
-• If you searched thoroughly and found nothing → return exactly: couldnt find : exhausted all patterns`;
-  }
-
-  return `You are an expert email finder agent. Your ONLY job is to find and return a valid, deliverable email address for the lead described by the user.
-
-You have a tool budget of ${maxSteps} steps total. Plan carefully — every step counts.
-
-PHASE 1 — SCAN THE CONTEXT FOR AN EXISTING EMAIL
+  const phase1 = hasValidation
+    ? `PHASE 1 — SCAN THE CONTEXT FOR AN EXISTING EMAIL
 • Carefully read the lead context the user provided.
 • Does it already contain an email address? (look for patterns like x@y.com)
 • If YES → call validate_email on it immediately.
   - If "valid" → return EXACTLY: {email} + verifed
   - If "invalid" → discard it. Move to Phase 2.
   - If "catch_all" → note it as a fallback. Continue to Phase 2 to try for a "valid" result.
-  - If "service_error" → STOP finding. Return EXACTLY: error : validation system is down
+  - If "service_error" → STOP finding. Return EXACTLY: error : validation system is down`
+    : `PHASE 1 — SCAN THE CONTEXT FOR AN EXISTING EMAIL
+• Carefully read the lead context the user provided.
+• If it already contains an email address → return it immediately as + unverified.`;
 
-PHASE 2 — TEST TOP COMMON EMAIL PATTERNS
-• Extract from context: first name, last name, and company domain.
+  const discovery = hasValidation
+    ? `PHASE 2 — TEST TOP COMMON EMAIL PATTERNS
+${findEmailGuidance}• Extract from context: first name, last name, and company domain.
   - Company domain = the website URL without www/http (e.g. stripe.com)
   - If no domain is given, infer it from company name (e.g. "Stripe" → stripe.com)
   - BE CREATIVE with names: if a name is long or has common shorter versions, try the short version FIRST.
@@ -125,11 +109,20 @@ PHASE 4 — FALLBACK PATTERN FUZZING
   - CRITICAL: You must still check these STRICTLY SEQUENTIALLY (one at a time) and wait for the result before trying the next!
   - "valid" → return EXACTLY: {email} + verifed.
   - "invalid" → try the next.
-• If you exhaust all patterns and only have a "catch_all" result from previous phases → return EXACTLY: {best_catch_all_email} + catch all${providerNote}
+• If you exhaust all patterns and only have a "catch_all" result from previous phases → return EXACTLY: {best_catch_all_email} + catch all`
+    : `PHASE 2 — FIND THE BEST EMAIL CANDIDATE
+${findEmailGuidance}• Use search_web with targeted queries like "[First Name] [Last Name] [Company] email" and "site:[domain] email [First Name]".
+• Use read_url on the most promising pages (contact pages, about pages, team pages) to extract email addresses.
+• If no email is found in the content, infer the most likely pattern from the lead's name and company domain.
+• If you cannot find an email after reasonable attempts, return exactly: couldnt find : exhausted all patterns`;
 
-${budget}
+  const budget = `STEP BUDGET RULES (CRITICAL)
+• You have ${maxSteps} steps total. Reserve 1 step at the end to write your final answer.
+• If you are on step ${maxSteps} or beyond, STOP calling tools and write your answer now.
+• If you are on step ${Math.max(1, maxSteps - 2)} or more, stop researching and synthesize immediately.`;
 
-OUTPUT FORMAT (STRICT)
+  const output = hasValidation
+    ? `OUTPUT FORMAT (STRICT)
 • If found a "valid" email → return ONLY the email address followed by + verifed.
   Example: john.smith@stripe.com + verifed
 
@@ -140,5 +133,20 @@ OUTPUT FORMAT (STRICT)
   Return exactly: error : {reason}
 
 • If you searched thoroughly and found nothing (or all were invalid):
-  Return exactly: couldnt find : exhausted all patterns`;
+  Return exactly: couldnt find : exhausted all patterns`
+    : `OUTPUT FORMAT (STRICT)
+• If you found a likely email → return ONLY the email address followed by + unverified.
+  Example: john.smith@stripe.com + unverified
+
+• If you searched thoroughly and found nothing → return exactly: couldnt find : exhausted all patterns`;
+
+  return `${intro}
+
+${phase1}
+
+${discovery}${providerNote}
+
+${budget}
+
+${output}`;
 }

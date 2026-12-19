@@ -1,4 +1,5 @@
 import { errorMessage, readNonEmptyEnv, redactSecret } from './env';
+import { truncateErrorMessage } from './errors';
 import {
     createIcypeasClient,
     type IcypeasClient,
@@ -39,7 +40,9 @@ function resolveClient(apiKey: string, deps: IcypeasProviderDeps): IcypeasClient
 }
 
 function sanitizeProviderError(error: unknown, apiKey: string): Error {
-    return new Error(redactSecret(errorMessage(error) || 'Icypeas request failed', apiKey));
+    return new Error(truncateErrorMessage(
+        redactSecret(errorMessage(error) || 'Icypeas request failed', apiKey),
+    ));
 }
 
 function createIcypeasProvider<TInput, TResult>(

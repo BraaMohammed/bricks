@@ -1,4 +1,6 @@
 import { redactSecret } from './env';
+import { truncateErrorMessage } from './errors';
+import { utf8ByteLength } from './http';
 import { createRateGate, type RateGate } from './read-gate';
 import type {
     EmailCandidate,
@@ -23,6 +25,17 @@ const DEFAULT_TIMEOUT_MS = 45000;
 const DEFAULT_READ_MIN_SPACING_MS = 2100;
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
 const MAX_RETURNED_RESULTS = 25;
+
+// Provider-controlled payload bounds applied at the client boundary.
+export const MAX_PROVIDER_TEXT_LENGTH = 1000;
+export const MAX_EMAIL_LENGTH = 320;
+export const MAX_CERTAINTY_LENGTH = 64;
+export const MAX_MX_PROVIDER_LENGTH = 128;
+export const MAX_PROVIDER_TOKEN_LENGTH = 32768;
+export const ICYPEAS_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+const MAX_VALIDATION_ARRAY_ENTRIES = 5;
+const MAX_VALIDATION_RECURSION_DEPTH = 2;
 
 const PENDING_SEARCH_STATUSES = new Set(['NONE', 'SCHEDULED', 'IN_PROGRESS']);
 const TERMINAL_ERROR_STATUSES = new Set(['BAD_INPUT', 'INSUFFICIENT_FUNDS', 'ABORTED']);
@@ -95,8 +108,16 @@ function truncate(value: string, maxLength: number): string {
     return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value;
 }
 
-function formatValidationErrorEntry(entry: unknown): string {
+function formatValidationErrorEntry(entry: unknown, depth = 0): string {
     if (typeof entry === 'string') return entry;
+    if (Array.isArray(entry)) {
+        if (depth > MAX_VALIDATION_RECURSION_DEPTH) return '';
+        return entry
+            .slice(0, MAX_VALIDATION_ARRAY_ENTRIES)
+            .map((item) => formatValidationErrorEntry(item, depth + 1))
+            .filter(Boolean)
+            .join('; ');
+    }
     if (!isRecord(entry)) return '';
     const field = firstString(entry.field, entry.path, entry.param, entry.property);
     let message = firstString(
@@ -105,12 +126,19 @@ function formatValidationErrorEntry(entry: unknown): string {
         entry.error,
         entry.reason,
     );
-    if (!message && Array.isArray(entry.errors)) {
-        message = entry.errors.map(formatValidationErrorEntry).filter(Boolean).join('; ');
-    } else if (!message && Array.isArray(entry.messages)) {
-        message = entry.messages
-            .filter((item): item is string => typeof item === 'string')
-            .join('; ');
+    if (!message) {
+        const nested = Array.isArray(entry.errors)
+            ? entry.errors
+            : Array.isArray(entry.messages)
+                ? entry.messages
+                : undefined;
+        if (nested && depth < MAX_VALIDATION_RECURSION_DEPTH) {
+            message = nested
+                .slice(0, MAX_VALIDATION_ARRAY_ENTRIES)
+                .map((item) => formatValidationErrorEntry(item, depth + 1))
+                .filter(Boolean)
+                .join('; ');
+        }
     }
     if (field && message) return `${field}: ${message}`;
     return message ?? field ?? '';
@@ -146,16 +174,54 @@ function formatHttp422(data: unknown, apiKey: string): string {
 
 function sanitizeError(error: unknown, apiKey: string): Error {
     const raw = error instanceof Error ? error.message : String(error);
-    const message = redactSecret(raw || 'Icypeas request failed', apiKey);
+    const message = truncateErrorMessage(redactSecret(raw || 'Icypeas request failed', apiKey));
     return new Error(message);
 }
 
-async function tryReadJson(response: Response): Promise<unknown> {
-    try {
-        return await response.json();
-    } catch {
-        return undefined;
+function declaredContentLength(response: Response): number | undefined {
+    const headers = (response as { headers?: unknown }).headers;
+    let raw: string | null = null;
+    if (headers && typeof (headers as Headers).get === 'function') {
+        raw = (headers as Headers).get('content-length');
+    } else if (headers && typeof headers === 'object') {
+        const record = headers as Record<string, unknown>;
+        const key = Object.keys(record).find((name) => name.toLowerCase() === 'content-length');
+        if (key) raw = String(record[key]);
     }
+    if (!raw) return undefined;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+async function tryReadJson(response: Response): Promise<unknown> {
+    const declared = declaredContentLength(response);
+    if (declared !== undefined && declared > ICYPEAS_MAX_RESPONSE_BYTES) {
+        throw new Error('Icypeas response exceeds maximum size');
+    }
+    if (typeof response.text === 'function') {
+        let text: string;
+        try {
+            text = await response.text();
+        } catch {
+            return undefined;
+        }
+        if (utf8ByteLength(text) > ICYPEAS_MAX_RESPONSE_BYTES) {
+            throw new Error('Icypeas response exceeds maximum size');
+        }
+        try {
+            return JSON.parse(text);
+        } catch {
+            return undefined;
+        }
+    }
+    if (typeof response.json === 'function') {
+        try {
+            return await response.json();
+        } catch {
+            return undefined;
+        }
+    }
+    return undefined;
 }
 
 function readSearchStatus(item: Record<string, unknown>): string {
@@ -225,10 +291,11 @@ function extractEmailCandidates(item: Record<string, unknown>): EmailCandidate[]
     for (const entry of results.emails) {
         if (candidates.length >= MAX_RETURNED_RESULTS) break;
         if (!isRecord(entry)) continue;
-        const email = firstString(entry.email);
+        const email = truncate(firstString(entry.email) ?? '', MAX_EMAIL_LENGTH);
         if (!email) continue;
-        const certainty = typeof entry.certainty === 'string' ? entry.certainty.trim() : '';
-        const mxProvider = firstString(entry.mxProvider);
+        const rawCertainty = typeof entry.certainty === 'string' ? entry.certainty.trim() : '';
+        const certainty = truncate(rawCertainty, MAX_CERTAINTY_LENGTH);
+        const mxProvider = truncate(firstString(entry.mxProvider) ?? '', MAX_MX_PROVIDER_LENGTH);
         candidates.push({
             email,
             status: normalizeEmailStatus(certainty),
@@ -239,21 +306,63 @@ function extractEmailCandidates(item: Record<string, unknown>): EmailCandidate[]
     return candidates;
 }
 
+function boundedString(...values: unknown[]): string {
+    return truncate(firstString(...values) ?? '', MAX_PROVIDER_TEXT_LENGTH);
+}
+
 function normalizeLead(lead: Record<string, unknown>): NormalizedLead {
-    const firstName = firstString(lead.firstname, lead.firstName) ?? '';
-    const lastName = firstString(lead.lastname, lead.lastName) ?? '';
-    const fullName = firstString(lead.fullName) ?? [firstName, lastName].filter(Boolean).join(' ');
+    const firstName = boundedString(lead.firstname, lead.firstName);
+    const lastName = boundedString(lead.lastname, lead.lastName);
+    const fullName = truncate(
+        firstString(lead.fullName) ?? [firstName, lastName].filter(Boolean).join(' '),
+        MAX_PROVIDER_TEXT_LENGTH,
+    );
     return {
         fullName,
         firstName,
         lastName,
-        headline: firstString(lead.headline) ?? '',
-        profileUrl: firstString(lead.profileUrl) ?? '',
-        jobTitle: firstString(lead.lastJobTitle, lead.jobTitle) ?? '',
-        companyName: firstString(lead.lastCompanyName, lead.companyName) ?? '',
-        companyWebsite: firstString(lead.lastCompanyWebsite, lead.companyWebsite) ?? '',
-        companyLinkedin: firstString(lead.lastCompanyUrl, lead.companyLinkedin) ?? '',
-        location: firstString(lead.address, lead.location) ?? '',
+        headline: boundedString(lead.headline),
+        profileUrl: boundedString(lead.profileUrl),
+        jobTitle: boundedString(lead.lastJobTitle, lead.jobTitle),
+        companyName: boundedString(lead.lastCompanyName, lead.companyName),
+        companyWebsite: boundedString(lead.lastCompanyWebsite, lead.companyWebsite),
+        companyLinkedin: boundedString(lead.lastCompanyUrl, lead.companyLinkedin),
+        location: boundedString(lead.address, lead.location),
+    };
+}
+
+function normalizeFindPeoplePagination(raw: unknown): FindPeoplePagination | null {
+    if (raw === undefined || raw === null) return null;
+    if (!isRecord(raw)) throw new Error('Icypeas malformed response');
+    const hasSize = Object.prototype.hasOwnProperty.call(raw, 'size');
+    const hasToken = Object.prototype.hasOwnProperty.call(raw, 'token');
+    let size: number | undefined;
+    if (hasSize) {
+        if (
+            typeof raw.size !== 'number'
+            || !Number.isInteger(raw.size)
+            || raw.size < 1
+            || raw.size > MAX_RETURNED_RESULTS
+        ) {
+            throw new Error('Icypeas malformed response');
+        }
+        size = raw.size;
+    }
+    let token: string | undefined;
+    if (hasToken) {
+        if (
+            typeof raw.token !== 'string'
+            || raw.token.trim().length === 0
+            || raw.token.length > MAX_PROVIDER_TOKEN_LENGTH
+        ) {
+            throw new Error('Icypeas malformed response');
+        }
+        token = raw.token;
+    }
+    if (size === undefined && token === undefined) return null;
+    return {
+        ...(size !== undefined ? { size } : {}),
+        ...(token !== undefined ? { token } : {}),
     };
 }
 
@@ -448,7 +557,8 @@ export function createIcypeasClient(deps: IcypeasClientDeps): IcypeasClient {
                 if (!Array.isArray(data.phones)) throw new Error('Icypeas malformed response');
                 const phones = data.phones
                     .filter((phone): phone is string => typeof phone === 'string' && phone.trim().length > 0)
-                    .slice(0, MAX_RETURNED_RESULTS);
+                    .slice(0, MAX_RETURNED_RESULTS)
+                    .map((phone) => truncate(phone, MAX_PROVIDER_TEXT_LENGTH));
                 if (phones.length === 0) {
                     return { phones: [], status: 'not_found', reason: 'not_found' };
                 }
@@ -476,16 +586,12 @@ export function createIcypeasClient(deps: IcypeasClientDeps): IcypeasClient {
             if (!Array.isArray(data.leads) || typeof data.total !== 'number' || !Number.isFinite(data.total)) {
                 throw new Error('Icypeas malformed response');
             }
-            if (!data.leads.every(isRecord)) throw new Error('Icypeas malformed response');
-
-            let pagination: FindPeoplePagination | null = null;
-            if (data.pagination !== undefined && data.pagination !== null) {
-                if (!isRecord(data.pagination)) throw new Error('Icypeas malformed response');
-                pagination = data.pagination as FindPeoplePagination;
-            }
+            const rawLeads = data.leads.slice(0, MAX_RETURNED_RESULTS);
+            if (!rawLeads.every(isRecord)) throw new Error('Icypeas malformed response');
+            const pagination = normalizeFindPeoplePagination(data.pagination);
 
             return {
-                leads: data.leads.map((lead) => normalizeLead(lead)),
+                leads: rawLeads.map((lead) => normalizeLead(lead)),
                 total: data.total,
                 pagination,
             };

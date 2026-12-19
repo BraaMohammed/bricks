@@ -3,7 +3,8 @@
  *
  * Wraps the bricks-api provider routes and exposes only the tools whose
  * capabilities are enabled (read from GET /api/provider-tools). Provider API
- * keys stay server-side.
+ * keys stay server-side. Route contracts, parsers, and the POST client are
+ * shared with Provider Mode via providerRouteClient.ts.
  */
 
 import { tool } from 'ai';
@@ -11,132 +12,29 @@ import { z } from 'zod';
 import {
   DEFAULT_CAPABILITIES,
   normalizeProviderCapabilities,
-  resolveProviderBaseUrl,
   type ProviderCapabilities,
 } from './providerCapabilities';
+import {
+  parseFindEmailResponse,
+  parseFindPhoneResponse,
+  parseFindPeopleResponse,
+  parseValidateEmailResponse,
+  postProviderRouteJson,
+  type EmailCandidate,
+  type FindEmailResponse,
+  type FindPhoneResponse,
+  type FindPeopleResponse,
+  type ValidateEmailResponse,
+} from './providerRouteClient';
 
-// ── Return types ──────────────────────────────────────────────────────────────
+// ── Return types (canonical route response contracts) ────────────────────────
 
-export interface ValidateEmailResult {
-  email: string;
-  status: 'valid' | 'invalid' | 'catch_all' | 'service_error';
-  service: string;
-  reason: string;
-  error: string | null;
-}
-
-export interface FindEmailCandidate {
-  email: string;
-  status: string;
-  certainty: string;
-  mxProvider?: string;
-}
-
-export interface FindEmailResult {
-  emails: FindEmailCandidate[];
-  status: 'found' | 'not_found' | 'service_error';
-  service: string;
-  reason: string;
-  error: string | null;
-}
-
-export interface FindPhoneResult {
-  phones: string[];
-  status: 'found' | 'not_found' | 'service_error';
-  service: string;
-  reason: string;
-  error: string | null;
-}
-
-export interface NormalizedLead {
-  fullName: string;
-  firstName: string;
-  lastName: string;
-  headline: string;
-  profileUrl: string;
-  jobTitle: string;
-  companyName: string;
-  companyWebsite: string;
-  companyLinkedin: string;
-  location: string;
-}
-
-export interface FindPeopleResult {
-  leads: NormalizedLead[];
-  total: number;
-  pagination: { size?: number; token?: string } | null;
-  service: string;
-  error: string | null;
-}
-
-interface RouteCallResult {
-  data: unknown;
-  error: string | null;
-  status: number | null;
-  reached: boolean;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-async function postProviderRoute(path: string, body: Record<string, unknown>): Promise<RouteCallResult> {
-  try {
-    const res = await fetch(`${resolveProviderBaseUrl()}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-
-    let data: unknown = null;
-    try {
-      data = await res.json();
-    } catch {
-      data = null;
-    }
-
-    if (!res.ok) {
-      const record = asRecord(data);
-      const detail =
-        (typeof record.error === 'string' && record.error.trim()) ||
-        (typeof record.reason === 'string' && record.reason.trim()) ||
-        `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}`;
-      return { data, error: detail, status: res.status, reached: true };
-    }
-
-    return { data, error: null, status: res.status, reached: true };
-  } catch (err) {
-    return {
-      data: null,
-      error: err instanceof Error ? err.message : String(err),
-      status: null,
-      reached: false,
-    };
-  }
-}
-
-function asString(value: unknown, fallback = ''): string {
-  return typeof value === 'string' && value.length > 0 ? value : fallback;
-}
-
-function normalizeLead(value: unknown): NormalizedLead {
-  const lead = asRecord(value);
-  const str = (key: string): string => (typeof lead[key] === 'string' ? (lead[key] as string) : '');
-  return {
-    fullName: str('fullName'),
-    firstName: str('firstName'),
-    lastName: str('lastName'),
-    headline: str('headline'),
-    profileUrl: str('profileUrl'),
-    jobTitle: str('jobTitle'),
-    companyName: str('companyName'),
-    companyWebsite: str('companyWebsite'),
-    companyLinkedin: str('companyLinkedin'),
-    location: str('location'),
-  };
-}
+export type ValidateEmailResult = ValidateEmailResponse;
+export type FindEmailCandidate = EmailCandidate;
+export type FindEmailResult = FindEmailResponse;
+export type FindPhoneResult = FindPhoneResponse;
+export type FindPeopleResult = FindPeopleResponse;
+export type { NormalizedLead } from './providerRouteClient';
 
 // ── Tool definitions ──────────────────────────────────────────────────────────
 
@@ -152,7 +50,7 @@ Status meanings — act on them exactly as described:
     email: z.string().email().describe('The email address to validate.'),
   }),
   execute: async ({ email }): Promise<ValidateEmailResult> => {
-    const result = await postProviderRoute('/api/validate-email', { email });
+    const result = await postProviderRouteJson('/api/validate-email', { email });
     if (result.error) {
       return {
         email,
@@ -162,18 +60,8 @@ Status meanings — act on them exactly as described:
         error: result.error,
       };
     }
-    const data = asRecord(result.data);
-    const status = data?.status;
-    return {
-      email: asString(data?.email, email),
-      status:
-        status === 'valid' || status === 'invalid' || status === 'catch_all' || status === 'service_error'
-          ? status
-          : 'service_error',
-      service: asString(data?.service, 'unknown'),
-      reason: asString(data?.reason),
-      error: typeof data?.error === 'string' ? data.error : null,
-    };
+    const parsed = parseValidateEmailResponse(result.data);
+    return { ...parsed, email: parsed.email || email };
   },
 });
 
@@ -210,7 +98,7 @@ Status meanings:
       }
     }),
   execute: async ({ firstname, lastname, domainOrCompany }): Promise<FindEmailResult> => {
-    const result = await postProviderRoute('/api/find-email', {
+    const result = await postProviderRouteJson('/api/find-email', {
       ...(firstname !== undefined ? { firstname } : {}),
       ...(lastname !== undefined ? { lastname } : {}),
       domainOrCompany,
@@ -224,30 +112,7 @@ Status meanings:
         error: result.error,
       };
     }
-    const data = asRecord(result.data);
-    const emails: FindEmailCandidate[] = Array.isArray(data.emails)
-      ? data.emails
-          .filter((item: unknown): item is Record<string, unknown> => (
-            !!item
-            && typeof item === 'object'
-            && !Array.isArray(item)
-            && typeof (item as Record<string, unknown>).email === 'string'
-          ))
-          .map((item) => ({
-            email: String(item.email),
-            status: typeof item.status === 'string' ? item.status : 'unknown',
-            certainty: asString(item.certainty),
-            ...(typeof item.mxProvider === 'string' ? { mxProvider: item.mxProvider } : {}),
-          }))
-      : [];
-    const status = data?.status;
-    return {
-      emails,
-      status: status === 'found' || status === 'not_found' || status === 'service_error' ? status : 'service_error',
-      service: asString(data?.service, 'unknown'),
-      reason: asString(data?.reason),
-      error: typeof data?.error === 'string' ? data.error : null,
-    };
+    return parseFindEmailResponse(result.data);
   },
 });
 
@@ -281,7 +146,7 @@ Status meanings:
       }
     }),
   execute: async ({ email, profileUrl }): Promise<FindPhoneResult> => {
-    const result = await postProviderRoute('/api/find-phone', {
+    const result = await postProviderRouteJson('/api/find-phone', {
       ...(email !== undefined ? { email } : {}),
       ...(profileUrl !== undefined ? { profileUrl } : {}),
     });
@@ -294,16 +159,7 @@ Status meanings:
         error: result.error,
       };
     }
-    const data = asRecord(result.data);
-    const phones = Array.isArray(data?.phones) ? data.phones.map((phone: unknown) => String(phone)) : [];
-    const status = data?.status;
-    return {
-      phones,
-      status: status === 'found' || status === 'not_found' || status === 'service_error' ? status : 'service_error',
-      service: asString(data?.service, 'unknown'),
-      reason: asString(data?.reason),
-      error: typeof data?.error === 'string' ? data.error : null,
-    };
+    return parseFindPhoneResponse(result.data);
   },
 });
 
@@ -332,7 +188,7 @@ Returns normalized leads (fullName, firstName, lastName, headline, profileUrl, j
       }
     }),
   execute: async ({ query, pagination }): Promise<FindPeopleResult> => {
-    const result = await postProviderRoute('/api/find-people', {
+    const result = await postProviderRouteJson('/api/find-people', {
       query,
       ...(pagination ? { pagination } : {}),
     });
@@ -345,24 +201,7 @@ Returns normalized leads (fullName, firstName, lastName, headline, profileUrl, j
         error: result.error,
       };
     }
-    const data = asRecord(result.data);
-    const leads = Array.isArray(data.leads)
-      ? data.leads
-          .filter((item: unknown): item is Record<string, unknown> => (
-            !!item && typeof item === 'object' && !Array.isArray(item)
-          ))
-          .map((item) => normalizeLead(item))
-      : [];
-    return {
-      leads,
-      total: typeof data?.total === 'number' ? data.total : leads.length,
-      pagination:
-        data?.pagination && typeof data.pagination === 'object'
-          ? (data.pagination as { size?: number; token?: string })
-          : null,
-      service: asString(data?.service, 'unknown'),
-      error: typeof data?.error === 'string' ? data.error : null,
-    };
+    return parseFindPeopleResponse(result.data);
   },
 });
 

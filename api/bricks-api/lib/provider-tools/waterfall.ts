@@ -1,3 +1,4 @@
+import { truncateErrorMessage } from './errors';
 import type { Env, RouteProvider } from './types';
 
 export type { RouteProvider } from './types';
@@ -37,9 +38,9 @@ export async function runProviderWaterfall<TInput, TResult>(
             const result = await provider.run(input, env);
             return { kind: 'result', service: provider.name, result };
         } catch (error) {
-            lastError = error instanceof Error
+            lastError = truncateErrorMessage(error instanceof Error
                 ? (error.message || 'Provider failed')
-                : String(error);
+                : String(error));
         }
     }
 

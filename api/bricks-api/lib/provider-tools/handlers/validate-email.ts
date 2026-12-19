@@ -1,13 +1,11 @@
 import { promises as dns } from 'dns';
 
-import { errorMessage, isEnvFlagEnabled, redactEnvSecrets, ROUTE_FLAG_NAMES } from '../env';
+import { sanitizeErrorMessage } from '../errors';
 import { defaultCorsHeaders, jsonResponse, parseJsonBody } from '../http';
+import { getDefaultRouteProviders, isRouteFlagEnabled } from '../registry';
 import type { Env, ValidateEmailResponse } from '../types';
 import { EMAIL_PATTERN, isPlainObject } from '../validation';
-import {
-    createVerificationProviders,
-    type VerificationProviderDeps,
-} from '../verification-providers';
+import type { VerificationProviderDeps } from '../verification-providers';
 import { runProviderWaterfall } from '../waterfall';
 
 export interface ValidateEmailHandlerDeps extends VerificationProviderDeps {
@@ -99,7 +97,7 @@ export function createValidateEmailHandler(deps: ValidateEmailHandlerDeps = {}) 
                 );
             }
 
-            if (!isEnvFlagEnabled(env[ROUTE_FLAG_NAMES['verify-email']])) {
+            if (!isRouteFlagEnabled('verify-email', env)) {
                 console.warn('⚠️ verify-email route disabled');
                 return routeDisabledResponse(email);
             }
@@ -129,7 +127,7 @@ export function createValidateEmailHandler(deps: ValidateEmailHandlerDeps = {}) 
             console.log(`  ✅ MX records exist for ${domain} — proceeding to paid waterfall`);
 
             // ── Paid waterfall ────────────────────────────────────────────────
-            const providers = createVerificationProviders(deps);
+            const providers = getDefaultRouteProviders('verify-email', { verification: deps });
             const sleep = deps.sleep ?? defaultSleep;
             const random = deps.random ?? Math.random;
             const outcome = await runProviderWaterfall(providers, email, env, {
@@ -155,7 +153,7 @@ export function createValidateEmailHandler(deps: ValidateEmailHandlerDeps = {}) 
                 return noServicesConfiguredResponse(email);
             }
 
-            const lastError = redactEnvSecrets(outcome.lastError, env);
+            const lastError = sanitizeErrorMessage(outcome.lastError, env);
             console.error(`❌ All validation service(s) failed. Last error: ${lastError}`);
             return jsonResponse(
                 {
@@ -169,7 +167,7 @@ export function createValidateEmailHandler(deps: ValidateEmailHandlerDeps = {}) 
                 defaultCorsHeaders,
             );
         } catch (error) {
-            const message = redactEnvSecrets(errorMessage(error), env);
+            const message = sanitizeErrorMessage(error, env);
             console.error(`💥 Validate-email API error: ${message}`);
             return jsonResponse(
                 {

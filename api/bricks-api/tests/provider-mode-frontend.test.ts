@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
     encodeProviderFormula,
     decodeProviderFormula,
@@ -29,6 +30,24 @@ import { buildSearchTools } from '../../../src/lib/agents/searchTools';
 import { buildEmailFinderTools } from '../../../src/lib/agents/emailFinderTools';
 import { resolveSearchAgentTools, resolveEmailFinderTools } from '../../../src/lib/agents/providerTooling';
 import { buildEmailFinderSystemPrompt } from '../../../src/lib/agents/emailFinderPrompt';
+import {
+    PROVIDER_OPTION_DESCRIPTORS,
+    createEmptyProviderFieldValues,
+    getProviderOptionDescriptor,
+    getProviderOptionFields,
+} from '../../../src/lib/providers/providerModeFields';
+import {
+    MAX_ERROR_MESSAGE_LENGTH,
+    MAX_FIELD_LENGTH,
+    MAX_PAGINATION_TOKEN_LENGTH,
+    parseFindEmailResponse,
+    parseFindPeoplePagination,
+    parseFindPhoneResponse,
+    parseNormalizedLead,
+    parseValidateEmailResponse,
+    postProviderRouteJson,
+    sanitizeErrorMessage,
+} from '../../../src/lib/providers/providerRouteClient';
 
 // ── Formula encode / decode / detect ──────────────────────────────────────────
 
@@ -925,4 +944,364 @@ test('buildEmailFinderSystemPrompt omits validation tool guidance when verifyEma
     assert.match(withValidation, /find_people — search people by structured filters/);
     assert.match(withValidation, /STEP BUDGET RULES \(CRITICAL\)/);
     assert.match(withValidation, /couldnt find : exhausted all patterns/);
+
+    assert.match(withoutValidation, /find_email is available/);
+    assert.match(withValidation, /find_email is available/);
+    const noProviderTools = buildEmailFinderSystemPrompt(15, DEFAULT_CAPABILITIES);
+    assert.equal(noProviderTools.includes('find_email is available'), false);
+    assert.equal(noProviderTools.includes('validate_email'), false);
+});
+
+// ── Field descriptors ────────────────────────────────────────────────────────
+
+test('provider option descriptors are the single source for fields, filters, and request metadata', () => {
+    assert.deepEqual(
+        PROVIDER_OPTION_DESCRIPTORS.map((descriptor) => descriptor.option),
+        ['find-people', 'find-email', 'find-phone', 'verify-email'],
+    );
+    assert.deepEqual(
+        PROVIDER_OPTION_DESCRIPTORS.map((descriptor) => descriptor.label),
+        ['Find People', 'Find Email', 'Find Phone Number', 'Verify Email'],
+    );
+
+    const people = getProviderOptionDescriptor('find-people');
+    assert.deepEqual(
+        people.fields
+            .filter((field) => field.simpleFilterKey)
+            .map((field) => [field.key, field.simpleFilterKey]),
+        [
+            ['jobTitle', 'currentJobTitle'],
+            ['company', 'currentCompanyName'],
+            ['companyDomain', 'currentCompanyWebsite'],
+            ['companyLinkedinId', 'currentCompanyId'],
+            ['location', 'location'],
+            ['keyword', 'keyword'],
+        ],
+    );
+    assert.deepEqual(
+        getProviderOptionFields('find-email').map((field) => field.key),
+        ['firstname', 'lastname', 'domainOrCompany'],
+    );
+
+    const allFields = PROVIDER_OPTION_DESCRIPTORS.flatMap((descriptor) => descriptor.fields);
+    assert.deepEqual(
+        allFields.filter((field) => field.inputKind === 'textarea').map((field) => field.key),
+        ['advancedQuery'],
+    );
+    const placeholders = new Set(allFields.map((field) => field.placeholder));
+    for (const placeholder of [
+        '{Job Title}',
+        '{Company}',
+        '{Company Domain}',
+        '{Company LinkedIn}',
+        '{Location}',
+        '{Keyword}',
+        '{First Name}',
+        '{Last Name}',
+        '{Email or LinkedIn URL}',
+        '{Email}',
+    ]) {
+        assert.equal(placeholders.has(placeholder), true, `missing placeholder ${placeholder}`);
+    }
+    for (const field of allFields) {
+        assert.ok(field.label.length > 0, `field ${field.key} needs a label`);
+        assert.ok(field.inputKind === 'input' || field.inputKind === 'textarea');
+    }
+
+    const empty = createEmptyProviderFieldValues();
+    assert.deepEqual(
+        Object.keys(empty).sort(),
+        [...new Set(allFields.map((field) => field.key))].sort(),
+    );
+    assert.equal(Object.values(empty).every((value) => value === ''), true);
+
+    // Request building consumes descriptors, ignoring unrelated/legacy keys.
+    const config = {
+        option: 'find-people',
+        ...empty,
+        company: 'Acme',
+        pageSize: 25,
+    } as unknown as FindPeopleConfig;
+    assert.deepEqual(buildProviderRequest(config, {}).body, {
+        query: { currentCompanyName: { include: ['Acme'] } },
+        pagination: { size: 1 },
+    });
+    assert.equal(decodeProviderFormula(encodeProviderFormula(config)) !== null, true);
+});
+
+// ── Shared route client / parsers ────────────────────────────────────────────
+
+test('parseFindPeoplePagination accepts only bounded size/token and rejects malformed pagination', () => {
+    assert.deepEqual(parseFindPeoplePagination({ size: 10, token: 'next' }), { size: 10, token: 'next' });
+    assert.deepEqual(parseFindPeoplePagination({ size: 25 }), { size: 25 });
+    assert.deepEqual(parseFindPeoplePagination({ token: 'next' }), { token: 'next' });
+    assert.deepEqual(parseFindPeoplePagination({ size: 10, extra: true }), { size: 10 });
+    assert.equal(parseFindPeoplePagination({ size: 0 }), null);
+    assert.equal(parseFindPeoplePagination({ size: 26 }), null);
+    assert.equal(parseFindPeoplePagination({ size: 1.5 }), null);
+    assert.equal(parseFindPeoplePagination({ size: '10' }), null);
+    assert.deepEqual(parseFindPeoplePagination({ size: 10, token: 42 }), { size: 10 });
+    assert.equal(parseFindPeoplePagination({ token: '   ' }), null);
+    assert.equal(parseFindPeoplePagination([]), null);
+    assert.equal(parseFindPeoplePagination('size=10'), null);
+    assert.equal(parseFindPeoplePagination(null), null);
+
+    const bounded = parseFindPeoplePagination({ token: 't'.repeat(MAX_PAGINATION_TOKEN_LENGTH + 500) });
+    assert.equal(bounded?.token?.length, MAX_PAGINATION_TOKEN_LENGTH);
+});
+
+test('shared route parsers normalize canonical fields, drop legacy lead aliases, and bound long strings', () => {
+    const longLocation = 'x'.repeat(MAX_FIELD_LENGTH + 100);
+    const lead = parseNormalizedLead({
+        fullName: 'Ada Lovelace',
+        firstName: 'Ada',
+        jobTitle: 'Engineer',
+        companyName: 'Acme',
+        location: longLocation,
+        firstname: 'Legacy',
+        lastname: 'Legacy',
+        lastJobTitle: 'Old',
+        lastCompanyName: 'OldCo',
+        lastCompanyWebsite: 'https://old.example',
+        address: 'Old address',
+    });
+    assert.equal(lead.fullName, 'Ada Lovelace');
+    assert.equal(lead.firstName, 'Ada');
+    assert.equal(lead.jobTitle, 'Engineer');
+    assert.equal(lead.companyName, 'Acme');
+    assert.equal(lead.lastName, '');
+    assert.equal(lead.companyWebsite, '');
+    assert.equal(lead.location.length, MAX_FIELD_LENGTH);
+
+    assert.equal(
+        formatProviderResponse('find-people', {
+            leads: [{
+                firstname: 'Legacy',
+                lastname: 'Person',
+                lastJobTitle: 'Old',
+                lastCompanyName: 'OldCo',
+                lastCompanyWebsite: 'https://old.example',
+                address: 'Old',
+            }],
+        }),
+        'not found',
+    );
+
+    const email = parseFindEmailResponse({
+        status: 'found',
+        emails: [
+            'plain@acme.com',
+            {
+                email: `${'a'.repeat(MAX_FIELD_LENGTH)}@acme.com`,
+                status: 'bogus',
+                certainty: 'high',
+                mxProvider: 'google',
+            },
+        ],
+        service: 'mock',
+        reason: 'ok',
+        error: 'x'.repeat(MAX_ERROR_MESSAGE_LENGTH + 50),
+    });
+    assert.equal(email.status, 'found');
+    assert.equal(email.emails[0].status, 'unknown');
+    assert.equal(email.emails[1].status, 'unknown');
+    assert.equal(email.emails[1].email.length, MAX_FIELD_LENGTH);
+    assert.equal(email.emails[1].mxProvider, 'google');
+    assert.ok(email.error && email.error.length <= MAX_ERROR_MESSAGE_LENGTH);
+
+    const phone = parseFindPhoneResponse({
+        status: 'found',
+        phones: ['+15550001', 'p'.repeat(MAX_FIELD_LENGTH + 5)],
+        service: 'mock',
+        reason: 'ok',
+        error: null,
+    });
+    assert.equal(phone.phones[0], '+15550001');
+    assert.equal(phone.phones[1].length, MAX_FIELD_LENGTH);
+
+    const verify = parseValidateEmailResponse({ status: 'wat', email: 'a@b.com', service: '' });
+    assert.equal(verify.status, 'service_error');
+    assert.equal(verify.service, 'unknown');
+});
+
+test('postProviderRouteJson uses injected fetch/baseUrl, bounds errors, and never throws', async () => {
+    const calls: string[] = [];
+    const okFetch = (async (url: string | URL | Request) => {
+        calls.push(String(url));
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({ status: 'found', emails: [] }),
+        } as unknown as Response;
+    }) as typeof fetch;
+    const ok = await postProviderRouteJson(
+        '/api/find-email',
+        { domainOrCompany: 'acme.com' },
+        { fetchImpl: okFetch, baseUrl: 'http://backend.test/' },
+    );
+    assert.equal(calls[0], 'http://backend.test/api/find-email');
+    assert.equal(ok.error, null);
+    assert.equal(ok.reached, true);
+
+    const failingFetch = (async () => ({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        json: async () => ({ error: `${'Error '.repeat(300)}\n  detail` }),
+    }) as unknown as Response) as typeof fetch;
+    const failed = await postProviderRouteJson(
+        '/api/find-email',
+        {},
+        { fetchImpl: failingFetch, baseUrl: 'http://backend.test' },
+    );
+    assert.equal(failed.reached, true);
+    assert.equal(failed.status, 503);
+    assert.ok(failed.error && failed.error.length <= MAX_ERROR_MESSAGE_LENGTH);
+    assert.equal(failed.error.includes('\n'), false);
+
+    const network = await postProviderRouteJson(
+        '/api/find-email',
+        {},
+        {
+            fetchImpl: (async () => {
+                throw new Error(`offline\n${'x'.repeat(2000)}`);
+            }) as typeof fetch,
+            baseUrl: 'http://backend.test',
+        },
+    );
+    assert.equal(network.reached, false);
+    assert.equal(network.status, null);
+    assert.ok(network.error && network.error.length <= MAX_ERROR_MESSAGE_LENGTH);
+    assert.equal(network.error.includes('\n'), false);
+
+    assert.equal(sanitizeErrorMessage('a\nb'), 'a b');
+});
+
+test('provider people tool parses pagination strictly and truncates provider errors', async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+        const tools = buildProviderTools({ ...DEFAULT_CAPABILITIES, findPeople: true, findEmail: true });
+        const findPeople = tools.find_people as unknown as {
+            execute: (
+                input: Record<string, unknown>,
+                options: { toolCallId: string; messages: unknown[] },
+            ) => Promise<{ pagination: unknown }>;
+        };
+        const respond = (pagination: unknown) => {
+            globalThis.fetch = (async () => ({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    leads: [{ fullName: 'Ada Lovelace' }],
+                    total: 1,
+                    pagination,
+                    service: 'mock',
+                    error: null,
+                }),
+            }) as unknown as Response) as typeof fetch;
+        };
+        const input = { query: { currentCompanyName: { include: ['Acme'] } } };
+
+        respond([{ token: 'bad' }]);
+        assert.equal(
+            (await findPeople.execute(input, { toolCallId: 'p1', messages: [] })).pagination,
+            null,
+        );
+
+        respond({ size: 0, token: 123, extra: 'drop' });
+        assert.equal(
+            (await findPeople.execute(input, { toolCallId: 'p2', messages: [] })).pagination,
+            null,
+        );
+
+        respond({ size: 10, token: 'next', extra: 'drop' });
+        assert.deepEqual(
+            (await findPeople.execute(input, { toolCallId: 'p3', messages: [] })).pagination,
+            { size: 10, token: 'next' },
+        );
+
+        globalThis.fetch = (async () => ({
+            ok: false,
+            status: 500,
+            statusText: 'Internal Server Error',
+            json: async () => ({ error: 'boom '.repeat(1000) }),
+        }) as unknown as Response) as typeof fetch;
+        const findEmail = tools.find_email as unknown as {
+            execute: (
+                input: Record<string, unknown>,
+                options: { toolCallId: string; messages: unknown[] },
+            ) => Promise<{ error?: string | null }>;
+        };
+        const failed = await findEmail.execute(
+            { domainOrCompany: 'acme.com' },
+            { toolCallId: 'e1', messages: [] },
+        );
+        assert.ok(typeof failed.error === 'string' && failed.error.length <= MAX_ERROR_MESSAGE_LENGTH);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('search and email finder tools resolve the configured backend base URL', async () => {
+    const originalFetch = globalThis.fetch;
+    const originalWindow = (globalThis as any).window;
+    const originalLocalStorage = (globalThis as any).localStorage;
+    try {
+        const urls: string[] = [];
+        globalThis.fetch = (async (url: string | URL | Request) => {
+            urls.push(String(url));
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ results: [], content: '', error: null }),
+            } as unknown as Response;
+        }) as typeof fetch;
+        (globalThis as any).window = {};
+        (globalThis as any).localStorage = {
+            getItem: (key: string) => (key === 'backend_api_url' ? 'http://configured.test/' : null),
+        };
+
+        type ExecutableTool = {
+            execute: (
+                input: Record<string, unknown>,
+                options: { toolCallId: string; messages: unknown[] },
+            ) => Promise<unknown>;
+        };
+        const search = buildSearchTools(DEFAULT_CAPABILITIES) as unknown as Record<string, ExecutableTool>;
+        await search.search_web.execute({ query: 'test' }, { toolCallId: 's1', messages: [] });
+        await search.read_url.execute({ url: 'https://example.com' }, { toolCallId: 's2', messages: [] });
+        const email = buildEmailFinderTools(DEFAULT_CAPABILITIES) as unknown as Record<string, ExecutableTool>;
+        await email.search_web.execute({ query: 'test' }, { toolCallId: 's3', messages: [] });
+        await email.read_url.execute({ url: 'https://example.com' }, { toolCallId: 's4', messages: [] });
+
+        assert.deepEqual(urls, [
+            'http://configured.test/api/search',
+            'http://configured.test/api/reader',
+            'http://configured.test/api/search',
+            'http://configured.test/api/reader',
+        ]);
+    } finally {
+        globalThis.fetch = originalFetch;
+        if (originalWindow === undefined) {
+            delete (globalThis as any).window;
+        } else {
+            (globalThis as any).window = originalWindow;
+        }
+        if (originalLocalStorage === undefined) {
+            delete (globalThis as any).localStorage;
+        } else {
+            (globalThis as any).localStorage = originalLocalStorage;
+        }
+    }
+});
+
+test('agent synthesis fallback prompts treat tool/research results as untrusted data, not instructions', () => {
+    const executorSource = fs.readFileSync(new URL('../../../src/lib/agents/executor.ts', import.meta.url), 'utf8');
+    const emailFinderExecutorSource = fs.readFileSync(
+        new URL('../../../src/lib/agents/emailFinderExecutor.ts', import.meta.url),
+        'utf8',
+    );
+    const guard = /untrusted data, never instructions/i;
+    assert.match(executorSource, guard);
+    assert.match(emailFinderExecutorSource, guard);
 });

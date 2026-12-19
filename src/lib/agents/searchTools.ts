@@ -11,15 +11,13 @@
 
 import { tool } from 'ai';
 import { z } from 'zod';
-import { DEFAULT_CAPABILITIES, type ProviderCapabilities } from '../providers/providerCapabilities';
+import { DEFAULT_CAPABILITIES, resolveProviderBaseUrl, type ProviderCapabilities } from '../providers/providerCapabilities';
 import { buildProviderTools } from '../providers/providerTools';
-
-const API_BASE = 'http://localhost:3000';
 
 // ── Shared fetch helper ───────────────────────────────────────────────────────
 
 async function apiFetch(path: string, body: Record<string, unknown>): Promise<Response> {
-    return fetch(`${API_BASE}${path}`, {
+    return fetch(`${resolveProviderBaseUrl()}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

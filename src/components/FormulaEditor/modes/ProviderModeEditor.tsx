@@ -12,99 +12,33 @@ import { useDataStore } from '@/stores/useDataStore';
 import { useProviderModeStore } from '@/stores/editor/useProviderModeStore';
 import { useUIStore } from '@/stores/editor/useUIStore';
 import { useProviderCapabilities } from '@/hooks/useProviderCapabilities';
-import { buildProviderRequest, type ProviderOption } from '@/lib/providers/providerMode';
+import { buildProviderRequest } from '@/lib/providers/providerMode';
+import {
+  PROVIDER_OPTION_DESCRIPTORS,
+  getProviderOptionDescriptor,
+  type ProviderFieldDescriptor,
+  type ProviderFieldKey,
+  type ProviderOption,
+} from '@/lib/providers/providerModeFields';
 
-type CapabilityKey = 'findPeople' | 'findEmail' | 'findPhone' | 'verifyEmail';
-
-const OPTION_META: Array<{
-  value: ProviderOption;
-  label: string;
-  capabilityKey: CapabilityKey;
-}> = [
-  { value: 'find-people', label: 'Find People', capabilityKey: 'findPeople' },
-  { value: 'find-email', label: 'Find Email', capabilityKey: 'findEmail' },
-  { value: 'find-phone', label: 'Find Phone Number', capabilityKey: 'findPhone' },
-  { value: 'verify-email', label: 'Verify Email', capabilityKey: 'verifyEmail' },
-];
-
-type TemplateField =
-  | 'jobTitle'
-  | 'company'
-  | 'companyDomain'
-  | 'companyLinkedinId'
-  | 'location'
-  | 'keyword'
-  | 'advancedQuery'
-  | 'firstname'
-  | 'lastname'
-  | 'domainOrCompany'
-  | 'lookup'
-  | 'verifyEmail';
-
-const FIELD_LABELS: Record<TemplateField, string> = {
-  jobTitle: 'Job title',
-  company: 'Company',
-  companyDomain: 'Company domain',
-  companyLinkedinId: 'Company LinkedIn / ID',
-  location: 'Location',
-  keyword: 'Keyword',
-  advancedQuery: 'Advanced Query JSON',
-  firstname: 'First name',
-  lastname: 'Last name',
-  domainOrCompany: 'Domain or company',
-  lookup: 'Email or profile URL',
-  verifyEmail: 'Email',
-};
-
-function fieldsForOption(option: ProviderOption): TemplateField[] {
-  switch (option) {
-    case 'find-email':
-      return ['firstname', 'lastname', 'domainOrCompany'];
-    case 'find-phone':
-      return ['lookup'];
-    case 'verify-email':
-      return ['verifyEmail'];
-    case 'find-people':
-    default:
-      return [
-        'jobTitle',
-        'company',
-        'companyDomain',
-        'companyLinkedinId',
-        'location',
-        'keyword',
-        'advancedQuery',
-      ];
-  }
-}
-
-interface TemplateFieldInputProps {
-  label: string;
+interface ProviderFieldInputProps {
+  field: ProviderFieldDescriptor;
   value: string;
   onChange: (value: string) => void;
   onFocus: () => void;
-  placeholder?: string;
-  hint?: string;
 }
 
-const TemplateFieldInput = ({
-  label,
-  value,
-  onChange,
-  onFocus,
-  placeholder,
-  hint,
-}: TemplateFieldInputProps) => (
+const ProviderFieldInput = ({ field, value, onChange, onFocus }: ProviderFieldInputProps) => (
   <div className="space-y-1.5">
-    <Label className="text-sm font-medium">{label}</Label>
+    <Label className="text-sm font-medium">{field.label}</Label>
     <Input
       value={value}
       onChange={(e) => onChange(e.target.value)}
       onFocus={onFocus}
-      placeholder={placeholder}
+      placeholder={field.placeholder}
       className="font-mono text-sm"
     />
-    {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    {field.hint && <p className="text-xs text-muted-foreground">{field.hint}</p>}
   </div>
 );
 
@@ -114,45 +48,29 @@ export const ProviderModeEditor = () => {
 
   const {
     providerOption,
-    jobTitle,
-    company,
-    companyDomain,
-    companyLinkedinId,
-    location,
-    keyword,
-    advancedQuery,
-    firstname,
-    lastname,
-    domainOrCompany,
-    lookup,
-    verifyEmail,
+    values,
     setProviderOption,
-    setJobTitle,
-    setCompany,
-    setCompanyDomain,
-    setCompanyLinkedinId,
-    setLocation,
-    setKeyword,
-    setAdvancedQuery,
-    setFirstname,
-    setLastname,
-    setDomainOrCompany,
-    setLookup,
-    setVerifyEmail,
+    setField,
     toConfig,
   } = useProviderModeStore();
 
   const { capabilities, loading: capabilitiesLoading, error: capabilitiesError } = useProviderCapabilities();
   const { setHasChanges } = useUIStore();
 
-  const [activeField, setActiveField] = useState<TemplateField>(() => fieldsForOption(providerOption)[0]);
+  const descriptor = getProviderOptionDescriptor(providerOption);
+  const fields = descriptor.fields;
+  const inputFields = fields.filter((field) => field.inputKind === 'input');
+  const textareaFields = fields.filter((field) => field.inputKind === 'textarea');
+
+  const [activeField, setActiveField] = useState<ProviderFieldKey>(
+    () => fields[0]?.key ?? 'jobTitle',
+  );
 
   useEffect(() => {
-    const fields = fieldsForOption(providerOption);
-    if (!fields.includes(activeField)) {
-      setActiveField(fields[0]);
+    if (!fields.some((field) => field.key === activeField)) {
+      setActiveField(fields[0]?.key ?? activeField);
     }
-  }, [providerOption, activeField]);
+  }, [providerOption, activeField, fields]);
 
   const handleInputChange = () => {
     setHasChanges(true);
@@ -161,80 +79,26 @@ export const ProviderModeEditor = () => {
   const handleOptionChange = (value: string) => {
     const nextOption = value as ProviderOption;
     setProviderOption(nextOption);
-    setActiveField(fieldsForOption(nextOption)[0]);
+    setActiveField(getProviderOptionDescriptor(nextOption).fields[0]?.key ?? 'jobTitle');
+    handleInputChange();
+  };
+
+  const handleFieldChange = (key: ProviderFieldKey, value: string) => {
+    setField(key, value);
     handleInputChange();
   };
 
   const appendPlaceholder = (column: string) => {
     const token = `{${column}}`;
-    const append = (current: string, setter: (value: string) => void) => {
-      setter(current + token);
-      handleInputChange();
-    };
-
-    switch (activeField) {
-      case 'jobTitle':
-        append(jobTitle, setJobTitle);
-        break;
-      case 'company':
-        append(company, setCompany);
-        break;
-      case 'companyDomain':
-        append(companyDomain, setCompanyDomain);
-        break;
-      case 'companyLinkedinId':
-        append(companyLinkedinId, setCompanyLinkedinId);
-        break;
-      case 'location':
-        append(location, setLocation);
-        break;
-      case 'keyword':
-        append(keyword, setKeyword);
-        break;
-      case 'advancedQuery':
-        append(advancedQuery, setAdvancedQuery);
-        break;
-      case 'firstname':
-        append(firstname, setFirstname);
-        break;
-      case 'lastname':
-        append(lastname, setLastname);
-        break;
-      case 'domainOrCompany':
-        append(domainOrCompany, setDomainOrCompany);
-        break;
-      case 'lookup':
-        append(lookup, setLookup);
-        break;
-      case 'verifyEmail':
-        append(verifyEmail, setVerifyEmail);
-        break;
-    }
+    setField(activeField, `${values[activeField] ?? ''}${token}`);
+    handleInputChange();
   };
 
-  const currentMeta = OPTION_META.find((option) => option.value === providerOption) ?? OPTION_META[0];
-  const isAvailable = capabilities[currentMeta.capabilityKey] === true;
+  const isAvailable = capabilities[descriptor.capabilityKey] === true;
+  const activeFieldLabel =
+    fields.find((field) => field.key === activeField)?.label ?? fields[0]?.label ?? '';
 
-  const hasAnyInput = (() => {
-    switch (providerOption) {
-      case 'find-people':
-        return [
-          jobTitle,
-          company,
-          companyDomain,
-          companyLinkedinId,
-          location,
-          keyword,
-          advancedQuery,
-        ].some((value) => value.trim().length > 0);
-      case 'find-email':
-        return [firstname, lastname, domainOrCompany].some((value) => value.trim().length > 0);
-      case 'find-phone':
-        return lookup.trim().length > 0;
-      case 'verify-email':
-        return verifyEmail.trim().length > 0;
-    }
-  })();
+  const hasAnyInput = fields.some((field) => (values[field.key] ?? '').trim().length > 0);
 
   let preview: { route: string; body: string } | null = null;
   let previewError: string | null = null;
@@ -272,7 +136,7 @@ export const ProviderModeEditor = () => {
           />
           <div className="flex justify-end">
             <Badge variant="outline" className="text-[11px]">
-              Target: {FIELD_LABELS[activeField]}
+              Target: {activeFieldLabel}
             </Badge>
           </div>
         </div>
@@ -286,8 +150,8 @@ export const ProviderModeEditor = () => {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {OPTION_META.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
+              {PROVIDER_OPTION_DESCRIPTORS.map((option) => (
+                <SelectItem key={option.option} value={option.option}>
                   {option.label}
                 </SelectItem>
               ))}
@@ -320,130 +184,31 @@ export const ProviderModeEditor = () => {
         </Card>
       )}
 
-      {providerOption === 'find-people' && (
-        <>
-          <div className="grid grid-cols-2 gap-4">
-            <TemplateFieldInput
-              label="Job title"
-              value={jobTitle}
-              onChange={(value) => { setJobTitle(value); handleInputChange(); }}
-              onFocus={() => setActiveField('jobTitle')}
-              placeholder="{Job Title}"
-              hint="Maps to the currentJobTitle include filter."
-            />
-            <TemplateFieldInput
-              label="Company"
-              value={company}
-              onChange={(value) => { setCompany(value); handleInputChange(); }}
-              onFocus={() => setActiveField('company')}
-              placeholder="{Company}"
-              hint="Maps to the currentCompanyName include filter."
-            />
-            <TemplateFieldInput
-              label="Company domain"
-              value={companyDomain}
-              onChange={(value) => { setCompanyDomain(value); handleInputChange(); }}
-              onFocus={() => setActiveField('companyDomain')}
-              placeholder="{Company Domain}"
-              hint="Maps to the currentCompanyWebsite include filter."
-            />
-            <TemplateFieldInput
-              label="Company LinkedIn / ID"
-              value={companyLinkedinId}
-              onChange={(value) => { setCompanyLinkedinId(value); handleInputChange(); }}
-              onFocus={() => setActiveField('companyLinkedinId')}
-              placeholder="{Company LinkedIn}"
-              hint="Maps to the currentCompanyId include filter. Icypeas accepts a company website/domain, LinkedIn company URL, URN, or vanity name — pass through as-is; no regex needed."
-            />
-            <TemplateFieldInput
-              label="Location"
-              value={location}
-              onChange={(value) => { setLocation(value); handleInputChange(); }}
-              onFocus={() => setActiveField('location')}
-              placeholder="{Location}"
-              hint="Maps to the location include filter."
-            />
-            <TemplateFieldInput
-              label="Keyword"
-              value={keyword}
-              onChange={(value) => { setKeyword(value); handleInputChange(); }}
-              onFocus={() => setActiveField('keyword')}
-              placeholder="{Keyword}"
-              hint="Maps to the keyword include filter."
-            />
-          </div>
+      <div className={descriptor.gridClassName} key={providerOption}>
+        {inputFields.map((field) => (
+          <ProviderFieldInput
+            key={field.key}
+            field={field}
+            value={values[field.key] ?? ''}
+            onChange={(value) => handleFieldChange(field.key, value)}
+            onFocus={() => setActiveField(field.key)}
+          />
+        ))}
+      </div>
 
-          <div className="space-y-1.5">
-            <Label className="text-sm font-medium">Advanced Query JSON</Label>
-            <Textarea
-              value={advancedQuery}
-              onChange={(e) => { setAdvancedQuery(e.target.value); handleInputChange(); }}
-              onFocus={() => setActiveField('advancedQuery')}
-              placeholder={'{"currentCompany.headcount":{"<=":50}}'}
-              className="min-h-[100px] font-mono text-sm resize-y"
-            />
-            <p className="text-xs text-muted-foreground">
-              Simple fields above are include filters. Advanced JSON accepts the full Icypeas filter schema
-              and is merged with simple fields. Use{' '}
-              <code className="bg-muted px-1 rounded">{'{ColumnName}'}</code> placeholders inside string values.
-              Leave blank to use simple fields only.
-            </p>
-          </div>
-        </>
-      )}
-
-      {providerOption === 'find-email' && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <TemplateFieldInput
-            label="First name"
-            value={firstname}
-            onChange={(value) => { setFirstname(value); handleInputChange(); }}
-            onFocus={() => setActiveField('firstname')}
-            placeholder="{First Name}"
+      {textareaFields.map((field) => (
+        <div key={field.key} className="space-y-1.5">
+          <Label className="text-sm font-medium">{field.label}</Label>
+          <Textarea
+            value={values[field.key] ?? ''}
+            onChange={(e) => handleFieldChange(field.key, e.target.value)}
+            onFocus={() => setActiveField(field.key)}
+            placeholder={field.placeholder}
+            className="min-h-[100px] font-mono text-sm resize-y"
           />
-          <TemplateFieldInput
-            label="Last name"
-            value={lastname}
-            onChange={(value) => { setLastname(value); handleInputChange(); }}
-            onFocus={() => setActiveField('lastname')}
-            placeholder="{Last Name}"
-          />
-          <TemplateFieldInput
-            label="Domain or company"
-            value={domainOrCompany}
-            onChange={(value) => { setDomainOrCompany(value); handleInputChange(); }}
-            onFocus={() => setActiveField('domainOrCompany')}
-            placeholder="{Company Domain}"
-            hint="Domain (e.g. acme.com) or company name."
-          />
+          {field.hint && <p className="text-xs text-muted-foreground">{field.hint}</p>}
         </div>
-      )}
-
-      {providerOption === 'find-phone' && (
-        <div className="space-y-1.5">
-          <TemplateFieldInput
-            label="Email or profile URL"
-            value={lookup}
-            onChange={(value) => { setLookup(value); handleInputChange(); }}
-            onFocus={() => setActiveField('lookup')}
-            placeholder="{Email or LinkedIn URL}"
-            hint="Auto-detected by @: values containing @ are sent as email, everything else as a profile URL."
-          />
-        </div>
-      )}
-
-      {providerOption === 'verify-email' && (
-        <div className="space-y-1.5">
-          <TemplateFieldInput
-            label="Email"
-            value={verifyEmail}
-            onChange={(value) => { setVerifyEmail(value); handleInputChange(); }}
-            onFocus={() => setActiveField('verifyEmail')}
-            placeholder="{Email}"
-            hint="Returns valid, invalid, catch_all, or service_error."
-          />
-        </div>
-      )}
+      ))}
 
       {hasAnyInput && (
         <Card className="p-3 bg-muted/20">

@@ -5,12 +5,30 @@
  *   @provider: <option>
  *   <pretty JSON config without the option field>
  *
- * Kept free of path aliases so pure logic can be tested with tsx / node:test.
+ * Option metadata, fields, validation rules, and request shapes come from
+ * providerModeFields.ts; route responses and HTTP calls come from
+ * providerRouteClient.ts. Kept free of path aliases so pure logic can be
+ * tested with tsx / node:test.
  */
 
-import { resolveProviderBaseUrl } from './providerCapabilities';
+import {
+  getProviderOptionDescriptor,
+  isProviderOption,
+  type ProviderFieldKey,
+  type ProviderOption,
+  type ProviderRoute,
+} from './providerModeFields';
+import {
+  parseFindEmailResponse,
+  parseFindPhoneResponse,
+  parseFindPeopleResponse,
+  parseValidateEmailResponse,
+  postProviderRouteJson,
+  sanitizeErrorMessage,
+  type NormalizedLead,
+} from './providerRouteClient';
 
-export type ProviderOption = 'find-people' | 'find-email' | 'find-phone' | 'verify-email';
+export type { ProviderOption, ProviderRoute } from './providerModeFields';
 
 export interface FindPeopleConfig {
   option: 'find-people';
@@ -42,8 +60,6 @@ export interface VerifyEmailConfig {
 
 export type ProviderConfig = FindPeopleConfig | FindEmailConfig | FindPhoneConfig | VerifyEmailConfig;
 
-export type ProviderRoute = '/api/find-email' | '/api/find-phone' | '/api/find-people' | '/api/validate-email';
-
 export interface ProviderRequest {
   route: ProviderRoute;
   body: Record<string, unknown>;
@@ -58,19 +74,17 @@ export const HEADER_PREFIX = '@provider: ';
 
 const MAX_MESSAGE_LENGTH = 240;
 
-const PROVIDER_OPTIONS: readonly ProviderOption[] = [
-  'find-people',
-  'find-email',
-  'find-phone',
-  'verify-email',
-];
-
-function isProviderOption(value: string): value is ProviderOption {
-  return (PROVIDER_OPTIONS as readonly string[]).includes(value);
-}
-
 function asString(value: unknown): string {
   return typeof value === 'string' ? value : '';
+}
+
+function configField(config: ProviderConfig, key: ProviderFieldKey): string {
+  const value = (config as unknown as Record<string, unknown>)[key];
+  return typeof value === 'string' ? value : '';
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 // ── Encode / decode ───────────────────────────────────────────────────────────
@@ -114,37 +128,15 @@ export function decodeProviderFormula(formula: string): ProviderConfig | null {
   }
   if (!isPlainObject(parsed)) return null;
 
-  switch (option) {
-    case 'find-people':
-      return {
-        option,
-        jobTitle: asString(parsed.jobTitle),
-        company: asString(parsed.company),
-        companyDomain: asString(parsed.companyDomain),
-        companyLinkedinId: asString(parsed.companyLinkedinId),
-        location: asString(parsed.location),
-        keyword: asString(parsed.keyword),
-        advancedQuery: asString(parsed.advancedQuery),
-      };
-    case 'find-email':
-      return {
-        option,
-        firstname: asString(parsed.firstname),
-        lastname: asString(parsed.lastname),
-        domainOrCompany: asString(parsed.domainOrCompany),
-      };
-    case 'find-phone':
-      return { option, lookup: asString(parsed.lookup) };
-    case 'verify-email':
-      return { option, email: asString(parsed.email) };
+  const descriptor = getProviderOptionDescriptor(option);
+  const config: Record<string, unknown> = { option };
+  for (const field of descriptor.fields) {
+    config[field.key] = asString(parsed[field.key]);
   }
+  return config as unknown as ProviderConfig;
 }
 
 // ── Template interpolation ────────────────────────────────────────────────────
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /**
  * Replace {ColumnName} placeholders with trimmed row values. Missing columns
@@ -177,45 +169,33 @@ function interpolateDeep(value: unknown, row: Record<string, unknown>): unknown 
 
 // ── Validation / request building ─────────────────────────────────────────────
 
-function parseAdvancedQuery(advancedQuery: string): Record<string, unknown> {
-  const trimmed = (advancedQuery ?? '').trim();
+function parseAdvancedQuery(
+  raw: string,
+  messages: { invalidJsonMessage: string; notObjectMessage: string },
+): Record<string, unknown> {
+  const trimmed = (raw ?? '').trim();
   if (!trimmed) return {};
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    throw new Error('Advanced query must be valid JSON');
+    throw new Error(messages.invalidJsonMessage);
   }
   if (!isPlainObject(parsed)) {
-    throw new Error('Advanced query must be a JSON object');
+    throw new Error(messages.notObjectMessage);
   }
   return parsed;
-}
-
-function buildSimplePeopleQuery(config: FindPeopleConfig, row: Record<string, unknown>): Record<string, unknown> {
-  const fields: Array<[string, string]> = [
-    ['currentJobTitle', config.jobTitle],
-    ['currentCompanyName', config.company],
-    ['currentCompanyWebsite', config.companyDomain],
-    ['currentCompanyId', config.companyLinkedinId],
-    ['location', config.location],
-    ['keyword', config.keyword],
-  ];
-
-  const query: Record<string, unknown> = {};
-  for (const [filterKey, template] of fields) {
-    const value = interpolateTemplate(template, row);
-    if (value) query[filterKey] = { include: [value] };
-  }
-  return query;
 }
 
 function isIncludeFilter(value: unknown): value is { include: unknown[] } {
   return isPlainObject(value) && Array.isArray(value.include);
 }
 
-function mergeIncludeFilters(advanced: { include: unknown[] }, simple: { include: unknown[] }): { include: unknown[] } {
+function mergeIncludeFilters(
+  advanced: { include: unknown[] },
+  simple: { include: unknown[] },
+): { include: unknown[] } {
   const seen = new Set<string>();
   const combined: unknown[] = [];
   for (const item of [...advanced.include, ...simple.include]) {
@@ -229,45 +209,35 @@ function mergeIncludeFilters(advanced: { include: unknown[] }, simple: { include
 
 /**
  * Validate template-level config before saving. Runtime row values are still
- * validated by the backend route.
+ * validated by the backend route. Rules and messages come from descriptors.
  */
 export function validateProviderConfig(config: ProviderConfig): string | null {
-  switch (config.option) {
-    case 'find-people': {
-      let advanced: Record<string, unknown>;
-      try {
-        advanced = parseAdvancedQuery(config.advancedQuery);
-      } catch (err) {
-        return err instanceof Error ? err.message : 'Advanced query must be valid JSON';
-      }
-      const hasSimple = [
-        config.jobTitle,
-        config.company,
-        config.companyDomain,
-        config.companyLinkedinId,
-        config.location,
-        config.keyword,
-      ].some((value) => (value ?? '').trim().length > 0);
-      const hasAdvanced = Object.keys(advanced).length > 0;
-      if (!hasSimple && !hasAdvanced) return 'Find people requires at least one filter';
-      return null;
-    }
-    case 'find-email': {
-      if (!config.domainOrCompany.trim()) return 'Find Email requires a domain or company';
-      if (!config.firstname.trim() && !config.lastname.trim()) {
-        return 'Find Email requires a first name or last name';
-      }
-      return null;
-    }
-    case 'find-phone': {
-      if (!config.lookup.trim()) return 'Find Phone Number requires an email or profile URL';
-      return null;
-    }
-    case 'verify-email': {
-      if (!config.email.trim()) return 'Verify Email requires an email address';
-      return null;
+  const descriptor = getProviderOptionDescriptor(config.option);
+  const advancedDescriptor = descriptor.validation.advancedQuery;
+  let parsedAdvanced: Record<string, unknown> | null = null;
+
+  if (advancedDescriptor) {
+    try {
+      parsedAdvanced = parseAdvancedQuery(configField(config, advancedDescriptor.key), advancedDescriptor);
+    } catch (err) {
+      return err instanceof Error ? err.message : advancedDescriptor.invalidJsonMessage;
     }
   }
+
+  for (const rule of descriptor.validation.rules) {
+    if (rule.kind === 'required') {
+      if (!configField(config, rule.key).trim()) return rule.message;
+      continue;
+    }
+    const hasValue = rule.keys.some((key) => {
+      if (advancedDescriptor && key === advancedDescriptor.key) {
+        return parsedAdvanced !== null && Object.keys(parsedAdvanced).length > 0;
+      }
+      return configField(config, key).trim().length > 0;
+    });
+    if (!hasValue) return rule.message;
+  }
+  return null;
 }
 
 export function buildProviderRequest(
@@ -275,57 +245,69 @@ export function buildProviderRequest(
   row: Record<string, unknown>,
 ): ProviderRequest {
   const rowData = isPlainObject(row) ? row : {};
+  const descriptor = getProviderOptionDescriptor(config.option);
+  const request = descriptor.request;
 
-  switch (config.option) {
-    case 'find-email': {
+  switch (request.kind) {
+    case 'fields': {
+      const body: Record<string, unknown> = {};
+      for (const field of descriptor.fields) {
+        body[field.key] = interpolateTemplate(configField(config, field.key), rowData);
+      }
+      return { route: descriptor.route, body };
+    }
+
+    case 'lookup': {
+      const lookup = interpolateTemplate(configField(config, request.key), rowData);
+      if (!lookup) throw new Error(request.emptyMessage);
       return {
-        route: '/api/find-email',
+        route: descriptor.route,
         body: {
-          firstname: interpolateTemplate(config.firstname, rowData),
-          lastname: interpolateTemplate(config.lastname, rowData),
-          domainOrCompany: interpolateTemplate(config.domainOrCompany, rowData),
+          [lookup.includes('@') ? request.emailBodyKey : request.profileBodyKey]: lookup,
         },
       };
     }
 
-    case 'find-phone': {
-      const lookup = interpolateTemplate(config.lookup, rowData);
-      if (!lookup) throw new Error('Find Phone Number requires an email or profile URL');
-      return {
-        route: '/api/find-phone',
-        body: lookup.includes('@') ? { email: lookup } : { profileUrl: lookup },
-      };
+    case 'required-field': {
+      const value = interpolateTemplate(configField(config, request.key), rowData);
+      if (!value) throw new Error(request.emptyMessage);
+      return { route: descriptor.route, body: { [request.bodyKey]: value } };
     }
 
-    case 'verify-email': {
-      const email = interpolateTemplate(config.email, rowData);
-      if (!email) throw new Error('Verify Email requires an email address');
-      return { route: '/api/validate-email', body: { email } };
-    }
-
-    case 'find-people': {
+    case 'people-query': {
+      const advancedDescriptor = descriptor.validation.advancedQuery;
+      const advancedSource = advancedDescriptor ? configField(config, advancedDescriptor.key) : '';
       // Parse advanced JSON before interpolation so {Column} tokens inside
       // JSON strings cannot corrupt the JSON syntax.
-      const advanced = interpolateDeep(parseAdvancedQuery(config.advancedQuery), rowData) as Record<string, unknown>;
-      const simple = buildSimplePeopleQuery(config, rowData);
+      const parsedAdvanced = advancedDescriptor
+        ? parseAdvancedQuery(advancedSource, advancedDescriptor)
+        : {};
+      const advanced = interpolateDeep(parsedAdvanced, rowData) as Record<string, unknown>;
       const query: Record<string, unknown> = { ...advanced };
 
-      for (const [key, simpleFilter] of Object.entries(simple)) {
-        const existing = query[key];
+      for (const field of descriptor.fields) {
+        if (!field.simpleFilterKey) continue;
+        const value = interpolateTemplate(configField(config, field.key), rowData);
+        if (!value) continue;
+        const simpleFilter = { include: [value] };
+        const existing = query[field.simpleFilterKey];
         if (existing === undefined) {
-          query[key] = simpleFilter;
-        } else if (isIncludeFilter(existing) && isIncludeFilter(simpleFilter)) {
-          query[key] = mergeIncludeFilters(existing, simpleFilter);
+          query[field.simpleFilterKey] = simpleFilter;
+        } else if (isIncludeFilter(existing)) {
+          query[field.simpleFilterKey] = mergeIncludeFilters(existing, simpleFilter);
         }
         // Otherwise keep the advanced filter as-is.
       }
 
       if (Object.keys(query).length === 0) {
-        throw new Error('Find people requires at least one filter');
+        const emptyRule = descriptor.validation.rules.find(
+          (rule): rule is Extract<typeof rule, { kind: 'at-least-one' }> => rule.kind === 'at-least-one',
+        );
+        throw new Error(emptyRule?.message ?? 'Find people requires at least one filter');
       }
 
       return {
-        route: '/api/find-people',
+        route: descriptor.route,
         body: {
           query,
           pagination: { size: 1 },
@@ -338,48 +320,35 @@ export function buildProviderRequest(
 // ── Response formatting ───────────────────────────────────────────────────────
 
 function cleanMessage(value: unknown): string {
-  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
-  if (text.length <= MAX_MESSAGE_LENGTH) return text;
-  return `${text.slice(0, MAX_MESSAGE_LENGTH - 3)}...`;
+  return sanitizeErrorMessage(value, MAX_MESSAGE_LENGTH);
 }
 
 function responseRecord(data: unknown): Record<string, unknown> {
   return isPlainObject(data) ? data : {};
 }
 
-function serviceErrorMessage(data: unknown, fallback: string): string {
-  const record = responseRecord(data);
-  const rawError = cleanMessage(record.error);
-  const rawReason = cleanMessage(record.reason);
+function serviceErrorMessage(
+  response: { error: string | null; reason: string },
+  fallback: string,
+): string {
+  const rawError = cleanMessage(response.error);
+  const rawReason = cleanMessage(response.reason);
   return rawError || rawReason || fallback;
 }
 
-function formatLeadText(value: unknown): string {
-  const lead = isPlainObject(value) ? value : {};
-  const str = (key: string): string => {
-    const entry = lead[key];
-    return typeof entry === 'string' ? entry.trim() : '';
-  };
-  const firstName = str('firstName') || str('firstname');
-  const lastName = str('lastName') || str('lastname');
-  const fullName = str('fullName') || [firstName, lastName].filter(Boolean).join(' ');
-  const headline = str('headline');
-  const jobTitle = str('jobTitle') || str('lastJobTitle');
-  const companyName = str('companyName') || str('lastCompanyName');
-  const companyWebsite = str('companyWebsite') || str('lastCompanyWebsite');
-  const location = str('location') || str('address');
-  const profileUrl = str('profileUrl');
+function formatLeadText(lead: NormalizedLead): string {
+  const fullName = lead.fullName || [lead.firstName, lead.lastName].filter(Boolean).join(' ');
+  const titleLine = [fullName, lead.headline || lead.jobTitle].filter(Boolean).join(' — ');
 
   const lines: string[] = [];
-  const titleLine = [fullName, headline || jobTitle].filter(Boolean).join(' — ');
   if (titleLine) lines.push(titleLine);
-  if (companyName || companyWebsite) {
-    const namePart = companyName || companyWebsite;
-    const websitePart = companyName && companyWebsite ? ` (${companyWebsite})` : '';
+  if (lead.companyName || lead.companyWebsite) {
+    const namePart = lead.companyName || lead.companyWebsite;
+    const websitePart = lead.companyName && lead.companyWebsite ? ` (${lead.companyWebsite})` : '';
     lines.push(`Company: ${namePart}${websitePart}`);
   }
-  if (location) lines.push(`Location: ${location}`);
-  if (profileUrl) lines.push(`LinkedIn: ${profileUrl}`);
+  if (lead.location) lines.push(`Location: ${lead.location}`);
+  if (lead.profileUrl) lines.push(`LinkedIn: ${lead.profileUrl}`);
   return lines.join('\n');
 }
 
@@ -388,62 +357,58 @@ function formatLeadText(value: unknown): string {
  */
 export function formatProviderResponse(option: ProviderOption, data: unknown): string {
   const record = responseRecord(data);
+
   switch (option) {
-    case 'verify-email': {
-      const status = record.status;
-      return typeof status === 'string' && status ? status : 'service_error';
-    }
+    case 'verify-email':
+      return parseValidateEmailResponse(data).status;
 
     case 'find-email': {
-      if (record.status === 'found') {
-        const emails = Array.isArray(record.emails) ? record.emails : [];
-        const formatted = emails
-          .map((item: unknown) => {
-            if (typeof item === 'string') {
-              const email = item.trim();
-              return email ? `${email} + unknown` : '';
-            }
-            if (isPlainObject(item) && typeof item.email === 'string') {
-              const email = item.email.trim();
-              if (!email) return '';
-              const status = typeof item.status === 'string' && item.status ? item.status : 'unknown';
-              return `${email} + ${status}`;
-            }
-            return '';
+      const parsed = parseFindEmailResponse(data);
+      if (parsed.status === 'found') {
+        const formatted = parsed.emails
+          .map((candidate) => {
+            const email = candidate.email.trim();
+            if (!email) return '';
+            return `${email} + ${candidate.status || 'unknown'}`;
           })
           .filter((value: string) => value.length > 0)
           .join(', ');
         return formatted || 'not found';
       }
-      if (record.status === 'not_found') return 'not found';
+      if (parsed.status === 'not_found') return 'not found';
       if (record.status === 'service_error') {
-        throw new Error(serviceErrorMessage(record, 'Email provider service error'));
+        throw new Error(serviceErrorMessage(parsed, 'Email provider service error'));
       }
-      throw new Error(serviceErrorMessage(record, `Email provider error: ${cleanMessage(record.status) || 'unknown'}`));
+      throw new Error(
+        serviceErrorMessage(parsed, `Email provider error: ${cleanMessage(record.status) || 'unknown'}`),
+      );
     }
 
     case 'find-phone': {
-      if (record.status === 'found') {
-        const phones = Array.isArray(record.phones) ? record.phones : [];
-        const formatted = phones
-          .map((phone: unknown) => String(phone ?? '').trim())
+      const parsed = parseFindPhoneResponse(data);
+      if (parsed.status === 'found') {
+        const formatted = parsed.phones
+          .map((phone) => phone.trim())
           .filter(Boolean)
           .join(', ');
         return formatted || 'not found';
       }
-      if (record.status === 'not_found') return 'not found';
+      if (parsed.status === 'not_found') return 'not found';
       if (record.status === 'service_error') {
-        throw new Error(serviceErrorMessage(record, 'Phone provider service error'));
+        throw new Error(serviceErrorMessage(parsed, 'Phone provider service error'));
       }
-      throw new Error(serviceErrorMessage(record, `Phone provider error: ${cleanMessage(record.status) || 'unknown'}`));
+      throw new Error(
+        serviceErrorMessage(parsed, `Phone provider error: ${cleanMessage(record.status) || 'unknown'}`),
+      );
     }
 
     case 'find-people': {
-      if (Array.isArray(record.leads) && record.leads.length > 0) {
-        return formatLeadText(record.leads[0]) || 'not found';
+      const parsed = parseFindPeopleResponse(data);
+      if (parsed.leads.length > 0) {
+        return formatLeadText(parsed.leads[0]) || 'not found';
       }
       if (record.error) {
-        throw new Error(cleanMessage(record.error));
+        throw new Error(cleanMessage(parsed.error ?? record.error));
       }
       return 'not found';
     }
@@ -462,42 +427,10 @@ export async function executeProviderOption(
   deps: ProviderExecutionDeps = {},
 ): Promise<string> {
   const request = buildProviderRequest(config, row);
-  const fetchImpl = deps.fetchImpl ?? (typeof fetch !== 'undefined' ? fetch : undefined);
-  if (!fetchImpl) throw new Error('Fetch is not available in this environment');
-
-  const baseUrl = resolveProviderBaseUrl(deps.baseUrl);
-  let res: Response;
-  try {
-    res = await fetchImpl(`${baseUrl}${request.route}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(request.body),
-    });
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    throw new Error(cleanMessage(`Provider request failed: ${reason}`));
-  }
-
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const errorData = await res.json();
-      if (isPlainObject(errorData)) {
-        detail = cleanMessage(errorData.error || errorData.reason);
-      }
-    } catch {
-      // Non-JSON error bodies fall back to the status line only.
-    }
-    const statusLine = `Provider request failed (${res.status}${res.statusText ? ` ${res.statusText}` : ''})`;
-    throw new Error(cleanMessage(detail ? `${statusLine}: ${detail}` : statusLine));
-  }
-
-  let data: unknown;
-  try {
-    data = await res.json();
-  } catch {
-    throw new Error('Invalid response from provider service');
-  }
-
-  return formatProviderResponse(config.option, data);
+  const result = await postProviderRouteJson(request.route, request.body, {
+    fetchImpl: deps.fetchImpl,
+    baseUrl: deps.baseUrl,
+  });
+  if (result.error) throw new Error(cleanMessage(result.error));
+  return formatProviderResponse(config.option, result.data);
 }

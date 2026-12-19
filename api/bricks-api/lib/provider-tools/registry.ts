@@ -4,11 +4,14 @@ import {
     createIcypeasFindPeopleProvider,
     createIcypeasFindPhoneProvider,
 } from './icypeas-providers';
-import { createVerificationProviders } from './verification-providers';
+import { createVerificationProviders, type VerificationProviderDeps } from './verification-providers';
 import type {
     Env,
     ProviderRouteId,
     ProviderToolAvailability,
+    RouteInput,
+    RouteOutcome,
+    RouteProvider,
     UnavailableReason,
 } from './types';
 
@@ -18,12 +21,16 @@ export type RouteAvailability =
     | { available: true }
     | { available: false; reason: UnavailableReason };
 
+export interface DefaultRouteProviderDeps {
+    verification?: VerificationProviderDeps;
+}
+
 export function evaluateRouteAvailability(
     route: ProviderRouteId,
     providers: Array<{ isConfigured(env: Env): boolean }>,
     env: Env = process.env,
 ): RouteAvailability {
-    if (!isEnvFlagEnabled(env[ROUTE_FLAG_NAMES[route]])) {
+    if (!isRouteFlagEnabled(route, env)) {
         return { available: false, reason: 'route_disabled' };
     }
     if (!providers.some((provider) => provider.isConfigured(env))) {
@@ -32,18 +39,29 @@ export function evaluateRouteAvailability(
     return { available: true };
 }
 
-export function getDefaultRouteProviders(
-    route: ProviderRouteId,
-): Array<{ isConfigured(env: Env): boolean }> {
+export function isRouteFlagEnabled(route: ProviderRouteId, env: Env = process.env): boolean {
+    return isEnvFlagEnabled(env[ROUTE_FLAG_NAMES[route]]);
+}
+
+/**
+ * Single source of truth for each route's default provider list. The
+ * capability endpoint and every route handler read from this function so
+ * adding a provider only requires editing the registry (and the route
+ * definition's adapters when its response shape changes).
+ */
+export function getDefaultRouteProviders<R extends ProviderRouteId>(
+    route: R,
+    deps: DefaultRouteProviderDeps = {},
+): RouteProvider<RouteInput<R>, RouteOutcome<R>>[] {
     switch (route) {
         case 'find-people':
-            return [createIcypeasFindPeopleProvider()];
+            return [createIcypeasFindPeopleProvider()] as RouteProvider<RouteInput<R>, RouteOutcome<R>>[];
         case 'find-email':
-            return [createIcypeasFindEmailProvider()];
+            return [createIcypeasFindEmailProvider()] as RouteProvider<RouteInput<R>, RouteOutcome<R>>[];
         case 'find-phone':
-            return [createIcypeasFindPhoneProvider()];
+            return [createIcypeasFindPhoneProvider()] as RouteProvider<RouteInput<R>, RouteOutcome<R>>[];
         case 'verify-email':
-            return createVerificationProviders();
+            return createVerificationProviders(deps.verification) as RouteProvider<RouteInput<R>, RouteOutcome<R>>[];
     }
 }
 

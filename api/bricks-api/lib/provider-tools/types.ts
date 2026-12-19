@@ -2,6 +2,16 @@ export type Env = Record<string, string | undefined>;
 
 export type ProviderRouteId = 'find-people' | 'find-email' | 'find-phone' | 'verify-email';
 
+export interface RouteProviderTypes {
+    'find-people': { input: FindPeopleInput; outcome: FindPeopleOutcome };
+    'find-email': { input: FindEmailInput; outcome: FindEmailOutcome };
+    'find-phone': { input: FindPhoneInput; outcome: FindPhoneOutcome };
+    'verify-email': { input: string; outcome: ValidateEmailResponse };
+}
+
+export type RouteInput<R extends ProviderRouteId> = RouteProviderTypes[R]['input'];
+export type RouteOutcome<R extends ProviderRouteId> = RouteProviderTypes[R]['outcome'];
+
 export type UnavailableReason = 'route_disabled' | 'no_providers_configured';
 
 export interface RouteProvider<TInput, TResult> {
