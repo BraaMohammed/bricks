@@ -174,7 +174,7 @@ export const ModelSelector = ({
     if (isLiveProvider(provider)) {
       return providerModels.loading ? 'Loading live models...' : 'Select a model';
     }
-    
+
     return 'Select a model';
   };
 

@@ -139,23 +139,6 @@ export const AIAgentsModeEditor = () => {
       </CardHeader>
       <CardContent className="space-y-6">
 
-        {/* Backend provider status failure is relevant to the writer agent,
-            which resolves provider keys server-side. */}
-        {providerStatus.error && (
-          <p className="flex items-center justify-between gap-2 rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
-            <span className="break-words">
-              Backend provider status unavailable: {providerStatus.error}
-            </span>
-            <RetryNotice
-              onClick={() => void providerStatus.refresh()}
-              title="Retry provider status"
-              className="h-7 shrink-0 rounded-md border border-input bg-background px-3 font-mono text-[10px] text-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
-            >
-              Retry
-            </RetryNotice>
-          </p>
-        )}
-
         {/* Roleplay Agent toggle */}
         <div className="flex items-center justify-between rounded-md border p-3">
           <div className="space-y-0.5">
@@ -180,6 +163,23 @@ export const AIAgentsModeEditor = () => {
           onColumnClick={handleColumnClick}
           helpText="Click on a column to copy it, then paste it into the custom instructions below to inject row data:"
         />
+
+        {/* Backend provider status failure is relevant to the writer agent,
+            which resolves provider keys server-side. */}
+        {providerStatus.error && (
+          <p className="flex items-center justify-between gap-2 rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
+            <span className="break-words">
+              Backend provider status unavailable: {providerStatus.error}
+            </span>
+            <RetryNotice
+              onClick={() => void providerStatus.refresh()}
+              title="Retry provider status"
+              className="h-7 shrink-0 rounded-md border border-input bg-background px-3 font-mono text-[10px] text-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
+            >
+              Retry
+            </RetryNotice>
+          </p>
+        )}
 
         {/* Agent Configuration Cards */}
         <div className={`grid grid-cols-1 ${roleplayEnabled ? 'md:grid-cols-2' : ''} gap-4`}>
