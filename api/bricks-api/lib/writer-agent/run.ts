@@ -405,7 +405,11 @@ async function callReviewer(
   message: string,
   signal: AbortSignal,
 ): Promise<{ approved: boolean; score: number; feedback: string }> {
-  const prompt = buildRoleplayPrompt(config.roleplayInstructions, message);
+  const prompt = buildRoleplayPrompt(
+    config.roleplayInstructions,
+    message,
+    config.messageCreatorInstructions,
+  );
   const temperature = defaultTemperature(config.roleplayProvider);
   const raw = await chatCompletion({
     provider: config.roleplayProvider,
