@@ -169,8 +169,15 @@ function testWriterPromptPrecedenceRulesAndHistory(): void {
   assert.match(prompt, /If the user specifies a target word count or length/);
   assert.match(prompt, /aiming for the stated number rather than its lower bound, within about 10%/);
   assert.match(prompt, /never with repetition, restated asks, or filler/);
-  assert.match(prompt, /a longer word count never relaxes the 2-sentence opener limit/);
-  assert.match(prompt, /use distinct paragraphs for their problem, your proof, the concrete offer/);
+  assert.match(
+    prompt,
+    /explanatory paragraphs and transitions are allowed and the usual 2-sentence opener and removable-line limits are relaxed/,
+  );
+  assert.match(
+    prompt,
+    /still never relax the one-CTA\/single-ask rule, the no-repetition rule, the fact-lock rule, or the placeholder ban/,
+  );
+  assert.match(prompt, /Use distinct paragraphs for their problem, your proof, the concrete offer/);
   assert.match(prompt, /no bracketed placeholders such as "\[Your Name\]"/);
   assert.match(prompt, /State the ask only once and never repeat the request or call length in later lines\./);
   assert.match(prompt, /the same point repeated in different words/);
@@ -226,8 +233,14 @@ function testRoleplayPromptRubric(): void {
   assert.match(prompt, /directly quoted job titles/);
   assert.match(prompt, /fake greeting or a company name used as a person/);
   assert.match(prompt, /an opener longer than two sentences/);
-  assert.match(prompt, /a subject line that is not lowercase or that sells/);
-  assert.match(prompt, /capital letters at the start of lines, sentences, greetings, or the "subject:" label/);
+  assert.match(
+    prompt,
+    /a subject line that is not lowercase apart from proper names and company names, or that sells/,
+  );
+  assert.match(
+    prompt,
+    /capital letters at the start of lines, sentences, greetings, or the "subject:" label other than proper names and company names/,
+  );
   assert.match(prompt, /numbers converted from supplied digits to words/);
   assert.match(prompt, /an offer with ranges or missing a time-bound promise/);
   assert.match(prompt, /fails the text-message\/human test/);
@@ -253,19 +266,24 @@ function testRoleplayPromptRubric(): void {
   assert.match(prompt, /OVERRIDE ACCEPTANCE \(explicit long formal email requests\)/);
   assert.match(
     prompt,
-    /those instructions replace the default short-outreach style constraints/,
+    /relax ONLY the default short-outreach style and length constraints/,
   );
   assert.match(
     prompt,
-    /Approve \(approved=true, score 8 or higher\) when all of these hold/,
+    /All other content and formatting rules above still apply/,
   );
   assert.match(
     prompt,
-    /multi-sentence opening paragraphs, explanatory transitions, and expanded rationale are acceptable/,
+    /Approve it \(approved=true, score 8 or higher\) only when: \(a\)/,
   );
   assert.match(
     prompt,
-    /Reject only if \(a\)-\(d\) fail, if the ask or CTA is repeated, or if facts are invented or changed/,
+    /multi-sentence explanatory paragraphs, and explanatory transitions are expected and must not be rejected/,
+  );
+  assert.match(prompt, /no other rubric rule is violated/);
+  assert.match(
+    prompt,
+    /Reject if any of \(a\)-\(e\) fails, or if the ask or CTA is repeated\./,
   );
   assert.match(prompt, /bracketed placeholders such as "\[Your Name\]"; a message/);
   assert.match(prompt, /Writer's user instructions \(context data/);
