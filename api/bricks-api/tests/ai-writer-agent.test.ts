@@ -163,7 +163,7 @@ function testWriterPromptPrecedenceRulesAndHistory(): void {
   );
   assert.match(prompt, /I will do X in Y time or Z/);
   assert.match(prompt, /If the user specifies a target word count or length/);
-  assert.match(prompt, /meet that target closely, within about 10%/);
+  assert.match(prompt, /aiming for the stated number rather than its lower bound, within about 10%/);
   assert.match(prompt, /never with repetition, restated asks, or filler/);
   assert.match(prompt, /a longer word count never relaxes the 2-sentence opener limit/);
   assert.match(prompt, /use distinct paragraphs for their problem, your proof, the concrete offer/);
@@ -244,23 +244,24 @@ function testRoleplayPromptRubric(): void {
     prompt,
     /treat a word count as met when it is within about 10% of the stated target/,
   );
+  assert.match(prompt, /OVERRIDE ACCEPTANCE \(explicit long formal email requests\)/);
   assert.match(
     prompt,
-    /A longer requested word count never relaxes the 2-sentence opener limit/,
+    /those instructions replace the default short-outreach style constraints/,
   );
   assert.match(
     prompt,
-    /formal multi-sentence paragraphs and explanatory elaboration that supports the offer or proof are expected/,
+    /Approve \(approved=true, score 8 or higher\) when all of these hold/,
   );
   assert.match(
     prompt,
-    /ban on bracketed placeholders such as "\[Your Name\]"/,
+    /multi-sentence opening paragraphs, explanatory transitions, and expanded rationale are acceptable/,
+  );
+  assert.match(
+    prompt,
+    /Reject only if \(a\)-\(d\) fail, if the ask or CTA is repeated, or if facts are invented or changed/,
   );
   assert.match(prompt, /bracketed placeholders such as "\[Your Name\]"; a message/);
-  assert.match(
-    prompt,
-    /including repeated points or repeated asks in different words/,
-  );
   assert.match(prompt, /Writer's user instructions \(context data/);
   const withWriterInstructions = buildRoleplayPrompt(
     '  Lead is VP Ops at {Company}.  ',
