@@ -156,13 +156,6 @@ export const AIAgentsModeEditor = () => {
           </p>
         )}
 
-        {/* Available columns */}
-        <ColumnBadges
-          headers={headers}
-          onColumnClick={handleColumnClick}
-          helpText="Click on a column to copy it, then paste it into the custom instructions below to inject row data:"
-        />
-
         {/* Roleplay Agent toggle */}
         <div className="flex items-center justify-between rounded-md border p-3">
           <div className="space-y-0.5">
@@ -180,6 +173,13 @@ export const AIAgentsModeEditor = () => {
             }}
           />
         </div>
+
+        {/* Available columns */}
+        <ColumnBadges
+          headers={headers}
+          onColumnClick={handleColumnClick}
+          helpText="Click on a column to copy it, then paste it into the custom instructions below to inject row data:"
+        />
 
         {/* Agent Configuration Cards */}
         <div className={`grid grid-cols-1 ${roleplayEnabled ? 'md:grid-cols-2' : ''} gap-4`}>
