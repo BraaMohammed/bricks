@@ -122,6 +122,40 @@ function testWriterPromptPrecedenceRulesAndHistory(): void {
     prompt,
     /Opener or rapport: optional; apply the rapport priority above and otherwise omit\./,
   );
+  assert.match(
+    prompt,
+    /never start a message, paragraph, or line with "btw"/i,
+  );
+  assert.match(prompt, /Use "btw" only as a trailing aside after a proof clause/);
+  assert.match(prompt, /2 to 6 words/);
+  assert.match(prompt, /curiosity and plausible deniability/);
+  assert.match(prompt, /Never put your achievement, metrics, or a pitch in the subject/);
+  assert.match(
+    prompt,
+    /Every line must earn its place and drive the reader to the next line\./,
+  );
+  assert.match(
+    prompt,
+    /If a line can be removed without breaking the flow, delete or rewrite it\./,
+  );
+  assert.match(prompt, /Preserve every number, unit, and noun exactly/);
+  assert.match(prompt, /never change "clients" to "accounts"/);
+  assert.match(prompt, /Never invent, guess, embellish, or add operational details/);
+  assert.match(prompt, /Do not praise your own proof or achievement/);
+  assert.match(
+    prompt,
+    /Never quote a bio, headline, job title, role name, or job-posting phrase verbatim/,
+  );
+  assert.match(prompt, /Never use a company name as a person/);
+  assert.match(
+    prompt,
+    /For email, always include a subject line\. For DM\/SMS, do not include a subject line\./,
+  );
+  assert.match(prompt, /I will do X in Y time or Z/);
+  assert.match(prompt, /Never use vague asks such as "would you be interested"/);
+  assert.match(prompt, /Speak as one person using "I", not "we"\./);
+  assert.match(prompt, /text-message test/);
+  assert.match(prompt, /no corporate signals such as "Hope this finds you well"/);
 
   const firstAttempt = buildWriterPrompt('   ', []);
   assert.match(firstAttempt, /No additional instructions\./);
@@ -162,6 +196,15 @@ function testRoleplayPromptRubric(): void {
     prompt,
     /vague verbs such as helps, empowers, unlocks, streamlines, and specializes in\./,
   );
+  assert.match(prompt, /missing, long, generic, or achievement-dump subject line/);
+  assert.match(prompt, /starting a message, paragraph, or line with "btw"/);
+  assert.match(prompt, /standalone, filler, or removable line/);
+  assert.match(prompt, /self-praise or praise not aimed at the lead/);
+  assert.match(prompt, /dropped or changed numbers\/nouns/);
+  assert.match(prompt, /directly quoted job titles/);
+  assert.match(prompt, /fake greeting or company name used as a person/);
+  assert.match(prompt, /corporate or AI-slop voice/);
+  assert.match(prompt, /no concrete offer or value/);
   assert.ok(prompt.includes('  Lead is VP Ops at {Company}.  '));
   assert.match(
     prompt,
