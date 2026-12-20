@@ -132,6 +132,9 @@ function testWriterPromptPrecedenceRulesAndHistory(): void {
   assert.match(prompt, /Never put your achievement, metrics, or a pitch in the subject/);
   assert.match(prompt, /\{FirstName\}, a thought on your outbound/);
   assert.doesNotMatch(prompt, /\{FirstName\} —/);
+  assert.match(prompt, /Write the label in lowercase exactly as "subject:"/);
+  assert.match(prompt, /every word is lowercase including the first word of every line, sentence, greeting, and CTA/);
+  assert.match(prompt, /Write "hey", "hi", "you're", "reply", and "subject:" in lowercase/);
   assert.match(prompt, /Personal opener \(optional; use only when you have a true, specific observation/);
   assert.match(
     prompt,
@@ -142,6 +145,7 @@ function testWriterPromptPrecedenceRulesAndHistory(): void {
     /If a line can be removed without breaking the flow, delete or rewrite it\./,
   );
   assert.match(prompt, /Preserve every number, unit, and noun exactly/);
+  assert.match(prompt, /keep supplied digits as digits \(write "5", not "five"\)/);
   assert.match(prompt, /never change "clients" to "accounts"/);
   assert.match(prompt, /Never invent, guess, embellish, or add operational details/);
   assert.match(
@@ -223,6 +227,8 @@ function testRoleplayPromptRubric(): void {
   assert.match(prompt, /fake greeting or a company name used as a person/);
   assert.match(prompt, /an opener longer than two sentences/);
   assert.match(prompt, /a subject line that is not lowercase or that sells/);
+  assert.match(prompt, /capital letters at the start of lines, sentences, greetings, or the "subject:" label/);
+  assert.match(prompt, /numbers converted from supplied digits to words/);
   assert.match(prompt, /an offer with ranges or missing a time-bound promise/);
   assert.match(prompt, /fails the text-message\/human test/);
   assert.match(prompt, /corporate or AI-slop voice/);
