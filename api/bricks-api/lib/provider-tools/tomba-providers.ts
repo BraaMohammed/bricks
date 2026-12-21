@@ -22,7 +22,6 @@ const TOMBA_API_KEY_ENV = 'TOMBA_API_KEY';
 const TOMBA_SECRET_KEY_ENV = 'TOMBA_SECRET_KEY';
 
 export interface TombaProviderDeps {
-    client?: TombaClient;
     clientDeps?: Omit<TombaClientDeps, 'apiKey' | 'secretKey'>;
 }
 
@@ -41,7 +40,7 @@ function requireTombaCredentials(env: Env): TombaCredentials {
 }
 
 function resolveClient(credentials: TombaCredentials, deps: TombaProviderDeps): TombaClient {
-    return deps.client ?? createTombaClient({ ...deps.clientDeps, ...credentials });
+    return createTombaClient({ ...deps.clientDeps, ...credentials });
 }
 
 function sanitizeProviderError(error: unknown, env: Env): Error {

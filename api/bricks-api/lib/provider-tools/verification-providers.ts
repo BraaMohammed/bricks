@@ -1,7 +1,6 @@
 import { readNonEmptyEnv } from './env';
 import type { IcypeasClient } from './icypeas-client';
 import { createIcypeasVerifyEmailProvider } from './icypeas-providers';
-import type { TombaClient } from './tomba-client';
 import { createTombaVerifyEmailProvider } from './tomba-providers';
 import type { Env, RouteProvider, ValidateEmailResponse } from './types';
 
@@ -499,7 +498,6 @@ export interface VerificationProviderDeps {
     fetch?: typeof fetch;
     sleep?: (ms: number) => Promise<void>;
     icypeasClient?: IcypeasClient;
-    tombaClient?: TombaClient;
 }
 
 function requireEnvValue(env: Env, key: string): string {
@@ -520,7 +518,6 @@ export function createVerificationProviders(
         },
     });
     const tombaProvider = createTombaVerifyEmailProvider({
-        client: deps.tombaClient,
         clientDeps: {
             ...(deps.fetch ? { fetch: deps.fetch } : {}),
         },
