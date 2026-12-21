@@ -1,6 +1,10 @@
-import { redactSecret } from './env';
-import { truncateErrorMessage } from './errors';
-import { utf8ByteLength } from './http';
+import { truncateText } from './errors';
+import {
+    firstString,
+    isRecord,
+    readBoundedJsonResponse,
+    sanitizeProviderErrorMessage,
+} from './provider-client-utils';
 import type {
     EmailCandidate,
     FindEmailInput,
@@ -11,23 +15,26 @@ import type {
 } from './types';
 
 export const TOMBA_API_BASE_URL = 'https://api.tomba.io/v1';
+export const TOMBA_DEFAULT_REQUEST_TIMEOUT_MS = 45000;
+export const TOMBA_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 45000;
 const MAX_RETURNED_RESULTS = 25;
 const MAX_EMAIL_LENGTH = 320;
 const MAX_CERTAINTY_LENGTH = 64;
 const MAX_PHONE_LENGTH = 1000;
 const MAX_STATUS_LABEL_LENGTH = 80;
-export const TOMBA_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 export type TombaVerifyEmailResult = {
     status: 'valid' | 'invalid' | 'catch_all';
     reason: string;
 };
 
-export interface TombaClientDeps {
+export interface TombaCredentials {
     apiKey: string;
     secretKey: string;
+}
+
+export interface TombaClientDeps extends TombaCredentials {
     fetch?: typeof fetch;
     requestTimeoutMs?: number;
 }
@@ -39,7 +46,7 @@ export interface TombaClient {
 }
 
 const DOMAIN_HOSTNAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
-const LINKEDIN_PROFILE_URL_PATTERN = /^(?:https?:\/\/)?(?:www\.)?linkedin\.com(?::\d+)?(?:[/?#]|$)/i;
+const LINKEDIN_PROFILE_URL_PATTERN = /^(?:https?:\/\/)?(?:www\.)?linkedin\.com\/in\/[^/?#\s]+(?:[/?#]|$)/i;
 
 const FIND_EMAIL_STATUS: ReadonlyMap<string, NormalizedEmailStatus> = new Map([
     ['valid', 'verified'],
@@ -47,21 +54,6 @@ const FIND_EMAIL_STATUS: ReadonlyMap<string, NormalizedEmailStatus> = new Map([
     ['invalid', 'invalid'],
     ['unknown', 'risky'],
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function firstString(...values: unknown[]): string | undefined {
-    for (const value of values) {
-        if (typeof value === 'string' && value.trim().length > 0) return value.trim();
-    }
-    return undefined;
-}
-
-function truncate(value: string, maxLength: number): string {
-    return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value;
-}
 
 function normalizeDomainHostname(value: string): string | undefined {
     let candidate = value.trim();
@@ -103,9 +95,9 @@ function mapFindEmailResponse(body: Record<string, unknown>): FindEmailOutcome {
     const verification = isRecord(data.verification) ? data.verification : undefined;
     const rawStatus = typeof verification?.status === 'string' ? verification.status.trim() : '';
     const candidate: EmailCandidate = {
-        email: truncate(email, MAX_EMAIL_LENGTH),
+        email: truncateText(email, MAX_EMAIL_LENGTH),
         status: FIND_EMAIL_STATUS.get(rawStatus) ?? 'unknown',
-        certainty: truncate(rawStatus, MAX_CERTAINTY_LENGTH),
+        certainty: truncateText(rawStatus, MAX_CERTAINTY_LENGTH),
     };
     return { emails: [candidate], status: 'found', reason: 'found' };
 }
@@ -118,15 +110,11 @@ function mapVerifyEmailResponse(body: Record<string, unknown>): TombaVerifyEmail
     const status = typeof emailData.status === 'string' ? emailData.status.trim() : '';
     if (!status) throw new Error('Tomba malformed response: missing email status');
 
-    if (status === 'accept_all' || emailData.accept_all === true) {
-        return { status: 'catch_all', reason: 'catch_all_domain' };
-    }
-    if (status === 'disposable' || emailData.disposable === true) {
-        return { status: 'invalid', reason: 'disposable_email' };
-    }
     if (status === 'valid') return { status: 'valid', reason: 'valid' };
+    if (status === 'accept_all') return { status: 'catch_all', reason: 'catch_all_domain' };
     if (status === 'invalid') return { status: 'invalid', reason: 'invalid' };
-    throw new Error(`Tomba: uncertain result — status=${truncate(status, MAX_STATUS_LABEL_LENGTH)}`);
+    if (status === 'disposable') return { status: 'invalid', reason: 'disposable_email' };
+    throw new Error(`Tomba: uncertain result — status=${truncateText(status, MAX_STATUS_LABEL_LENGTH)}`);
 }
 
 function isLinkedinProfileUrl(value: string): boolean {
@@ -149,16 +137,15 @@ function buildFindPhoneQuery(input: FindPhoneInput): URLSearchParams {
 }
 
 function extractTombaPhones(data: unknown): string[] | undefined {
-    const entries = Array.isArray(data) ? data : isRecord(data) ? [data] : undefined;
-    if (!entries) return undefined;
+    if (!Array.isArray(data)) return undefined;
     const phones: string[] = [];
-    for (const entry of entries) {
+    for (const entry of data) {
         if (phones.length >= MAX_RETURNED_RESULTS) break;
         if (!isRecord(entry)) continue;
         if (entry.valid === false) continue;
         const phone = firstString(entry.e164_format, entry.intl_format, entry.local_format);
         if (!phone) continue;
-        phones.push(truncate(phone, MAX_PHONE_LENGTH));
+        phones.push(truncateText(phone, MAX_PHONE_LENGTH));
     }
     return phones;
 }
@@ -190,118 +177,77 @@ function formatTombaHttpError(status: number, body: unknown): string {
         return `Tomba quota exceeded (${status})`;
     }
     if (status === 408 || /timeout/i.test(lowerType)) {
-        return `Tomba verification timed out (${status})`;
+        return `Tomba request timed out (${status})`;
     }
     const detail = [type, message].filter(Boolean).join(': ');
     return detail ? `Tomba error: ${detail}` : `Tomba HTTP ${status}`;
 }
 
-function sanitizeError(error: unknown, apiKey: string, secretKey: string): Error {
-    const raw = error instanceof Error ? error.message : String(error);
-    const redacted = redactSecret(redactSecret(raw || 'Tomba request failed', apiKey), secretKey);
-    return new Error(truncateErrorMessage(redacted));
-}
-
-function declaredContentLength(response: Response): number | undefined {
-    const headers = (response as { headers?: unknown }).headers;
-    let raw: string | null = null;
-    if (headers && typeof (headers as Headers).get === 'function') {
-        raw = (headers as Headers).get('content-length');
-    } else if (headers && typeof headers === 'object') {
-        const record = headers as Record<string, unknown>;
-        const key = Object.keys(record).find((name) => name.toLowerCase() === 'content-length');
-        if (key) raw = String(record[key]);
-    }
-    if (!raw) return undefined;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
-}
-
-async function tryReadJson(response: Response): Promise<unknown> {
-    const declared = declaredContentLength(response);
-    if (declared !== undefined && declared > TOMBA_MAX_RESPONSE_BYTES) {
-        throw new Error('Tomba response exceeds maximum size');
-    }
-    if (typeof response.text === 'function') {
-        let text: string;
-        try {
-            text = await response.text();
-        } catch {
-            return undefined;
-        }
-        if (utf8ByteLength(text) > TOMBA_MAX_RESPONSE_BYTES) {
-            throw new Error('Tomba response exceeds maximum size');
-        }
-        try {
-            return JSON.parse(text);
-        } catch {
-            return undefined;
-        }
-    }
-    if (typeof response.json === 'function') {
-        try {
-            return await response.json();
-        } catch {
-            return undefined;
-        }
-    }
-    return undefined;
+function sanitizeError(error: unknown, credentials: TombaCredentials): Error {
+    return sanitizeProviderErrorMessage(error, 'Tomba request failed', [
+        credentials.apiKey,
+        credentials.secretKey,
+    ]);
 }
 
 export function createTombaClient(deps: TombaClientDeps): TombaClient {
-    const apiKey = deps.apiKey.trim();
-    const secretKey = deps.secretKey.trim();
-    if (!apiKey) throw new Error('TOMBA_API_KEY is not configured');
-    if (!secretKey) throw new Error('TOMBA_SECRET_KEY is not configured');
+    const credentials: TombaCredentials = {
+        apiKey: deps.apiKey.trim(),
+        secretKey: deps.secretKey.trim(),
+    };
+    if (!credentials.apiKey) throw new Error('TOMBA_API_KEY is not configured');
+    if (!credentials.secretKey) throw new Error('TOMBA_SECRET_KEY is not configured');
 
     const fetchImpl: typeof fetch = deps.fetch
         ?? ((input, init) => globalThis.fetch(input, init));
-    const requestTimeoutMs = deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const requestTimeoutMs = deps.requestTimeoutMs ?? TOMBA_DEFAULT_REQUEST_TIMEOUT_MS;
 
     async function request(path: string, query: URLSearchParams): Promise<Record<string, unknown>> {
+        const url = `${TOMBA_API_BASE_URL}${path}?${query.toString()}`;
+        let response: Response;
         try {
-            const url = `${TOMBA_API_BASE_URL}${path}?${query.toString()}`;
-            let response: Response;
-            try {
-                response = await fetchImpl(url, {
-                    method: 'GET',
-                    headers: {
-                        'X-Tomba-Key': apiKey,
-                        'X-Tomba-Secret': secretKey,
-                    },
-                    signal: AbortSignal.timeout(requestTimeoutMs),
-                });
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
-                const isTimeout = error instanceof Error && (
-                    error.name === 'TimeoutError'
-                    || error.name === 'AbortError'
-                    || /timeout|timed out|aborted due to timeout/i.test(message)
-                );
-                if (isTimeout) throw new Error('Tomba request timed out');
-                throw new Error(`Tomba network error: ${message || 'request failed'}`);
-            }
-
-            const status = typeof response.status === 'number' ? response.status : 200;
-            const ok = typeof response.ok === 'boolean'
-                ? response.ok
-                : status >= 200 && status < 300;
-            if (!ok) {
-                const errorBody = await tryReadJson(response);
-                throw new Error(formatTombaHttpError(status, errorBody));
-            }
-
-            const data = await tryReadJson(response);
-            if (!isRecord(data)) throw new Error('Tomba malformed response');
-            return data;
+            response = await fetchImpl(url, {
+                method: 'GET',
+                headers: {
+                    'X-Tomba-Key': credentials.apiKey,
+                    'X-Tomba-Secret': credentials.secretKey,
+                },
+                signal: AbortSignal.timeout(requestTimeoutMs),
+            });
         } catch (error) {
-            throw sanitizeError(error, apiKey, secretKey);
+            const message = error instanceof Error ? error.message : String(error);
+            const isTimeout = error instanceof Error && (
+                error.name === 'TimeoutError'
+                || error.name === 'AbortError'
+                || /timeout|timed out|aborted due to timeout/i.test(message)
+            );
+            if (isTimeout) throw new Error('Tomba request timed out');
+            throw new Error(`Tomba network error: ${message || 'request failed'}`);
         }
+
+        const status = typeof response.status === 'number' ? response.status : 200;
+        const ok = typeof response.ok === 'boolean'
+            ? response.ok
+            : status >= 200 && status < 300;
+        if (!ok) {
+            const errorBody = await readBoundedJsonResponse(response, {
+                maxBytes: TOMBA_MAX_RESPONSE_BYTES,
+                providerLabel: 'Tomba',
+            });
+            throw new Error(formatTombaHttpError(status, errorBody));
+        }
+
+        const data = await readBoundedJsonResponse(response, {
+            maxBytes: TOMBA_MAX_RESPONSE_BYTES,
+            providerLabel: 'Tomba',
+        });
+        if (!isRecord(data)) throw new Error('Tomba malformed response');
+        return data;
     }
 
     function sanitized<T>(operation: () => Promise<T>): Promise<T> {
         return operation().catch((error) => {
-            throw sanitizeError(error, apiKey, secretKey);
+            throw sanitizeError(error, credentials);
         });
     }
 

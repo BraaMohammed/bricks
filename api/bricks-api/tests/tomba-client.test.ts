@@ -1,79 +1,22 @@
-import { describe, it } from 'node:test';
+﻿import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
   createTombaClient,
   TOMBA_API_BASE_URL,
+  TOMBA_DEFAULT_REQUEST_TIMEOUT_MS,
   TOMBA_MAX_RESPONSE_BYTES,
-  type TombaClient,
   type TombaClientDeps,
 } from '../lib/provider-tools/tomba-client';
-import {
-  createTombaFindEmailProvider,
-  createTombaFindPhoneProvider,
-  createTombaVerifyEmailProvider,
-  isTombaConfigured,
-  TOMBA_PROVIDER_NAME,
-  type TombaProviderDeps,
-} from '../lib/provider-tools/tomba-providers';
-import {
-  createIcypeasFindEmailProvider,
-  createIcypeasFindPhoneProvider,
-} from '../lib/provider-tools/icypeas-providers';
-import type { IcypeasClient } from '../lib/provider-tools/icypeas-client';
-import {
-  getDefaultRouteProviders,
-  getProviderToolAvailability,
-} from '../lib/provider-tools/registry';
-import { createVerificationProviders } from '../lib/provider-tools/verification-providers';
-import { runProviderWaterfall } from '../lib/provider-tools/waterfall';
 import type { NormalizedEmailStatus } from '../lib/provider-tools/types';
+import {
+  json,
+  scriptedFetch,
+  type RecordedRequest,
+} from './provider-test-helpers';
 
 const TEST_KEY = 'tomba-test-key-12345';
 const TEST_SECRET = 'tomba-test-secret-67890';
-
-interface RecordedRequest {
-  url: string;
-  method: string;
-  headers: Record<string, string>;
-  body: unknown;
-}
-
-type Responder = (request: RecordedRequest) => Response | Promise<Response>;
-
-function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
-
-function record(url: unknown, init?: RequestInit): RecordedRequest {
-  const headers: Record<string, string> = {};
-  if (init?.headers && typeof init.headers === 'object' && !Array.isArray(init.headers)) {
-    for (const [key, value] of Object.entries(init.headers as Record<string, string>)) {
-      headers[key.toLowerCase()] = String(value);
-    }
-  }
-  return {
-    url: String(url),
-    method: init?.method ?? 'GET',
-    headers,
-    body: undefined,
-  };
-}
-
-function scriptedFetch(responders: Responder[]) {
-  const requests: RecordedRequest[] = [];
-  const fetchFn = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const request = record(url, init);
-    requests.push(request);
-    const responder = responders[requests.length - 1] ?? responders[responders.length - 1];
-    if (!responder) throw new Error(`Unexpected fetch call: ${request.url}`);
-    return responder(request);
-  };
-  return { fetchFn: fetchFn as unknown as typeof fetch, requests };
-}
 
 function tombaDeps(
   fetchFn: typeof fetch,
@@ -101,7 +44,6 @@ function assertNoSecrets(message: string) {
   assert.equal(message.includes(TEST_KEY), false);
   assert.equal(message.includes(TEST_SECRET), false);
 }
-
 describe('Tomba client findEmail', () => {
   it('calls GET /email-finder with auth headers, domain, and first/last names', async () => {
     const { fetchFn, requests } = scriptedFetch([
@@ -329,11 +271,6 @@ describe('Tomba client verifyEmail', () => {
         expected: { status: 'catch_all', reason: 'catch_all_domain' },
       },
       {
-        label: 'accept_all flag',
-        emailData: { status: 'valid', accept_all: true },
-        expected: { status: 'catch_all', reason: 'catch_all_domain' },
-      },
-      {
         label: 'status invalid',
         emailData: { status: 'invalid' },
         expected: { status: 'invalid', reason: 'invalid' },
@@ -341,11 +278,6 @@ describe('Tomba client verifyEmail', () => {
       {
         label: 'status disposable',
         emailData: { status: 'disposable' },
-        expected: { status: 'invalid', reason: 'disposable_email' },
-      },
-      {
-        label: 'disposable flag',
-        emailData: { status: 'valid', disposable: true },
         expected: { status: 'invalid', reason: 'disposable_email' },
       },
     ];
@@ -358,13 +290,18 @@ describe('Tomba client verifyEmail', () => {
     }
   });
 
-  it('throws an uncertain error for unknown or unrecognized statuses', async () => {
-    for (const status of ['unknown', 'mystery']) {
-      const { fetchFn } = scriptedFetch([() => json({ data: { email: { status } } })]);
+  it('throws an uncertain error for unknown or unrecognized statuses regardless of boolean flags', async () => {
+    for (const emailData of [
+      { status: 'unknown' },
+      { status: 'unknown', accept_all: true },
+      { status: 'unknown', disposable: true },
+      { status: 'mystery' },
+    ]) {
+      const { fetchFn } = scriptedFetch([() => json({ data: { email: emailData } })]);
       const client = createTombaClient(tombaDeps(fetchFn));
       await assert.rejects(
         () => client.verifyEmail('ada@acme.com'),
-        new RegExp(`Tomba: uncertain result — status=${status}`),
+        new RegExp(`Tomba: uncertain result — status=${emailData.status}`),
       );
     }
   });
@@ -438,10 +375,14 @@ describe('Tomba client findPhone', () => {
     }
   });
 
-  it('throws for non-LinkedIn profile URLs and missing identifiers', async () => {
+  it('throws for non-LinkedIn or non-profile URLs and missing identifiers', async () => {
     for (const input of [
       { profileUrl: 'https://example.com/in/ada' },
       { profileUrl: 'https://linkedin.com.evil.example/in/ada' },
+      { profileUrl: 'https://linkedin.com' },
+      { profileUrl: 'https://www.linkedin.com/' },
+      { profileUrl: 'https://www.linkedin.com/company/acme' },
+      { profileUrl: 'linkedin.com/in/' },
       {},
     ]) {
       const { fetchFn } = scriptedFetch([() => json({ data: [] })]);
@@ -479,17 +420,7 @@ describe('Tomba client findPhone', () => {
     });
   });
 
-  it('handles a single phone object defensively and returns not_found for empty results', async () => {
-    const single = scriptedFetch([
-      () => json({ data: { valid: true, e164_format: '+15551234567' } }),
-    ]);
-    const singleClient = createTombaClient(tombaDeps(single.fetchFn));
-    assert.deepEqual(await singleClient.findPhone({ email: 'ada@acme.com' }), {
-      phones: ['+15551234567'],
-      status: 'found',
-      reason: 'found',
-    });
-
+  it('returns not_found for empty or all-invalid phone results', async () => {
     for (const data of [[], [{ valid: false, e164_format: '+15551234567' }], [{}]]) {
       const { fetchFn } = scriptedFetch([() => json({ data })]);
       const client = createTombaClient(tombaDeps(fetchFn));
@@ -518,7 +449,7 @@ describe('Tomba client findPhone', () => {
   });
 
   it('rejects malformed data payloads', async () => {
-    for (const body of [{}, { data: null }, { data: 'nope' }]) {
+    for (const body of [{}, { data: null }, { data: 'nope' }, { data: { valid: true, e164_format: '+15551234567' } }]) {
       const { fetchFn } = scriptedFetch([() => json(body)]);
       const client = createTombaClient(tombaDeps(fetchFn));
       await assert.rejects(
@@ -555,12 +486,12 @@ describe('Tomba client error handling and sanitization', () => {
     await expectHttpError(
       401,
       { errors: { type: 'AuthenticationException', message: 'Invalid credentials', code: 401 } },
-      /401.*TOMBA_API_KEY.*TOMBA_SECRET_KEY|TOMBA_API_KEY.*TOMBA_SECRET_KEY/,
+      /Tomba authentication failed \(401\).*TOMBA_API_KEY.*TOMBA_SECRET_KEY/,
     );
     await expectHttpError(
       400,
       { errors: { type: 'AuthenticationException', message: 'Unauthenticated', code: 400 } },
-      /TOMBA_API_KEY/,
+      /Tomba authentication failed \(400\).*TOMBA_API_KEY.*TOMBA_SECRET_KEY/,
     );
   });
 
@@ -573,7 +504,7 @@ describe('Tomba client error handling and sanitization', () => {
     await expectHttpError(
       408,
       { errors: { type: 'TimeoutException', message: 'Verification timed out', code: 408 } },
-      /timed out/i,
+      /Tomba request timed out \(408\)/,
     );
     await expectHttpError(
       429,
@@ -735,7 +666,27 @@ describe('Tomba client error handling and sanitization', () => {
     assert.equal(jsonParsed, false);
   });
 
+  it('bounds streamed responses instead of buffering past the limit', async () => {
+    let chunksRead = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksRead += 1;
+        controller.enqueue(new Uint8Array(512 * 1024));
+        if (chunksRead >= 10) controller.close();
+      },
+    });
+    const { fetchFn } = scriptedFetch([
+      () => new Response(stream, { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    ]);
+    await assert.rejects(
+      () => createTombaClient(tombaDeps(fetchFn)).verifyEmail('ada@acme.com'),
+      /response exceeds maximum size/i,
+    );
+    assert.ok(chunksRead <= 6, `read ${chunksRead} chunks before rejecting`);
+  });
+
   it('requires both non-empty trimmed credentials to construct a client', () => {
+    assert.equal(TOMBA_DEFAULT_REQUEST_TIMEOUT_MS, 45000);
     assert.throws(
       () => createTombaClient({ apiKey: '   ', secretKey: 'secret' }),
       /TOMBA_API_KEY/,
@@ -744,361 +695,5 @@ describe('Tomba client error handling and sanitization', () => {
       () => createTombaClient({ apiKey: 'key', secretKey: '   ' }),
       /TOMBA_SECRET_KEY/,
     );
-  });
-});
-
-describe('Tomba provider wrappers', () => {
-  it('requires both trimmed TOMBA_API_KEY and TOMBA_SECRET_KEY', () => {
-    assert.equal(isTombaConfigured({}), false);
-    assert.equal(isTombaConfigured({ TOMBA_API_KEY: ' key ' }), false);
-    assert.equal(isTombaConfigured({ TOMBA_SECRET_KEY: ' secret ' }), false);
-    assert.equal(isTombaConfigured({ TOMBA_API_KEY: '   ', TOMBA_SECRET_KEY: 'secret' }), false);
-    assert.equal(isTombaConfigured({ TOMBA_API_KEY: 'key', TOMBA_SECRET_KEY: '   ' }), false);
-    assert.equal(
-      isTombaConfigured({ TOMBA_API_KEY: '  key  ', TOMBA_SECRET_KEY: '  secret  ' }),
-      true,
-    );
-  });
-
-  it('exposes the tomba provider name for all wrappers', () => {
-    assert.equal(TOMBA_PROVIDER_NAME, 'tomba');
-    assert.equal(createTombaVerifyEmailProvider().name, 'tomba');
-    assert.equal(createTombaFindEmailProvider().name, 'tomba');
-    assert.equal(createTombaFindPhoneProvider().name, 'tomba');
-  });
-
-  it('uses trimmed credentials at run time and returns not_found for empty phone data', async () => {
-    const { fetchFn, requests } = scriptedFetch([() => json({ data: [] })]);
-    const phone = createTombaFindPhoneProvider({ clientDeps: { fetch: fetchFn } });
-    const result = await phone.run(
-      { email: 'ada@acme.com' },
-      { TOMBA_API_KEY: '  trimmed-key  ', TOMBA_SECRET_KEY: '  trimmed-secret  ' },
-    );
-    assert.deepEqual(result, { phones: [], status: 'not_found', reason: 'not_found' });
-    assert.equal(requests[0].headers['x-tomba-key'], 'trimmed-key');
-    assert.equal(requests[0].headers['x-tomba-secret'], 'trimmed-secret');
-  });
-
-  it('runs verify and find-email wrappers through the client', async () => {
-    const { fetchFn, requests } = scriptedFetch([
-      () => json({ data: { email: { status: 'valid' } } }),
-      () => json({ data: { email: 'ada@acme.com', verification: { status: 'accept_all' } } }),
-    ]);
-    const deps: TombaProviderDeps = { clientDeps: { fetch: fetchFn } };
-    const env = { TOMBA_API_KEY: TEST_KEY, TOMBA_SECRET_KEY: TEST_SECRET };
-    const verify = createTombaVerifyEmailProvider(deps);
-    const email = createTombaFindEmailProvider(deps);
-
-    assert.deepEqual(await verify.run('ada@acme.com', env), {
-      email: 'ada@acme.com',
-      status: 'valid',
-      service: 'tomba',
-      reason: 'valid',
-      error: null,
-    });
-    assert.deepEqual(
-      await email.run({ firstname: 'Ada', domainOrCompany: 'acme.com' }, env),
-      {
-        emails: [{ email: 'ada@acme.com', status: 'catch_all', certainty: 'accept_all' }],
-        status: 'found',
-        reason: 'found',
-      },
-    );
-    assert.equal(requests.length, 2);
-  });
-
-  it('supports injected clients', async () => {
-    const tombaClient: TombaClient = {
-      verifyEmail: async () => ({ status: 'valid', reason: 'valid' }),
-      findEmail: async () => ({ emails: [], status: 'not_found', reason: 'not_found' }),
-      findPhone: async () => ({ phones: ['+15551234567'], status: 'found', reason: 'found' }),
-    };
-    const phone = createTombaFindPhoneProvider({ client: tombaClient });
-    assert.deepEqual(
-      await phone.run(
-        { email: 'ada@acme.com' },
-        { TOMBA_API_KEY: TEST_KEY, TOMBA_SECRET_KEY: TEST_SECRET },
-      ),
-      { phones: ['+15551234567'], status: 'found', reason: 'found' },
-    );
-  });
-
-  it('sanitizes wrapper errors redacting both secrets and bounding length', async () => {
-    const tombaClient: TombaClient = {
-      verifyEmail: async () => {
-        throw new Error(`boom ${TEST_KEY} ${TEST_SECRET} ${'x'.repeat(2000)}`);
-      },
-      findEmail: async () => {
-        throw new Error('unused');
-      },
-      findPhone: async () => {
-        throw new Error('unused');
-      },
-    };
-    const verify = createTombaVerifyEmailProvider({ client: tombaClient });
-    await assert.rejects(
-      () =>
-        verify.run('ada@acme.com', {
-          TOMBA_API_KEY: TEST_KEY,
-          TOMBA_SECRET_KEY: TEST_SECRET,
-        }),
-      (error: Error) => {
-        assert.match(error.message, /boom/);
-        assertNoSecrets(error.message);
-        assert.ok(error.message.length <= 500);
-        return true;
-      },
-    );
-  });
-
-  it('throws a clear error when run with partial credentials', async () => {
-    const verify = createTombaVerifyEmailProvider();
-    await assert.rejects(
-      () => verify.run('ada@acme.com', { TOMBA_API_KEY: TEST_KEY }),
-      /TOMBA_API_KEY and TOMBA_SECRET_KEY/,
-    );
-  });
-});
-
-describe('Tomba registry wiring and fallback', () => {
-  it('appends Tomba after Icypeas for find-email, find-phone, and verify-email and leaves find-people unchanged', () => {
-    assert.deepEqual(
-      getDefaultRouteProviders('find-email').map((provider) => provider.name),
-      ['icypeas', 'tomba'],
-    );
-    assert.deepEqual(
-      getDefaultRouteProviders('find-phone').map((provider) => provider.name),
-      ['icypeas', 'tomba'],
-    );
-    assert.deepEqual(
-      getDefaultRouteProviders('find-people').map((provider) => provider.name),
-      ['icypeas'],
-    );
-    const verificationNames = getDefaultRouteProviders('verify-email').map(
-      (provider) => provider.name,
-    );
-    assert.deepEqual(verificationNames.slice(-2), ['icypeas', 'tomba']);
-    assert.deepEqual(
-      createVerificationProviders().map((provider) => provider.name).slice(-2),
-      ['icypeas', 'tomba'],
-    );
-  });
-
-  it('reports Tomba-only capabilities with findPeople unavailable', () => {
-    assert.deepEqual(
-      getProviderToolAvailability({ TOMBA_API_KEY: 'key', TOMBA_SECRET_KEY: 'secret' }),
-      {
-        findPeople: false,
-        findEmail: true,
-        findPhone: true,
-        verifyEmail: true,
-      },
-    );
-    for (const env of [
-      { TOMBA_API_KEY: 'key' },
-      { TOMBA_SECRET_KEY: 'secret' },
-      { TOMBA_API_KEY: 'key', TOMBA_SECRET_KEY: '   ' },
-    ]) {
-      assert.deepEqual(getProviderToolAvailability(env), {
-        findPeople: false,
-        findEmail: false,
-        findPhone: false,
-        verifyEmail: false,
-      });
-    }
-  });
-
-  it('runs Tomba when Icypeas is unconfigured for all three routes', async () => {
-    const calls: string[] = [];
-    const tombaClient: TombaClient = {
-      verifyEmail: async () => {
-        calls.push('verify');
-        return { status: 'valid', reason: 'valid' };
-      },
-      findEmail: async () => {
-        calls.push('email');
-        return {
-          emails: [{ email: 'ada@acme.com', status: 'verified', certainty: 'valid' }],
-          status: 'found',
-          reason: 'found',
-        };
-      },
-      findPhone: async () => {
-        calls.push('phone');
-        return { phones: ['+15551234567'], status: 'found', reason: 'found' };
-      },
-    };
-    const env = { TOMBA_API_KEY: TEST_KEY, TOMBA_SECRET_KEY: TEST_SECRET };
-
-    const emailOutcome = await runProviderWaterfall(
-      getDefaultRouteProviders('find-email', { tomba: { client: tombaClient } }),
-      { firstname: 'Ada', lastname: 'Lovelace', domainOrCompany: 'acme.com' },
-      env,
-    );
-    assert.deepEqual(emailOutcome, {
-      kind: 'result',
-      service: 'tomba',
-      result: {
-        emails: [{ email: 'ada@acme.com', status: 'verified', certainty: 'valid' }],
-        status: 'found',
-        reason: 'found',
-      },
-    });
-
-    const phoneOutcome = await runProviderWaterfall(
-      getDefaultRouteProviders('find-phone', { tomba: { client: tombaClient } }),
-      { email: 'ada@acme.com' },
-      env,
-    );
-    assert.deepEqual(phoneOutcome, {
-      kind: 'result',
-      service: 'tomba',
-      result: { phones: ['+15551234567'], status: 'found', reason: 'found' },
-    });
-
-    const verifyOutcome = await runProviderWaterfall(
-      getDefaultRouteProviders('verify-email', { verification: { tombaClient } }),
-      'ada@acme.com',
-      env,
-    );
-    assert.deepEqual(verifyOutcome, {
-      kind: 'result',
-      service: 'tomba',
-      result: {
-        email: 'ada@acme.com',
-        status: 'valid',
-        service: 'tomba',
-        reason: 'valid',
-        error: null,
-      },
-    });
-    assert.deepEqual(calls, ['email', 'phone', 'verify']);
-  });
-
-  it('cascades from an Icypeas failure to Tomba and stops on Icypeas not_found', async () => {
-    let tombaEmailCalls = 0;
-    let tombaPhoneCalls = 0;
-    const tombaClient: TombaClient = {
-      verifyEmail: async () => {
-        throw new Error('unused');
-      },
-      findEmail: async () => {
-        tombaEmailCalls += 1;
-        return {
-          emails: [{ email: 'ada@tomba.com', status: 'verified', certainty: 'valid' }],
-          status: 'found',
-          reason: 'found',
-        };
-      },
-      findPhone: async () => {
-        tombaPhoneCalls += 1;
-        return { phones: ['+15557654321'], status: 'found', reason: 'found' };
-      },
-    };
-    const failingIcypeas: IcypeasClient = {
-      verifyEmail: async () => {
-        throw new Error('unused');
-      },
-      findEmail: async () => {
-        throw new Error('icypeas email search failed');
-      },
-      findPhone: async () => {
-        throw new Error('icypeas phone search failed');
-      },
-      findPeople: async () => {
-        throw new Error('unused');
-      },
-    };
-    const env = {
-      ICYPEAS_API_KEY: 'icypeas-key',
-      TOMBA_API_KEY: TEST_KEY,
-      TOMBA_SECRET_KEY: TEST_SECRET,
-    };
-
-    const emailOutcome = await runProviderWaterfall(
-      [
-        createIcypeasFindEmailProvider({ client: failingIcypeas }),
-        createTombaFindEmailProvider({ client: tombaClient }),
-      ],
-      { firstname: 'Ada', lastname: 'Lovelace', domainOrCompany: 'acme.com' },
-      env,
-    );
-    assert.deepEqual(emailOutcome, {
-      kind: 'result',
-      service: 'tomba',
-      result: {
-        emails: [{ email: 'ada@tomba.com', status: 'verified', certainty: 'valid' }],
-        status: 'found',
-        reason: 'found',
-      },
-    });
-    assert.equal(tombaEmailCalls, 1);
-
-    const phoneOutcome = await runProviderWaterfall(
-      [
-        createIcypeasFindPhoneProvider({ client: failingIcypeas }),
-        createTombaFindPhoneProvider({ client: tombaClient }),
-      ],
-      { email: 'ada@acme.com' },
-      env,
-    );
-    assert.deepEqual(phoneOutcome, {
-      kind: 'result',
-      service: 'tomba',
-      result: { phones: ['+15557654321'], status: 'found', reason: 'found' },
-    });
-    assert.equal(tombaPhoneCalls, 1);
-
-    let tombaAfterNotFound = 0;
-    const notFoundIcypeas: IcypeasClient = {
-      verifyEmail: async () => {
-        throw new Error('unused');
-      },
-      findEmail: async () => ({ emails: [], status: 'not_found', reason: 'not_found' }),
-      findPhone: async () => ({ phones: [], status: 'not_found', reason: 'not_found' }),
-      findPeople: async () => {
-        throw new Error('unused');
-      },
-    };
-    const tombaNotCalled: TombaClient = {
-      verifyEmail: async () => {
-        throw new Error('unused');
-      },
-      findEmail: async () => {
-        tombaAfterNotFound += 1;
-        throw new Error('should not run');
-      },
-      findPhone: async () => {
-        tombaAfterNotFound += 1;
-        throw new Error('should not run');
-      },
-    };
-    const emailStopOutcome = await runProviderWaterfall(
-      [
-        createIcypeasFindEmailProvider({ client: notFoundIcypeas }),
-        createTombaFindEmailProvider({ client: tombaNotCalled }),
-      ],
-      { firstname: 'Ada', lastname: 'Lovelace', domainOrCompany: 'acme.com' },
-      env,
-    );
-    assert.deepEqual(emailStopOutcome, {
-      kind: 'result',
-      service: 'icypeas',
-      result: { emails: [], status: 'not_found', reason: 'not_found' },
-    });
-    const phoneStopOutcome = await runProviderWaterfall(
-      [
-        createIcypeasFindPhoneProvider({ client: notFoundIcypeas }),
-        createTombaFindPhoneProvider({ client: tombaNotCalled }),
-      ],
-      { email: 'ada@acme.com' },
-      env,
-    );
-    assert.deepEqual(phoneStopOutcome, {
-      kind: 'result',
-      service: 'icypeas',
-      result: { phones: [], status: 'not_found', reason: 'not_found' },
-    });
-    assert.equal(tombaAfterNotFound, 0);
   });
 });

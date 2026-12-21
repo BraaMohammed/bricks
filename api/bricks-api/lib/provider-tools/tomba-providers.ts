@@ -1,9 +1,11 @@
-import { errorMessage, readNonEmptyEnv, redactSecret } from './env';
-import { truncateErrorMessage } from './errors';
+import { readNonEmptyEnv } from './env';
+import { sanitizeProviderErrorMessage } from './provider-client-utils';
+import { createClientRouteProvider } from './provider-factory';
 import {
     createTombaClient,
     type TombaClient,
     type TombaClientDeps,
+    type TombaCredentials,
 } from './tomba-client';
 import type {
     Env,
@@ -29,7 +31,7 @@ export function isTombaConfigured(env: Env = process.env): boolean {
         && readNonEmptyEnv(env, TOMBA_SECRET_KEY_ENV) !== undefined;
 }
 
-function requireTombaCredentials(env: Env): { apiKey: string; secretKey: string } {
+function requireTombaCredentials(env: Env): TombaCredentials {
     const apiKey = readNonEmptyEnv(env, TOMBA_API_KEY_ENV);
     const secretKey = readNonEmptyEnv(env, TOMBA_SECRET_KEY_ENV);
     if (!apiKey || !secretKey) {
@@ -38,36 +40,28 @@ function requireTombaCredentials(env: Env): { apiKey: string; secretKey: string 
     return { apiKey, secretKey };
 }
 
-function resolveClient(
-    credentials: { apiKey: string; secretKey: string },
-    deps: TombaProviderDeps,
-): TombaClient {
+function resolveClient(credentials: TombaCredentials, deps: TombaProviderDeps): TombaClient {
     return deps.client ?? createTombaClient({ ...deps.clientDeps, ...credentials });
 }
 
-function sanitizeProviderError(error: unknown, apiKey: string, secretKey: string): Error {
-    const raw = errorMessage(error) || 'Tomba request failed';
-    const redacted = redactSecret(redactSecret(raw, apiKey), secretKey);
-    return new Error(truncateErrorMessage(redacted));
+function sanitizeProviderError(error: unknown, env: Env): Error {
+    return sanitizeProviderErrorMessage(error, 'Tomba request failed', [
+        readNonEmptyEnv(env, TOMBA_API_KEY_ENV),
+        readNonEmptyEnv(env, TOMBA_SECRET_KEY_ENV),
+    ]);
 }
 
 function createTombaProvider<TInput, TResult>(
     deps: TombaProviderDeps,
     invoke: (client: TombaClient, input: TInput) => Promise<TResult>,
 ): RouteProvider<TInput, TResult> {
-    return {
+    return createClientRouteProvider({
         name: TOMBA_PROVIDER_NAME,
         isConfigured: (env) => isTombaConfigured(env),
-        run: async (input, env) => {
-            const credentials = requireTombaCredentials(env);
-            const client = resolveClient(credentials, deps);
-            try {
-                return await invoke(client, input);
-            } catch (error) {
-                throw sanitizeProviderError(error, credentials.apiKey, credentials.secretKey);
-            }
-        },
-    };
+        createClient: (env) => resolveClient(requireTombaCredentials(env), deps),
+        invoke,
+        sanitizeError: sanitizeProviderError,
+    });
 }
 
 export function createTombaVerifyEmailProvider(

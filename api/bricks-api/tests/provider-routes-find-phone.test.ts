@@ -2,6 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createFindPhoneHandler } from '../lib/provider-tools/handlers/find-phone';
+import { createIcypeasFindPhoneProvider } from '../lib/provider-tools/icypeas-providers';
+import { getDefaultRouteProviders } from '../lib/provider-tools/registry';
+import { createTombaFindPhoneProvider } from '../lib/provider-tools/tomba-providers';
 import type {
   FindPhoneInput,
   FindPhoneOutcome,
@@ -11,8 +14,10 @@ import * as findPhoneRoute from '../app/api/find-phone/route';
 import {
   expectCors,
   fakeProvider,
+  json,
   postJson,
   postRaw,
+  scriptedFetch,
 } from './provider-test-helpers';
 
 describe('find-phone route handler', () => {
@@ -85,6 +90,67 @@ describe('find-phone route handler', () => {
     );
     assert.equal((noKeysResult.json as { status: string }).status, 'service_error');
     assert.deepEqual((noKeysResult.json as { phones: unknown[] }).phones, []);
+  });
+
+  it('uses Tomba standalone and cascades from Icypeas through the route handler', async () => {
+    const standaloneFetch = scriptedFetch([
+      () => json({ data: [{ valid: true, e164_format: '+15551234567' }] }),
+    ]);
+    const standalone = createFindPhoneHandler({
+      env: { TOMBA_API_KEY: 'tomba-key', TOMBA_SECRET_KEY: 'tomba-secret' },
+      providers: getDefaultRouteProviders('find-phone', {
+        tomba: { clientDeps: { fetch: standaloneFetch.fetchFn } },
+      }),
+    });
+    const standaloneResult = await postJson(standalone, { email: 'ada@acme.com' });
+    assert.equal(standaloneResult.response.status, 200);
+    assert.deepEqual(standaloneResult.json, {
+      phones: ['+15551234567'],
+      status: 'found',
+      service: 'tomba',
+      reason: 'found',
+      error: null,
+    });
+    assert.equal(standaloneFetch.requests.length, 1);
+    assert.equal(standaloneFetch.requests[0].headers['x-tomba-key'], 'tomba-key');
+    assert.equal(standaloneFetch.requests[0].headers['x-tomba-secret'], 'tomba-secret');
+
+    const cascadeFetch = scriptedFetch([
+      (request) => {
+        if (request.url.includes('icypeas.com')) return json({}, 500);
+        if (request.url.includes('/phone-finder')) {
+          return json({ data: [{ valid: true, e164_format: '+15557654321' }] });
+        }
+        throw new Error(`unexpected url ${request.url}`);
+      },
+    ]);
+    const cascade = createFindPhoneHandler({
+      env: {
+        ICYPEAS_API_KEY: 'icypeas-key',
+        TOMBA_API_KEY: 'tomba-key',
+        TOMBA_SECRET_KEY: 'tomba-secret',
+      },
+      providers: [
+        createIcypeasFindPhoneProvider({
+          clientDeps: { fetch: cascadeFetch.fetchFn, sleep: async () => undefined },
+        }),
+        createTombaFindPhoneProvider({
+          clientDeps: { fetch: cascadeFetch.fetchFn },
+        }),
+      ],
+    });
+    const cascadeResult = await postJson(cascade, { email: 'ada@acme.com' });
+    assert.equal(cascadeResult.response.status, 200);
+    assert.deepEqual(cascadeResult.json, {
+      phones: ['+15557654321'],
+      status: 'found',
+      service: 'tomba',
+      reason: 'found',
+      error: null,
+    });
+    assert.equal(cascadeFetch.requests.length, 2);
+    assert.equal(JSON.stringify(cascadeResult.json).includes('icypeas-key'), false);
+    assert.equal(JSON.stringify(cascadeResult.json).includes('tomba-key'), false);
   });
 
   it('normalizes found and all_failed results', async () => {
