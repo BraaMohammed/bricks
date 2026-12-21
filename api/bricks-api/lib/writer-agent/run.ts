@@ -20,6 +20,7 @@ import { parseRoleplayFeedback, parseWriterMessage } from './parse';
 import {
   buildRoleplayPrompt,
   buildWriterPrompt,
+  formatRowTagData,
   resolveRowTags,
   ROLEPLAY_RESPONSE_SCHEMA,
   WRITER_RESPONSE_SCHEMA,
@@ -42,7 +43,8 @@ interface SharedWriterAgentConfig {
   creatorProvider: AIProviderId;
   messageCreatorModel: string;
   messageCreatorInstructions: string;
-  roleplayInstructions: string;
+  roleplayProfile: string;
+  roleplayRowData: string;
   maxIterations: number;
 }
 
@@ -245,9 +247,12 @@ function parseConfig(
     messageCreatorInstructions: resolvedCreatorInstructions.trim()
       ? resolvedCreatorInstructions
       : 'No additional instructions.',
-    roleplayInstructions: useCustomRoleplayPrompt
-      ? resolvedLeadInstructions
+    roleplayProfile: useCustomRoleplayPrompt
+      ? rawLeadInstructions
       : 'No additional instructions.',
+    roleplayRowData: useCustomRoleplayPrompt
+      ? formatRowTagData(rawLeadInstructions, row)
+      : '{}',
   };
 
   if (!roleplayEnabled) {
@@ -406,9 +411,10 @@ async function callReviewer(
   signal: AbortSignal,
 ): Promise<{ approved: boolean; score: number; feedback: string }> {
   const prompt = buildRoleplayPrompt(
-    config.roleplayInstructions,
+    config.roleplayProfile,
     message,
     config.messageCreatorInstructions,
+    config.roleplayRowData,
   );
   const temperature = defaultTemperature(config.roleplayProvider);
   const raw = await chatCompletion({

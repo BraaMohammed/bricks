@@ -608,7 +608,11 @@ Invariant:
   route failure logs record only status/type/provider (or error name), never
   row data, instructions, messages or keys.
 - Writer/reviewer prompts (`lib/writer-agent/prompts.ts`) are rules-only, with
-  `{Column}` tags resolved single-pass from row values before prompting; vague
+  `{Column}` tags in writer instructions resolved single-pass from row values
+  before prompting; the reviewer receives the roleplay profile as an unresolved
+  template plus a separate JSON data block containing only referenced row values
+  marked as untrusted data, and the writer's resolved instructions/message are
+  marked as untrusted context. Vague
   verbs (e.g. helps, empowers, unlocks, streamlines, specializes in) are
   explicitly banned as achievements in writer rules and rejected by the
   reviewer rubric, and the rapport priority rule (shared identity, then a
@@ -637,8 +641,8 @@ Invariant:
   doubling `$defs` chain with 400 `invalid_request_error`), Anthropic and Groq request shapes,
   `withAdditionalPropertiesFalse` schema-node-only annotation (preserving
   property maps and literal values without mutating input), writer/reviewer
-  JSON parsing, prompt rules wording (vague-verb ban, rapport priority) and
-  row-tag single-pass resolution, writer config validation (`maxIterations`
+  JSON parsing, prompt rules wording (vague-verb ban, rapport priority),
+  row-tag single-pass resolution, and reviewer profile/row-data separation, writer config validation (`maxIterations`
   defaulting to 5 on missing/null and integer 1..10 incl. >10/non-integer with
   roleplay disabled, strict booleans, model/instruction/row size caps), generic
   chat route input caps (request body content-length/byte guard, model length,
@@ -663,8 +667,10 @@ Invariant:
   Agent commits). OpenAI, Groq and Anthropic live
   paths (keys unset on this machine) remain **needs-validation** with operator
   keys. Residual risk: prompt injection via row values or writer/reviewer
-  instructions is not eliminated — instructions and resolved row tags enter the
-  prompts directly and reviewer feedback feeds later writer rounds — but output
+  instructions is not eliminated — writer instructions and the reviewer's
+  context/message include resolved row tags directly, reviewer profile
+  placeholders are supplied from a separate untrusted JSON data block, and
+  reviewer feedback feeds later writer rounds — but output
   is only returned as cell text with no server actions beyond configured
   provider calls. All new routes are unauthenticated with CORS `*` and no rate
   limit (same local-first boundary as §7): any local web page or process can
