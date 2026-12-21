@@ -4,6 +4,11 @@ import {
     createIcypeasFindPeopleProvider,
     createIcypeasFindPhoneProvider,
 } from './icypeas-providers';
+import {
+    createTombaFindEmailProvider,
+    createTombaFindPhoneProvider,
+    type TombaProviderDeps,
+} from './tomba-providers';
 import { createVerificationProviders, type VerificationProviderDeps } from './verification-providers';
 import type {
     Env,
@@ -23,6 +28,7 @@ export type RouteAvailability =
 
 export interface DefaultRouteProviderDeps {
     verification?: VerificationProviderDeps;
+    tomba?: TombaProviderDeps;
 }
 
 export function evaluateRouteAvailability(
@@ -57,9 +63,15 @@ export function getDefaultRouteProviders<R extends ProviderRouteId>(
         case 'find-people':
             return [createIcypeasFindPeopleProvider()] as RouteProvider<RouteInput<R>, RouteOutcome<R>>[];
         case 'find-email':
-            return [createIcypeasFindEmailProvider()] as RouteProvider<RouteInput<R>, RouteOutcome<R>>[];
+            return [
+                createIcypeasFindEmailProvider(),
+                createTombaFindEmailProvider(deps.tomba),
+            ] as RouteProvider<RouteInput<R>, RouteOutcome<R>>[];
         case 'find-phone':
-            return [createIcypeasFindPhoneProvider()] as RouteProvider<RouteInput<R>, RouteOutcome<R>>[];
+            return [
+                createIcypeasFindPhoneProvider(),
+                createTombaFindPhoneProvider(deps.tomba),
+            ] as RouteProvider<RouteInput<R>, RouteOutcome<R>>[];
         case 'verify-email':
             return createVerificationProviders(deps.verification) as RouteProvider<RouteInput<R>, RouteOutcome<R>>[];
     }

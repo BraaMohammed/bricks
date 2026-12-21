@@ -11,6 +11,8 @@ const DISABLED_FLAG_VALUES = new Set(['false', '0', 'off', 'no']);
 
 const SECRET_ENV_KEYS = [
     'ICYPEAS_API_KEY',
+    'TOMBA_API_KEY',
+    'TOMBA_SECRET_KEY',
     'QUICK_EMAIL_VERIFICATION_KEY',
     'BILLION_VERIFIER_KEY',
     'MILLION_VERIFIER_KEY',

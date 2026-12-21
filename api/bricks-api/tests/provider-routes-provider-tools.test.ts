@@ -33,6 +33,41 @@ describe('GET /api/provider-tools capability handler', () => {
     assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
   });
 
+  it('reports Tomba-only capabilities with findPeople unavailable', async () => {
+    const handler = createProviderToolsHandler({
+      env: { TOMBA_API_KEY: 'tomba-key', TOMBA_SECRET_KEY: 'tomba-secret' },
+    });
+    const response = await handler(new Request('http://localhost/api/provider-tools'));
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.deepEqual(body, {
+      findPeople: false,
+      findEmail: true,
+      findPhone: true,
+      verifyEmail: true,
+    });
+    assert.equal(JSON.stringify(body).includes('tomba-key'), false);
+    assert.equal(JSON.stringify(body).includes('tomba-secret'), false);
+  });
+
+  it('keeps all capabilities false when Tomba credentials are partial or whitespace', async () => {
+    for (const env of [
+      { TOMBA_API_KEY: 'tomba-key' },
+      { TOMBA_SECRET_KEY: 'tomba-secret' },
+      { TOMBA_API_KEY: '   ', TOMBA_SECRET_KEY: 'tomba-secret' },
+      { TOMBA_API_KEY: 'tomba-key', TOMBA_SECRET_KEY: '  ' },
+    ]) {
+      const handler = createProviderToolsHandler({ env });
+      const response = await handler(new Request('http://localhost/api/provider-tools'));
+      assert.deepEqual(await response.json(), {
+        findPeople: false,
+        findEmail: false,
+        findPhone: false,
+        verifyEmail: false,
+      });
+    }
+  });
+
   it('disables individual routes for false/0/off/no flags case-insensitively', async () => {
     const handler = createProviderToolsHandler({
       env: {
@@ -116,6 +151,8 @@ describe('GET /api/provider-tools capability handler', () => {
       'FIND_PHONE_ENABLED',
       'VERIFY_EMAIL_ENABLED',
       'ICYPEAS_API_KEY',
+      'TOMBA_API_KEY',
+      'TOMBA_SECRET_KEY',
       'QUICK_EMAIL_VERIFICATION_KEY',
       'BILLION_VERIFIER_KEY',
       'MILLION_VERIFIER_KEY',
