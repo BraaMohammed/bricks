@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { AIProvider } from '@/lib/constants/aiModels';
+import { AIProvider, DEFAULT_OPENAI_MODEL } from '@/lib/constants/aiModels';
 
 interface EmailFinderState {
   emailProvider: AIProvider;
@@ -19,7 +19,7 @@ interface EmailFinderState {
 
 export const useEmailFinderStore = create<EmailFinderState>((set) => ({
   emailProvider: 'openai',
-  emailModel: 'gpt-4o-mini',
+  emailModel: DEFAULT_OPENAI_MODEL,
   emailMaxSteps: 15,
   emailTemperature: 0.3,
   emailThinkingMode: false,

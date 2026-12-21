@@ -4,13 +4,10 @@ import {
   STORAGE_KEYS,
   AIProvider,
   DEFAULT_OPENAI_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GROQ_MODEL,
+  DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_OPENCODE_GO_MODEL,
-  ModelDefinition,
-  openAIModels,
-  geminiModels,
-  groqModels,
-  openCodeGoModels,
-  waterfallModels,
   CustomProvider
 } from '@/lib/constants/aiModels';
 
@@ -58,6 +55,12 @@ export const useAISettingsStore = create<AISettingsState>((set, get) => ({
     set({ aiProvider: provider });
     if (provider === 'openai') {
       set({ model: DEFAULT_OPENAI_MODEL });
+    } else if (provider === 'gemini') {
+      set({ model: DEFAULT_GEMINI_MODEL });
+    } else if (provider === 'groq') {
+      set({ model: DEFAULT_GROQ_MODEL });
+    } else if (provider === 'anthropic') {
+      set({ model: DEFAULT_ANTHROPIC_MODEL });
     } else if (provider === 'opencode-go') {
       set({ model: DEFAULT_OPENCODE_GO_MODEL });
     } else if (provider === 'waterfall') {
@@ -152,29 +155,3 @@ export const useAISettingsStore = create<AISettingsState>((set, get) => ({
     });
   }
 }));
-
-export const getAvailableModels = (
-  aiProvider: AIProvider,
-  ollamaModels: string[] = [],
-  dynamicWaterfallModels: ModelDefinition[] = []
-): ModelDefinition[] => {
-  if (aiProvider === 'waterfall') {
-    return dynamicWaterfallModels.length > 0 ? dynamicWaterfallModels : waterfallModels;
-  } else if (aiProvider === 'opencode-go') {
-    return openCodeGoModels;
-  } else if (aiProvider === 'openai') {
-    return openAIModels;
-  } else if (aiProvider === 'gemini') {
-    return geminiModels;
-  } else if (aiProvider === 'groq') {
-    return groqModels;
-  } else if (aiProvider === 'ollama') {
-    return ollamaModels.map(modelName => ({
-      id: modelName,
-      name: modelName,
-      supportsThinking: false,
-      cost: 'Free (Local)'
-    }));
-  }
-  return [];
-};

@@ -21,15 +21,10 @@ import {
   STORAGE_KEYS,
   AIProvider,
   DEFAULT_OPENAI_MODEL,
-  openAIModels,
-  geminiModels,
-  groqModels,
-  openCodeGoModels,
-  waterfallModels,
+  getProviderModels,
   ModelDefinition,
   CustomProvider
 } from '@/lib/constants/aiModels';
-import { detectThinkingSupport } from '@/lib/providers/aiProviders';
 import { toast } from '@/hooks/use-toast';
 
 export interface AISettings {
@@ -158,27 +153,10 @@ export const useAISettings = (
   } = useAISettingsStore();
 
   // Compute available models based on current provider
-  const availableModels = useMemo<ModelDefinition[]>(() => {
-    if (aiProvider === 'waterfall') {
-      return dynamicWaterfallModels.length > 0 ? dynamicWaterfallModels : waterfallModels;
-    } else if (aiProvider === 'opencode-go') {
-      return openCodeGoModels;
-    } else if (aiProvider === 'openai') {
-      return openAIModels;
-    } else if (aiProvider === 'gemini') {
-      return geminiModels;
-    } else if (aiProvider === 'groq') {
-      return groqModels;
-    } else {
-      // Ollama models
-      return ollamaModels.map(modelName => ({
-        id: modelName,
-        name: modelName,
-        supportsThinking: detectThinkingSupport(modelName),
-        cost: 'Free (Local)'
-      }));
-    }
-  }, [aiProvider, ollamaModels, dynamicWaterfallModels]);
+  const availableModels = useMemo<ModelDefinition[]>(
+    () => getProviderModels(aiProvider, ollamaModels, dynamicWaterfallModels),
+    [aiProvider, ollamaModels, dynamicWaterfallModels]
+  );
 
   const loadSettings = useCallback(() => {
     const config = aiConfigStorage.loadAll();

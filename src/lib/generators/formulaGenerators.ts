@@ -5,8 +5,7 @@
  * for different modes (AI, Firecrawl, AI Agents, Puppeteer).
  */
 
-import { detectThinkingSupport, isOllamaModel } from '../providers/aiProviders';
-import { isGroqModel } from '../groq';
+import { detectThinkingSupport, usesMaxCompletionTokensField } from '../providers/aiProviders';
 import { stripOpenCodeGoPrefix } from '../providers/opencodeGo';
 
 /**
@@ -37,11 +36,11 @@ export interface AIAgentsConfig {
   roleplayProvider: 'openai' | 'ollama' | 'gemini' | 'groq' | string;
   messageCreatorModel: string;
   leadRoleplayModel: string;
-  messageCreatorThinking: boolean;
-  leadRoleplayThinking: boolean;
   messageCreatorInstructions: string;
   leadRoleplayInstructions: string;
   maxIterations: number;
+  roleplayEnabled: boolean;
+  roleplayPromptEnabled: boolean;
 }
 
 /**
@@ -166,8 +165,8 @@ if (!apiKey) {
   const capabilityModel = isOpenCodeGoProvider ? stripOpenCodeGoPrefix(model) : model;
   const isReasoningModel = detectThinkingSupport(capabilityModel);
 
-  // Newer models (GPT-5, o-series) use 'max_completion_tokens'
-  const useMaxCompletionTokens = capabilityModel.startsWith('gpt-5') || capabilityModel.startsWith('o');
+  // Newer models (GPT-5/6, o[1-9] series) use 'max_completion_tokens'
+  const useMaxCompletionTokens = usesMaxCompletionTokensField(capabilityModel);
 
   // Generate provider name
   const providerName = isWaterfallProvider ? 'Bricks Waterfall' : isOpenCodeGoProvider ? 'OpenCode Go' : isGeminiModel ? 'Gemini' : isGroqProvider ? 'Groq' : isOllamaProvider ? 'Ollama' : isCustomProvider ? provider : 'OpenAI';
@@ -460,7 +459,7 @@ export const generateAIAgentsFormulaCode = (config: AIAgentsConfig): string => {
   const provider = config.creatorProvider;
   return `// @provider: ${provider}
 // @model: ${config.messageCreatorModel}
-// AI Copy Agents Formula
+// AI Writer Agent Formula
 const config = ${JSON.stringify(config, null, 2)};
 return await runAIAgents(config, row);`;
 };

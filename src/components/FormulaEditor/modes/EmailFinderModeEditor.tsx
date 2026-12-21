@@ -4,7 +4,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Slider } from '@/components/ui/slider';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ColumnBadges } from '@/components/FormulaEditor/ColumnBadges';
 import { ThinkingModeToggle } from '../ThinkingModeToggle';
@@ -13,13 +12,15 @@ import { ModelSelector } from '../ModelSelector';
 
 import { useDataStore } from '@/stores/useDataStore';
 import { useEmailFinderStore } from '@/stores/editor/useEmailFinderStore';
-import { useAISettingsStore, getAvailableModels } from '@/stores/useAISettingsStore';
+import { useAISettingsStore } from '@/stores/useAISettingsStore';
 import { useOllamaConnection } from '@/hooks/useOllamaConnection';
 import { useBackendStatus } from '@/hooks/useBackendStatus';
-import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
-import { isModelListLoading } from '@/lib/providers/modelFallback';
+import {
+  resolveDefaultModel,
+  useProviderModelOptions,
+} from '@/hooks/useProviderModels';
 import { useUIStore } from '@/stores/editor/useUIStore';
-import type { AIProvider } from '@/lib/constants/aiModels';
+import { getProviderModels, type AIProvider } from '@/lib/constants/aiModels';
 
 export const EmailFinderModeEditor = () => {
   const { headers, rows } = useDataStore();
@@ -42,7 +43,6 @@ export const EmailFinderModeEditor = () => {
 
   const { models: ollamaModels, checking: ollamaChecking } = useOllamaConnection();
   const backend = useBackendStatus();
-  const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
   const { setHasChanges } = useUIStore();
   const { customProviders } = useAISettingsStore();
 
@@ -54,22 +54,24 @@ export const EmailFinderModeEditor = () => {
     setHasChanges(true);
   };
 
-  const availableModels =
-    provider === 'opencode-go'
-      ? openCodeGo.models
-      : getAvailableModels(provider, ollamaModels || [], backend.models);
-  const modelsLoading = isModelListLoading(provider, {
+  const providerModels = useProviderModelOptions(provider, {
+    modelSource: 'browser',
+    ollamaModels: ollamaModels || [],
+    backendModels: backend.models,
     backendChecking: backend.checking,
     ollamaChecking,
-    goLoading: openCodeGo.loading,
-    goError: Boolean(openCodeGo.error),
   });
+  const availableModels = providerModels.models;
+  const modelsLoading = providerModels.staleFallbackBlocked;
 
   const handleProviderChange = (newProvider: string) => {
     const providerId = newProvider as AIProvider;
     onProviderChange(providerId);
-    const firstModel = getAvailableModels(providerId, ollamaModels || [], backend.models)?.[0]?.id ?? '';
-    onModelChange(firstModel);
+    const nextModels = getProviderModels(providerId, ollamaModels || [], backend.models);
+    const nextModel = resolveDefaultModel(providerId, nextModels);
+    // Keep the previous selection while the new list is empty/unavailable;
+    // the selector will fall back once models resolve.
+    if (nextModel) onModelChange(nextModel);
     handleInputChange();
   };
 
@@ -149,6 +151,8 @@ export const EmailFinderModeEditor = () => {
           selectedModel={model}
           onModelChange={(v) => { onModelChange(v); handleInputChange(); }}
           modelsLoading={modelsLoading}
+          modelsError={providerModels.error}
+          onRetryModels={() => void providerModels.refresh()}
           compact={true}
         />
       </div>

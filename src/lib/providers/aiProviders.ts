@@ -6,36 +6,12 @@
  */
 
 import { getOpenCodeGoBaseUrl, getOpenCodeGoHeaders } from './opencodeGo';
+import {
+  detectThinkingSupport,
+  usesMaxCompletionTokensField,
+} from './modelCapabilities';
 
-/**
- * Detects if a model name belongs to Ollama
- * @param modelName - The name of the model to check
- * @returns true if the model is an Ollama model
- */
-export const isOllamaModel = (modelName: string): boolean => {
-  const ollamaPatterns = [
-    'llama', 'mistral', 'codellama', 'vicuna', 'alpaca', 'orca', 
-    'phi', 'neural-chat', 'starling', 'openhermes', 'dolphin',
-    'wizardlm', 'evo', 'gemma', 'qwen', 'mixtral'
-  ];
-  
-  const lowerModel = modelName.toLowerCase();
-  return ollamaPatterns.some(pattern => lowerModel.includes(pattern)) ||
-         lowerModel.includes(':') && !lowerModel.startsWith('gpt');
-};
-
-/**
- * Detects if a model supports thinking/reasoning mode
- * @param modelName - The name of the model to check
- * @returns true if the model supports thinking mode
- */
-export const detectThinkingSupport = (modelName: string): boolean => {
-  const thinkingPatterns = [
-    'deepseek', 'r1', 'thinking', 'reasoning', 'o1', 'o3', 'qwq', 'qwen'
-  ];
-  const lowerModel = modelName.toLowerCase();
-  return thinkingPatterns.some(pattern => lowerModel.includes(pattern));
-};
+export { detectThinkingSupport, usesMaxCompletionTokensField };
 
 /**
  * Gets the API endpoint for a given provider and model
@@ -188,13 +164,11 @@ export const buildRequestBody = (
       }
       
       if (hasCustomMaxTokens && maxTokens !== undefined) {
-        // Newer models (GPT-5, o-series) use 'max_completion_tokens'
-        const useMaxCompletionTokens = model.startsWith('gpt-5') || model.startsWith('o');
-        if (useMaxCompletionTokens) {
-          requestBody.max_completion_tokens = maxTokens;
-        } else {
-          requestBody.max_tokens = maxTokens;
-        }
+        // Newer models (GPT-5/6, o[1-9] series) use 'max_completion_tokens'
+        const tokenField = usesMaxCompletionTokensField(model)
+          ? 'max_completion_tokens'
+          : 'max_tokens';
+        requestBody[tokenField] = maxTokens;
       }
       
       return requestBody;

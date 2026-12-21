@@ -28,6 +28,7 @@ import { usePuppeteerStore } from '@/stores/editor/usePuppeteerStore';
 import { useAgentStore } from '@/stores/editor/useAgentStore';
 import { useEmailFinderStore } from '@/stores/editor/useEmailFinderStore';
 import { useProviderModeStore } from '@/stores/editor/useProviderModeStore';
+import { decodeAIAgentsFormula } from '@/lib/aiAgents';
 
 // Custom Hooks
 import { useAISettings } from '@/hooks/useAISettings';
@@ -50,7 +51,7 @@ import { SlashMenu } from '@/components/SlashMenu';
 
 // Utilities
 import { validateFormula } from '@/components/FormulaValidator';
-import { defaultMessageCreatorInstructions, defaultLeadRoleplayInstructions, AIProvider } from '@/lib/constants/aiModels';
+import { AIProvider } from '@/lib/constants/aiModels';
 import type { FormulaMode } from '@/lib/constants/formulaModes';
 import { encodeAgentFormula, decodeAgentFormula } from '@/lib/agents/agentFormula';
 import { encodeEmailFinderFormula, decodeEmailFinderFormula } from '@/lib/agents/emailFinderFormula';
@@ -99,7 +100,26 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
   const { firecrawlUrl, setFirecrawlUrl } = useFirecrawlStore();
 
   // Mode-specific state (AI Agents mode)
-  const { creatorProvider, roleplayProvider, messageCreatorModel, leadRoleplayModel, messageCreatorThinking, leadRoleplayThinking, messageCreatorInstructions, leadRoleplayInstructions, maxIterations } = useAIAgentsStore();
+  const {
+    creatorProvider,
+    roleplayProvider,
+    messageCreatorModel,
+    leadRoleplayModel,
+    messageCreatorInstructions,
+    leadRoleplayInstructions,
+    maxIterations,
+    roleplayEnabled,
+    roleplayPromptEnabled,
+    setCreatorProvider,
+    setRoleplayProvider,
+    setMessageCreatorModel,
+    setLeadRoleplayModel,
+    setMessageCreatorInstructions,
+    setLeadRoleplayInstructions,
+    setMaxIterations,
+    setRoleplayEnabled,
+    setRoleplayPromptEnabled,
+  } = useAIAgentsStore();
 
   // Mode-specific state (Puppeteer mode)
   const { puppeteerCode, puppeteerTimeout, puppeteerHeadless, puppeteerExecutionLog, puppeteerLastResult, setPuppeteerCode, setPuppeteerTimeout, setPuppeteerHeadless, setPuppeteerExecutionLog, setPuppeteerLastResult } = usePuppeteerStore();
@@ -188,6 +208,26 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
       if (detectedMode === 'provider') {
         resetProviderFromConfig(decodeProviderFormula(existingFormula));
       }
+
+      // Parse AI Writer Agent config (including legacy runAIAgents formulas)
+      if (detectedMode === 'ai-agents') {
+        const agentsConfig = decodeAIAgentsFormula(existingFormula);
+        if (agentsConfig) {
+          setCreatorProvider(agentsConfig.creatorProvider as AIProvider);
+          setRoleplayProvider(agentsConfig.roleplayProvider as AIProvider);
+          setMessageCreatorModel(agentsConfig.messageCreatorModel);
+          setLeadRoleplayModel(agentsConfig.leadRoleplayModel);
+          setMessageCreatorInstructions(agentsConfig.messageCreatorInstructions);
+          setLeadRoleplayInstructions(agentsConfig.leadRoleplayInstructions);
+          setMaxIterations(agentsConfig.maxIterations);
+          setRoleplayEnabled(agentsConfig.roleplayEnabled !== false);
+          setRoleplayPromptEnabled(
+            typeof agentsConfig.roleplayPromptEnabled === 'boolean'
+              ? agentsConfig.roleplayPromptEnabled
+              : Boolean(agentsConfig.leadRoleplayInstructions?.trim())
+          );
+        }
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeColumn]);
@@ -274,11 +314,11 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
         }
 
         case 'ai-agents': {
-          // Validate AI Agents inputs
+          // Validate AI Writer Agent inputs
           if (!messageCreatorInstructions || !messageCreatorInstructions.trim()) {
             toast({
               title: "Validation Error",
-              description: "Please enter instructions for the Message Creator agent.",
+              description: "Please enter instructions for the Writer Agent.",
               variant: "destructive",
             });
             return;
@@ -289,11 +329,11 @@ export const FormulaEditor = ({ open, onOpenChange }: FormulaEditorProps) => {
             roleplayProvider,
             messageCreatorModel,
             leadRoleplayModel,
-            messageCreatorThinking,
-            leadRoleplayThinking,
-            messageCreatorInstructions: messageCreatorInstructions || defaultMessageCreatorInstructions,
-            leadRoleplayInstructions: leadRoleplayInstructions || defaultLeadRoleplayInstructions,
-            maxIterations
+            messageCreatorInstructions,
+            leadRoleplayInstructions: roleplayEnabled && roleplayPromptEnabled ? leadRoleplayInstructions : '',
+            maxIterations,
+            roleplayEnabled,
+            roleplayPromptEnabled
           });
           break;
         }

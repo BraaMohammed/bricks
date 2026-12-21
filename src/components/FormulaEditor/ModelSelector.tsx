@@ -5,13 +5,10 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from '@/hooks/use-toast';
-import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
 import { useStaleModelFallback } from '@/hooks/useStaleModelFallback';
 import { RetryNotice } from '@/components/deepResearch/RetryNotice';
-import { isModelListLoading } from '@/lib/providers/modelFallback';
+import { getPreferredDefaultModel } from '@/hooks/useProviderModels';
 import {
-  DEFAULT_OPENAI_MODEL,
-  DEFAULT_OPENCODE_GO_MODEL,
   type ModelDefinition,
   type AIProvider,
   type CustomProvider,
@@ -23,9 +20,9 @@ interface ModelSelectorProps {
   availableModels: ModelDefinition[];
   selectedModel: string;
   onModelChange: (model: string) => void;
-  ollamaConnected?: boolean;
-  ollamaModelsCount?: number;
   modelsLoading?: boolean;
+  modelsError?: string | null;
+  onRetryModels?: () => void;
   compact?: boolean;
 }
 
@@ -58,31 +55,20 @@ export const ModelSelector = ({
   availableModels,
   selectedModel,
   onModelChange,
-  ollamaConnected,
-  ollamaModelsCount,
   modelsLoading = false,
+  modelsError = null,
+  onRetryModels,
   compact = false
 }: ModelSelectorProps) => {
-  const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
-  const models = provider === 'opencode-go' ? openCodeGo.models : availableModels;
+  const models = availableModels;
   const selectedModelInfo = models.find(m => m.id === selectedModel);
   const isCustomProvider = provider.startsWith('custom:') && !!customProvider;
   useStaleModelFallback({
     provider,
     selectedModel,
     models,
-    loading: isModelListLoading(provider, {
-      backendChecking: provider === 'waterfall' ? modelsLoading : undefined,
-      ollamaChecking: provider === 'ollama' ? modelsLoading : undefined,
-      goLoading: openCodeGo.loading,
-      goError: Boolean(openCodeGo.error),
-    }),
-    preferredDefault:
-      provider === 'opencode-go'
-        ? DEFAULT_OPENCODE_GO_MODEL
-        : provider === 'openai'
-          ? DEFAULT_OPENAI_MODEL
-          : undefined,
+    loading: modelsLoading,
+    preferredDefault: getPreferredDefaultModel(provider),
     onModelChange,
   });
   
@@ -218,24 +204,27 @@ export const ModelSelector = ({
         </Select>
       )}
 
-      {provider === 'opencode-go' && openCodeGo.error && !openCodeGo.loading && (
+      {modelsError && (
         <p className="text-sm text-destructive mt-2 p-2 bg-destructive/5 rounded border border-destructive/30 flex items-center justify-between gap-2">
-          <span className="break-words">{openCodeGo.error}</span>
-          <RetryNotice
-            onClick={() => void openCodeGo.refresh()}
-            className="h-7 shrink-0 rounded-md border border-input bg-background px-3 font-mono text-[10px] shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
-          >
-            Retry
-          </RetryNotice>
+          <span className="break-words">{modelsError}</span>
+          {onRetryModels && (
+            <RetryNotice
+              onClick={onRetryModels}
+              className="h-7 shrink-0 rounded-md border border-input bg-background px-3 font-mono text-[10px] shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
+            >
+              Retry
+            </RetryNotice>
+          )}
         </p>
       )}
 
-      {!isCustomProvider && models.length === 0 && (
+      {!isCustomProvider && models.length === 0 && !modelsError && (
         <p className="text-sm text-orange-600 mt-2 p-2 bg-orange-50 rounded border border-orange-200">
-          {provider === 'ollama' 
-            ? (ollamaConnected ? 'No models installed. Run: ollama pull llama2' : 'Connect to Ollama first')
-            : 'No models available'
-          }
+          {modelsLoading
+            ? 'Loading models...'
+            : provider === 'ollama'
+              ? 'No Ollama models available. Check that Ollama is running and configured.'
+              : 'No models available'}
         </p>
       )}
       <p className="text-xs text-muted-foreground mt-2">
@@ -243,14 +232,11 @@ export const ModelSelector = ({
           <>
             💡 Cost: {selectedModelInfo?.cost || 'Select a model to see pricing'}
             <br />
-            Choose based on your needs: GPT-4o Mini for cost efficiency, GPT-4o for multimodal tasks, o1/o3 for complex reasoning, GPT-5 for cutting-edge performance.
+            Choose based on your needs: GPT-6 Luna for cost efficiency, GPT-6.3 Astra for flagship quality, GPT-6.1 Terra for balanced everyday use.
           </>
         ) : models.length > 0 && provider === 'ollama' ? (
           <>
-            💡 {ollamaConnected 
-              ? `${ollamaModelsCount || 0} local models available. No API costs.`
-              : 'Install models with: ollama pull llama2'
-            }
+            💡 {models.length} local models available. No API costs.
           </>
         ) : models.length > 0 && provider === 'waterfall' ? (
           <>

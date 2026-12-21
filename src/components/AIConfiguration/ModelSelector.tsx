@@ -14,18 +14,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   AIProvider,
-  DEFAULT_OPENAI_MODEL,
-  DEFAULT_OPENCODE_GO_MODEL,
-  GEMINI_MODELS,
-  GEMINI_MODEL_INFO,
-  groqModels,
   CustomProvider,
   ModelDefinition,
 } from '@/lib/constants/aiModels';
-import { useOpenCodeGoModels } from '@/hooks/useOpenCodeGoModels';
+import {
+  getPreferredDefaultModel,
+  isLiveProvider,
+  useProviderModelOptions,
+} from '@/hooks/useProviderModels';
 import { useStaleModelFallback } from '@/hooks/useStaleModelFallback';
 import { RetryNotice } from '@/components/deepResearch/RetryNotice';
-import { isModelListLoading } from '@/lib/providers/modelFallback';
 import { toast } from '@/hooks/use-toast';
 
 const MODEL_LABEL_STYLES: Record<string, { label: string; className: string }> = {
@@ -91,27 +89,23 @@ export const ModelSelector = ({
 }: ModelSelectorProps) => {
   const [fetchingModels, setFetchingModels] = useState(false);
   const [customModels, setCustomModels] = useState<string[]>([]);
-  const openCodeGo = useOpenCodeGoModels(provider === 'opencode-go');
   const isCustomProvider = provider.startsWith('custom:') && !!customProvider;
-  const providerModels =
-    provider === 'opencode-go' ? openCodeGo.models : availableModels;
-  const modelsLoading = isModelListLoading(provider, {
+  // Global AI settings are legacy browser-key modes: use the client-side model
+  // catalog/waterfall list/client Ollama list (OpenCode Go remains live).
+  const providerModels = useProviderModelOptions(provider, {
+    modelSource: 'browser',
+    staticModels: availableModels,
     backendChecking: provider === 'waterfall' ? ollamaStatus?.checking : undefined,
     ollamaChecking: provider === 'ollama' ? ollamaStatus?.checking : undefined,
-    goLoading: openCodeGo.loading,
-    goError: Boolean(openCodeGo.error),
   });
+  const models = providerModels.models;
+  const modelsLoading = providerModels.staleFallbackBlocked;
   useStaleModelFallback({
     provider,
     selectedModel: model,
-    models: providerModels,
+    models,
     loading: modelsLoading,
-    preferredDefault:
-      provider === 'opencode-go'
-        ? DEFAULT_OPENCODE_GO_MODEL
-        : provider === 'openai'
-          ? DEFAULT_OPENAI_MODEL
-          : undefined,
+    preferredDefault: getPreferredDefaultModel(provider),
     onModelChange: setModel,
   });
 
@@ -119,14 +113,14 @@ export const ModelSelector = ({
   const getDescriptionText = () => {
     if (provider === 'waterfall') {
       return ollamaStatus?.connected
-        ? `Connected to backend gateway. ${availableModels.length} models available across configured free providers.`
+        ? `Connected to backend gateway. ${models.length} models available across configured free providers.`
         : 'Connect backend dev server to discover live active models and provider fallbacks.';
     }
 
     if (provider === 'opencode-go') {
-      return openCodeGo.loading
+      return providerModels.loading
         ? 'Fetching live OpenCode Go models from the backend proxy...'
-        : `OpenCode Go is a paid provider configured on the backend. ${openCodeGo.models.length} models fetched live from the Go proxy.`;
+        : `OpenCode Go is a paid provider configured on the backend. ${models.length} models fetched live from the Go proxy.`;
     }
 
     if (isCustomProvider) {
@@ -134,22 +128,28 @@ export const ModelSelector = ({
     }
     
     if (provider === 'openai') {
-      return 'GPT-4 / GPT-5 models are more powerful. Mini models are faster and cheaper.';
+      return 'GPT-6.3 Astra is the flagship. GPT-6 Luna is faster and cheaper.';
     }
     
     if (provider === 'gemini') {
-      return 'Gemini 3 series are latest models. Gemini 2.5 Flash Lite offers best value.';
+      return 'Gemini 4 series are latest models. Gemini 3.5 Flash Lite offers best value.';
     }
     
     if (provider === 'groq') {
-      return 'Groq provides ultra-fast inference. Llama 3.3 70B recommended for best quality.';
+      return 'Groq provides ultra-fast inference. GPT OSS 120B is recommended for best quality.';
+    }
+
+    if (provider === 'anthropic') {
+      return 'Claude Sonnet 5.5 is the balanced default; Claude Opus 5.5 is the flagship.';
     }
     
-    // Ollama provider
-    if (ollamaStatus?.connected) {
-      return `${availableModels.length} local models available. No API costs.`;
+    if (provider === 'ollama') {
+      return providerModels.loading
+        ? 'Checking your Ollama server for local models...'
+        : `${models.length} local models available. No API costs.`;
     }
-    return 'Install models with: ollama pull llama3.3';
+
+    return 'Select a model for AI operations.';
   };
 
   // Get placeholder text for empty state
@@ -159,25 +159,23 @@ export const ModelSelector = ({
     }
 
     if (provider === 'opencode-go') {
-      return openCodeGo.loading ? 'Loading OpenCode Go models...' : 'Select an OpenCode Go model';
+      return providerModels.loading ? 'Loading OpenCode Go models...' : 'Select an OpenCode Go model';
     }
 
     if (isCustomProvider) {
       return 'Enter model ID (e.g. meta-llama/llama-3-8b-instruct)';
     }
 
-    if (provider === 'openai') {
-      return 'Select a model';
+    if (provider === 'ollama') {
+      if (providerModels.loading) return 'Loading local Ollama models...';
+      return models.length > 0 ? 'Select a model' : 'No local Ollama models available';
     }
-    
-    // Ollama provider
-    if (ollamaStatus?.checking) {
-      return 'Loading models...';
+
+    if (isLiveProvider(provider)) {
+      return providerModels.loading ? 'Loading live models...' : 'Select a model';
     }
-    if (ollamaStatus?.connected) {
-      return 'No models installed';
-    }
-    return 'Connect to Ollama first';
+
+    return 'Select a model';
   };
 
   const handleFetchCustomModels = async () => {
@@ -244,6 +242,8 @@ export const ModelSelector = ({
             ? 'Choose which Groq model to use for AI operations.'
             : provider === 'opencode-go'
             ? 'Choose which OpenCode Go cloud model to use for AI operations.'
+            : provider === 'anthropic'
+            ? 'Choose which Anthropic Claude model to use for AI operations.'
             : 'Choose which local Ollama model to use for AI operations.'
           }
         </CardDescription>
@@ -255,13 +255,13 @@ export const ModelSelector = ({
             {provider === 'opencode-go' && (
               <button
                 type="button"
-                onClick={() => void openCodeGo.refresh()}
-                disabled={openCodeGo.loading}
+                onClick={() => void providerModels.refresh()}
+                disabled={providerModels.loading}
                 title="Refresh OpenCode Go models"
                 className="flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground disabled:opacity-60"
               >
-                <Refresh className={`h-3 w-3 ${openCodeGo.loading ? 'animate-spin' : ''}`} />
-                {openCodeGo.loading ? 'Loading' : `${openCodeGo.models.length} models`}
+                <Refresh className={`h-3 w-3 ${providerModels.loading ? 'animate-spin' : ''}`} />
+                {providerModels.loading ? 'Loading' : `${models.length} models`}
               </button>
             )}
           </div>
@@ -309,7 +309,7 @@ export const ModelSelector = ({
               </SelectTrigger>
               <SelectContent>
                 {provider === 'waterfall' ? (
-                  availableModels.map((modelDef) => (
+                  models.map((modelDef) => (
                     <SelectItem key={modelDef.id} value={modelDef.id}>
                       <div className="flex items-center justify-between w-full gap-3">
                         <div className="flex items-center gap-1.5 truncate">
@@ -323,30 +323,27 @@ export const ModelSelector = ({
                     </SelectItem>
                   ))
                 ) : provider === 'openai' ? (
-                  availableModels.map((modelOption) => (
+                  models.map((modelOption) => (
                     <SelectItem key={modelOption.id} value={modelOption.id}>
                       {modelOption.name}
                     </SelectItem>
                   ))
                 ) : provider === 'gemini' ? (
-                  GEMINI_MODELS.map((modelOption) => {
-                    const modelInfo = GEMINI_MODEL_INFO[modelOption];
-                    return (
-                      <SelectItem key={modelOption} value={modelOption}>
-                        <div className="flex items-center gap-2">
-                          <Sparks className="h-4 w-4" />
-                          <div>
-                            <div>{modelInfo.name}</div>
-                            <div className="text-xs text-muted-foreground">
-                              {modelInfo.description} • {modelInfo.pricing}
-                            </div>
+                  models.map((modelDef) => (
+                    <SelectItem key={modelDef.id} value={modelDef.id}>
+                      <div className="flex items-center gap-2">
+                        <Sparks className="h-4 w-4" />
+                        <div>
+                          <div>{modelDef.name}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {modelDef.cost}
                           </div>
                         </div>
-                      </SelectItem>
-                    );
-                  })
+                      </div>
+                    </SelectItem>
+                  ))
                 ) : provider === 'groq' ? (
-                  groqModels.map((modelDef) => (
+                  models.map((modelDef) => (
                     <SelectItem key={modelDef.id} value={modelDef.id}>
                       <div className="flex items-center justify-between w-full">
                         <span>{modelDef.name}</span>
@@ -357,7 +354,7 @@ export const ModelSelector = ({
                     </SelectItem>
                   ))
                 ) : provider === 'opencode-go' ? (
-                  openCodeGo.models.map((modelDef) => (
+                  models.map((modelDef) => (
                     <SelectItem key={modelDef.id} value={modelDef.id}>
                       <div className="flex items-center justify-between w-full gap-3">
                         <div className="flex min-w-0 items-center gap-2">
@@ -374,10 +371,10 @@ export const ModelSelector = ({
                     </SelectItem>
                   ))
                 ) : (
-                  availableModels && availableModels.length > 0 ? (
-                    availableModels.map((modelOption) => (
+                  models.length > 0 ? (
+                    models.map((modelOption) => (
                       <SelectItem key={modelOption.id} value={modelOption.id}>
-                        {modelOption.id}
+                        {modelOption.name || modelOption.id}
                       </SelectItem>
                     ))
                   ) : (
@@ -390,11 +387,11 @@ export const ModelSelector = ({
             </Select>
           )}
           
-          {provider === 'opencode-go' && openCodeGo.error && !openCodeGo.loading && (
+          {provider === 'opencode-go' && providerModels.error && !providerModels.loading && (
             <p className="text-xs text-destructive">
-              {openCodeGo.error}{' '}
+              {providerModels.error}{' '}
               <RetryNotice
-                onClick={() => void openCodeGo.refresh()}
+                onClick={() => void providerModels.refresh()}
                 className="underline hover:text-destructive/80"
               >
                 Retry

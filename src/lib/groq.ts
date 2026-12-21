@@ -5,7 +5,7 @@
  * Compatible with OpenAI API format for easy integration.
  */
 
-import { STORAGE_KEYS, GROQ_MODELS, type GroqModel } from './constants/aiModels';
+import { STORAGE_KEYS, DEFAULT_GROQ_MODEL, type GroqModel } from './constants/aiModels';
 
 /**
  * Groq API base configuration
@@ -24,16 +24,6 @@ export function getGroqApiKey(): string {
  */
 export function hasGroqApiKey(): boolean {
   return !!getGroqApiKey();
-}
-
-/**
- * Check if a model is a Groq model
- * Rate limits (Free tier):
- * - Most models: 30 requests/min, 1K requests/day
- * - Qwen/Kimi models: 60 requests/min, 1K requests/day
- */
-export function isGroqModel(model: string): boolean {
-  return GROQ_MODELS.includes(model as GroqModel);
 }
 
 /**
@@ -120,7 +110,7 @@ export async function testGroqConnection(): Promise<{
   speed?: number;
 }> {
   try {
-    const testModel: GroqModel = 'llama-3.3-70b-versatile';
+    const testModel: GroqModel = DEFAULT_GROQ_MODEL;
     const testMessages = [{ role: 'user', content: 'Say "Connection successful" in 3 words or less.' }];
     
     const startTime = Date.now();

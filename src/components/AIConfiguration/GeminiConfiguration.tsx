@@ -145,27 +145,27 @@ export const GeminiConfiguration = ({
               <div className="flex items-start gap-2">
                 <Badge variant="outline" className="mt-0.5">Best Value</Badge>
                 <div>
-                  <div className="font-medium">Gemini 2.5 Flash Lite</div>
+                  <div className="font-medium">Gemini 3.5 Flash Lite</div>
                   <div className="text-xs text-muted-foreground">
-                    $0.10/M tokens - Perfect for high-volume tasks
+                    $0.30/$2.50 per 1M tokens - Fast and efficient for high-volume tasks
                   </div>
                 </div>
               </div>
               <div className="flex items-start gap-2">
                 <Badge variant="outline" className="mt-0.5">Latest</Badge>
                 <div>
-                  <div className="font-medium">Gemini 3 Pro</div>
+                  <div className="font-medium">Gemini 4 Carbon (Flagship Reasoning)</div>
                   <div className="text-xs text-muted-foreground">
-                    Most capable - 50%+ better than 2.5 Pro
+                    Most capable Gemini 4 series model - pricing TBD
                   </div>
                 </div>
               </div>
               <div className="flex items-start gap-2">
                 <Badge variant="outline" className="mt-0.5">Balanced</Badge>
                 <div>
-                  <div className="font-medium">Gemini 2.5 Flash</div>
+                  <div className="font-medium">Gemini 4 Hydrogen (Everyday)</div>
                   <div className="text-xs text-muted-foreground">
-                    $0.40/M tokens - Fast and efficient
+                    Everyday Gemini 4 model for general tasks - pricing TBD
                   </div>
                 </div>
               </div>
