@@ -10,3 +10,4 @@ alternatives considered/rejected.
 - [ADR-0005](./0005-llm-first-coverage-review.md) — LLM-first Coverage Reviewer
 - [ADR-0006](./0006-deep-research-run-lifecycle.md) — atomic claims, abort/cap semantics, boot sweep, provider-only retry
 - [ADR-0007](./0007-conversational-run-continuation.md) — conversational continuation, enrichment retries, provider partial stops and schema/provider-state compatibility
+- [ADR-0008](./0008-job-sourcing-routes.md) — stateless job sourcing routes (/api/jobs/*), source boundaries and costs, rejected alternatives

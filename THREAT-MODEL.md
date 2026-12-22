@@ -4,14 +4,17 @@ Scope: the surfaces, principals, and invariants changed by PR #13
 (`fix(deep-research): post-merge review fixes for AI Deep Researcher`),
 PR #14 (`feat(deep-research): support conversational run continuation`), and
 PR #17 / BRA-10 (`feat(ai-writer-agent): move writer/reviewer agents
-server-side with reusable provider layer`), merged together, and the
-features they harden. This is a
-local-first tool; assumptions are stated explicitly so future changes do not
-silently cross them. Run lifecycle decisions (atomic claims, abort/cap
-semantics, boot sweep, provider-only retry) are recorded in
+server-side with reusable provider layer`), and BRA-26
+(`feat(job-sourcing): stateless /api/jobs/* routes`), merged together or in
+flight, and the features they harden. This is a local-first tool; assumptions
+are stated explicitly so future changes do not silently cross them. Run
+lifecycle decisions (atomic claims, abort/cap semantics, boot sweep,
+provider-only retry) are recorded in
 [ADR-0006](docs/adr/0006-deep-research-run-lifecycle.md); continuation,
 enrichment retry, provider partial-stop and schema/provider-state decisions are
-recorded in [ADR-0007](docs/adr/0007-conversational-run-continuation.md).
+recorded in [ADR-0007](docs/adr/0007-conversational-run-continuation.md); job
+sourcing source boundaries, costs, and rejected alternatives are recorded in
+[ADR-0008](docs/adr/0008-job-sourcing-routes.md).
 
 ## Assets and principals
 
@@ -29,8 +32,8 @@ recorded in [ADR-0007](docs/adr/0007-conversational-run-continuation.md).
   no authentication for `@mastra/pg`.
 - **External providers**: LLM waterfalls (Ollama, Nvidia NIM, Cloudflare,
   OpenRouter, Google AI Studio, Groq), OpenCode Go paid proxy, paid/search
-  providers (Exa, Firecrawl, Parallel), Apollo, Apify, and self-called
-  `/api/search` + `/api/reader` upstreams.
+  providers (Exa, Firecrawl, Parallel), Apollo, Apify (including job-board actors
+  for `/api/jobs/*`), and self-called `/api/search` + `/api/reader` upstreams.
 - **Untrusted data**: user goals, Output Schemas, messages, search results,
   page content, provider/LLM tool output, upstream error bodies, and query /
   actor inputs from model-authored tool calls.
@@ -680,6 +683,113 @@ Invariant:
   **Deferred/out-of-scope:**
   multi-user or network-exposed deployment, auth, and rate limits belong to
   deployment hardening, not this local-first PR.
+
+### 11. Job sourcing routes (`/api/jobs/*`, BRA-26)
+
+Surfaces: `POST /api/jobs/discover`, `POST /api/jobs/company`, and
+`POST /api/jobs/job` (app/api/jobs/*) with pure job logic under
+`api/bricks-api/lib/jobs/`. Principal is the local API caller (same
+unauthenticated local-first boundary as §7: CORS `*`, no auth, no rate limit).
+Developer/operator owns `EXA_API_KEY`, `APIFY_API_TOKEN`/`APIFY_API_KEY`, and
+provider credits; external providers receive only route inputs (query, filters,
+ATS domains, actor inputs, or a public job URL).
+
+Invariant:
+
+- **No keys in requests, responses, or logs.** `EXA_API_KEY` is shared with the
+  existing search/Deep Research paths; Apify token resolves from
+  `APIFY_API_TOKEN` with `APIFY_API_KEY` fallback. Keys are attached server-side
+  only (Exa header / Apify `Authorization: Bearer`). Error text is stripped of
+  control characters, redacted for configured Exa/Apify secrets and common auth
+  patterns, and bounded to 300 characters before appearing in per-source
+  `error` statuses or route failures. Request JSON is read through the shared
+  bounded body reader; unknown `sources` names and malformed `/api/jobs/job`
+  URLs return `400`.
+- **Paid-source gating and spend bounds.** The default `sources` selection is
+  the free pair only (`himalayas`, `workable`); paid Exa sources (`ats`,
+  `social`) and Apify sources (`linkedin`, `wellfound`, `indeed`, `yc`) run only
+  when explicitly named or when `sources` includes `all`. Missing keys produce
+  per-source `not_configured` without calling the provider. Per-source failures
+  are isolated (HTTP `200` with `status: 'error'`) and bounded by per-source
+  concurrency/timeout (90s), `limitPerSource` (default 20, clamp 1..50), fixed
+  actor inputs, one Exa `/search` per ATS domain group with
+  `JOBS_ATS_RESULTS_PER_GROUP` (default 5, clamp 1..10), and `contents.highlights`
+  only (no full page fetch/scrape for ATS hits). `JOBS_ATS_DOMAINS` overrides
+  are validated (non-empty array of `{name, domains}`); malformed config fails
+  the source request with a redacted error rather than an unhandled crash.
+- **Untrusted external job content.** Job HTML, descriptions, snippets, salary
+  and location strings, Exa records/highlights, and Apify dataset items are
+  untrusted data: they are length/shape-normalized into `NormalizedJob`, never
+  executed server-side, never treated as instructions (routes perform no AI
+  qualification and call no model), and never used to choose fetch targets or
+  actor inputs. `description_html` is returned in full when the source provides
+  it and is never truncated; `snippet` is set only from Exa indexed
+  summary/highlights. Local boolean query filters strip HTML tags/entities
+  before matching. No auto-apply, outreach, or outbound messaging exists in
+  these routes. The `social` source accepts LinkedIn `/posts/` URLs only and
+  rejects X/Twitter, mirrors, job boards, and aggregators.
+- **SSRF guard on `/api/jobs/job`.** Caller-supplied `url` must be public
+  `http`/`https`; the plain HTTP fetch path (ATS API or `JobPosting` JSON-LD)
+  blocks loopback, private/link-local ranges, and cloud metadata hosts and
+  revalidates every redirect target against the same policy before following.
+  The official ATS API path (Greenhouse/Lever/Ashby/Workable) uses fixed
+  platform hosts and identifiers, never the caller's host. Only when the plain
+  fetch path fails does the route fall back to the existing public-page scraper
+  waterfall `POST /api/fetch-page` (Firecrawl/TinyFish/scrape.do/ScraperAPI/
+  Diffbot/Tavily/Scrapfly) — public pages only, no login, cookies, or CDP. A
+  scraper-only result returns the scraped content as `description_html` with
+  `status: 'unknown'` and `method: 'scraper'`; `404`/`410` on the official path
+  maps to `status: 'closed'`; malformed/private URLs are rejected.
+- **Company resolution.** `/api/jobs/company` resolves only via explicit
+  `atsUrl`, explicit `source`+`slug`, or deterministic public ATS API probes
+  from `company`/`domain` — no Exa/web search, no user-controlled probe hosts.
+  Unresolved companies return `422`.
+- **Stateless.** No caching, persistence, disk state, or daily ledger is added;
+  no job data is written to PGlite or elsewhere. Dedupe (normalized company +
+  normalized title + canonical `apply_url`) happens in memory per response.
+- **No Puppeteer/CDP or browser sessions.** These routes use plain server-side
+  `fetch` only; the `/api/fetch-page` fallback does not use Puppeteer. Public
+  signed-out job pages only; no logged-in cookies or browser profiles.
+
+- **Coverage:** deterministic backend tests (`api/bricks-api/tests/jobs-*.test.ts`)
+  cover query parsing/filtering (`AND`/`OR`/`NOT`/quotes/parentheses), date-window
+  handling (undated dropped when active), dedupe, source adapters (mocked
+  provider HTTP boundaries), social URL filtering, company ATS mapping/probing,
+  job detail ATS/JSON-LD/scraper paths, SSRF/private/redirect rejection, route
+  validation (400/422/partial `error`/`not_configured`), and secret redaction.
+  Project-local verification instructions and scenarios live in
+  `.agents/skills/verify-bricks-api/features/job-sourcing-routes.md`.
+  - **Live-verified 2026-12-22** (evidence captured outside the repo under
+    `%TEMP%\bricks-verify-job-sourcing\...`): free discover (`himalayas` +
+    `workable`), validation cases, `/api/jobs/company` against live
+    Greenhouse/Lever/Ashby/Workable boards (Databento, Soum, SearchApi,
+    RemoFirst) and unresolved 422, `/api/jobs/job` against live ATS URLs
+    (Greenhouse/Lever/Ashby), a live public `JobPosting` JSON-LD page
+    (`somniosoftware.recruitee.com`), closed/404, and rejected private/metadata
+    URLs; paid Exa `ats` (10 ATS groups), Exa Agent `social` (LinkedIn-only),
+    and one capped Apify run each for `linkedin`, `wellfound`, `indeed`, `yc`.
+    Live verification caught and fixed two adapter bugs: Wellfound now sends an
+    inferred role (e.g. `full-stack-engineer`) because the actor requires a
+    role/location/start URL, and company probing now prefers a non-empty board
+    over an earlier empty valid board (RemoFirst resolves to Workable). Total
+    paid live smoke spend was about **$0.12** (within the approved
+    ~$0.12-0.15 cap); experimental source probing added ~$0.13 earlier.
+  - **Residual/needs-validation:** the `/api/fetch-page` scraper fallback was
+    **not run live** (its configured paid providers sit outside the approved
+    smoke cap) — covered by mocked-boundary route tests only. YC uses
+    date-only `posted_at_approx` dates; a strict 7-day cutoff can exclude a job
+    posted on the boundary day (observed live: 1 job dated 2026-12-15 dropped
+    against a 2026-12-22T21:00Z cutoff; summary row was correctly dropped).
+    External provider markup/pricing/rate limits can drift; job-board scraping
+    terms are the operator's responsibility.
+  - **Residual risk:** the routes are unauthenticated with CORS `*`, so any local
+    web page or process can spend configured Exa/Apify credits when it names
+    paid sources or `all`; bounded by the caps above but not by rate limiting.
+    `/api/fetch-page` fallback inherits the existing §7 public-fetch SSRF surface.
+  - **Deferred/out-of-scope:** auth/origin allowlists/rate limits (deployment
+    hardening), caching/ledger, AI qualification, auto-apply/outreach,
+    Puppeteer/CDP, paid aggregators (Jooble/Adzuna/JSearch/Serper), extra free
+    feeds, X/Twitter, and non-Greenhouse/Lever/Ashby/Workable company adapters.
 
 ## Accepted residual limits (deferred / needs-validation)
 
