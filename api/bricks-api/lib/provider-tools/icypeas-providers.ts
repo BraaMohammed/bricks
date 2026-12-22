@@ -1,10 +1,11 @@
-import { errorMessage, readNonEmptyEnv, redactSecret } from './env';
-import { truncateErrorMessage } from './errors';
+import { readNonEmptyEnv } from './env';
 import {
     createIcypeasClient,
     type IcypeasClient,
     type IcypeasClientDeps,
 } from './icypeas-client';
+import { sanitizeProviderErrorMessage } from './provider-client-utils';
+import { createClientRouteProvider } from './provider-factory';
 import type {
     Env,
     FindEmailInput,
@@ -39,29 +40,23 @@ function resolveClient(apiKey: string, deps: IcypeasProviderDeps): IcypeasClient
     return deps.client ?? createIcypeasClient({ ...deps.clientDeps, apiKey });
 }
 
-function sanitizeProviderError(error: unknown, apiKey: string): Error {
-    return new Error(truncateErrorMessage(
-        redactSecret(errorMessage(error) || 'Icypeas request failed', apiKey),
-    ));
+function sanitizeProviderError(error: unknown, env: Env): Error {
+    return sanitizeProviderErrorMessage(error, 'Icypeas request failed', [
+        readNonEmptyEnv(env, ICYPEAS_API_KEY_ENV),
+    ]);
 }
 
 function createIcypeasProvider<TInput, TResult>(
     deps: IcypeasProviderDeps,
     invoke: (client: IcypeasClient, input: TInput) => Promise<TResult>,
 ): RouteProvider<TInput, TResult> {
-    return {
+    return createClientRouteProvider({
         name: ICYPEAS_PROVIDER_NAME,
         isConfigured: (env) => isIcypeasConfigured(env),
-        run: async (input, env) => {
-            const apiKey = requireIcypeasApiKey(env);
-            const client = resolveClient(apiKey, deps);
-            try {
-                return await invoke(client, input);
-            } catch (error) {
-                throw sanitizeProviderError(error, apiKey);
-            }
-        },
-    };
+        createClient: (env) => resolveClient(requireIcypeasApiKey(env), deps),
+        invoke,
+        sanitizeError: sanitizeProviderError,
+    });
 }
 
 export function createIcypeasVerifyEmailProvider(

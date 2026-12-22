@@ -1,6 +1,11 @@
 import { redactSecret } from './env';
-import { truncateErrorMessage } from './errors';
-import { utf8ByteLength } from './http';
+import { truncateText } from './errors';
+import {
+    firstString,
+    isRecord,
+    readBoundedJsonResponse,
+    sanitizeProviderErrorMessage,
+} from './provider-client-utils';
 import { createRateGate, type RateGate } from './read-gate';
 import type {
     EmailCandidate,
@@ -93,21 +98,6 @@ export function getDefaultIcypeasReadGate(): RateGate {
     return defaultReadGate;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function firstString(...values: unknown[]): string | undefined {
-    for (const value of values) {
-        if (typeof value === 'string' && value.trim().length > 0) return value.trim();
-    }
-    return undefined;
-}
-
-function truncate(value: string, maxLength: number): string {
-    return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value;
-}
-
 function formatValidationErrorEntry(entry: unknown, depth = 0): string {
     if (typeof entry === 'string') return entry;
     if (Array.isArray(entry)) {
@@ -149,9 +139,9 @@ function summarizeValidationErrors(validationErrors: unknown, apiKey: string): s
     const parts: string[] = [];
     for (const entry of entries.slice(0, 5)) {
         const part = formatValidationErrorEntry(entry);
-        if (part) parts.push(truncate(redactSecret(part, apiKey), 200));
+        if (part) parts.push(truncateText(redactSecret(part, apiKey), 200));
     }
-    const summary = truncate(parts.join('; '), 500);
+    const summary = truncateText(parts.join('; '), 500);
     return summary || 'invalid input';
 }
 
@@ -166,62 +156,14 @@ function formatHttp422(data: unknown, apiKey: string): string {
             typeof data.error === 'string' ? data.error : undefined,
         );
         if (message) {
-            return `Icypeas validation error: ${truncate(redactSecret(message, apiKey), 300)}`;
+            return `Icypeas validation error: ${truncateText(redactSecret(message, apiKey), 300)}`;
         }
     }
     return 'Icypeas HTTP 422';
 }
 
 function sanitizeError(error: unknown, apiKey: string): Error {
-    const raw = error instanceof Error ? error.message : String(error);
-    const message = truncateErrorMessage(redactSecret(raw || 'Icypeas request failed', apiKey));
-    return new Error(message);
-}
-
-function declaredContentLength(response: Response): number | undefined {
-    const headers = (response as { headers?: unknown }).headers;
-    let raw: string | null = null;
-    if (headers && typeof (headers as Headers).get === 'function') {
-        raw = (headers as Headers).get('content-length');
-    } else if (headers && typeof headers === 'object') {
-        const record = headers as Record<string, unknown>;
-        const key = Object.keys(record).find((name) => name.toLowerCase() === 'content-length');
-        if (key) raw = String(record[key]);
-    }
-    if (!raw) return undefined;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
-}
-
-async function tryReadJson(response: Response): Promise<unknown> {
-    const declared = declaredContentLength(response);
-    if (declared !== undefined && declared > ICYPEAS_MAX_RESPONSE_BYTES) {
-        throw new Error('Icypeas response exceeds maximum size');
-    }
-    if (typeof response.text === 'function') {
-        let text: string;
-        try {
-            text = await response.text();
-        } catch {
-            return undefined;
-        }
-        if (utf8ByteLength(text) > ICYPEAS_MAX_RESPONSE_BYTES) {
-            throw new Error('Icypeas response exceeds maximum size');
-        }
-        try {
-            return JSON.parse(text);
-        } catch {
-            return undefined;
-        }
-    }
-    if (typeof response.json === 'function') {
-        try {
-            return await response.json();
-        } catch {
-            return undefined;
-        }
-    }
-    return undefined;
+    return sanitizeProviderErrorMessage(error, 'Icypeas request failed', [apiKey]);
 }
 
 function readSearchStatus(item: Record<string, unknown>): string {
@@ -229,7 +171,7 @@ function readSearchStatus(item: Record<string, unknown>): string {
 }
 
 function statusLabel(status: string): string {
-    return status ? truncate(status, 80) : 'unknown';
+    return status ? truncateText(status, 80) : 'unknown';
 }
 
 function firstResultEmail(item: Record<string, unknown>): Record<string, unknown> | undefined {
@@ -291,11 +233,11 @@ function extractEmailCandidates(item: Record<string, unknown>): EmailCandidate[]
     for (const entry of results.emails) {
         if (candidates.length >= MAX_RETURNED_RESULTS) break;
         if (!isRecord(entry)) continue;
-        const email = truncate(firstString(entry.email) ?? '', MAX_EMAIL_LENGTH);
+        const email = truncateText(firstString(entry.email) ?? '', MAX_EMAIL_LENGTH);
         if (!email) continue;
         const rawCertainty = typeof entry.certainty === 'string' ? entry.certainty.trim() : '';
-        const certainty = truncate(rawCertainty, MAX_CERTAINTY_LENGTH);
-        const mxProvider = truncate(firstString(entry.mxProvider) ?? '', MAX_MX_PROVIDER_LENGTH);
+        const certainty = truncateText(rawCertainty, MAX_CERTAINTY_LENGTH);
+        const mxProvider = truncateText(firstString(entry.mxProvider) ?? '', MAX_MX_PROVIDER_LENGTH);
         candidates.push({
             email,
             status: normalizeEmailStatus(certainty),
@@ -307,13 +249,13 @@ function extractEmailCandidates(item: Record<string, unknown>): EmailCandidate[]
 }
 
 function boundedString(...values: unknown[]): string {
-    return truncate(firstString(...values) ?? '', MAX_PROVIDER_TEXT_LENGTH);
+    return truncateText(firstString(...values) ?? '', MAX_PROVIDER_TEXT_LENGTH);
 }
 
 function normalizeLead(lead: Record<string, unknown>): NormalizedLead {
     const firstName = boundedString(lead.firstname, lead.firstName);
     const lastName = boundedString(lead.lastname, lead.lastName);
-    const fullName = truncate(
+    const fullName = truncateText(
         firstString(lead.fullName) ?? [firstName, lastName].filter(Boolean).join(' '),
         MAX_PROVIDER_TEXT_LENGTH,
     );
@@ -443,13 +385,19 @@ export function createIcypeasClient(deps: IcypeasClientDeps): IcypeasClient {
             }
             if (!ok) {
                 if (status === 422) {
-                    const errorBody = await tryReadJson(response);
+                    const errorBody = await readBoundedJsonResponse(response, {
+                        maxBytes: ICYPEAS_MAX_RESPONSE_BYTES,
+                        providerLabel: 'Icypeas',
+                    });
                     throw new Error(formatHttp422(errorBody, apiKey));
                 }
                 throw new Error(`Icypeas HTTP ${status}`);
             }
 
-            const data = await tryReadJson(response);
+            const data = await readBoundedJsonResponse(response, {
+                maxBytes: ICYPEAS_MAX_RESPONSE_BYTES,
+                providerLabel: 'Icypeas',
+            });
             if (!isRecord(data)) throw new Error('Icypeas malformed response');
             if (data.success === false) {
                 if (data.validationErrors !== undefined && data.validationErrors !== null) {
@@ -558,7 +506,7 @@ export function createIcypeasClient(deps: IcypeasClientDeps): IcypeasClient {
                 const phones = data.phones
                     .filter((phone): phone is string => typeof phone === 'string' && phone.trim().length > 0)
                     .slice(0, MAX_RETURNED_RESULTS)
-                    .map((phone) => truncate(phone, MAX_PROVIDER_TEXT_LENGTH));
+                    .map((phone) => truncateText(phone, MAX_PROVIDER_TEXT_LENGTH));
                 if (phones.length === 0) {
                     return { phones: [], status: 'not_found', reason: 'not_found' };
                 }

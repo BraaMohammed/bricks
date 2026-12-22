@@ -2,6 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createFindEmailHandler } from '../lib/provider-tools/handlers/find-email';
+import { createIcypeasFindEmailProvider } from '../lib/provider-tools/icypeas-providers';
+import { getDefaultRouteProviders } from '../lib/provider-tools/registry';
+import { createTombaFindEmailProvider } from '../lib/provider-tools/tomba-providers';
 import type {
   FindEmailInput,
   FindEmailOutcome,
@@ -11,8 +14,10 @@ import * as findEmailRoute from '../app/api/find-email/route';
 import {
   expectCors,
   fakeProvider,
+  json,
   postJson,
   postRaw,
+  scriptedFetch,
 } from './provider-test-helpers';
 
 describe('find-email route handler', () => {
@@ -153,6 +158,74 @@ describe('find-email route handler', () => {
       reason: 'not_found',
       error: null,
     });
+  });
+
+  it('uses Tomba standalone and cascades from Icypeas through the route handler', async () => {
+    const standaloneFetch = scriptedFetch([
+      () => json({ data: { email: 'ada@acme.com', verification: { status: 'valid' } } }),
+    ]);
+    const standalone = createFindEmailHandler({
+      env: { TOMBA_API_KEY: 'tomba-key', TOMBA_SECRET_KEY: 'tomba-secret' },
+      providers: getDefaultRouteProviders('find-email', {
+        tomba: { clientDeps: { fetch: standaloneFetch.fetchFn } },
+      }),
+    });
+    const standaloneResult = await postJson(standalone, {
+      firstname: 'Ada',
+      domainOrCompany: 'acme.com',
+    });
+    assert.equal(standaloneResult.response.status, 200);
+    assert.deepEqual(standaloneResult.json, {
+      emails: [{ email: 'ada@acme.com', status: 'verified', certainty: 'valid' }],
+      status: 'found',
+      service: 'tomba',
+      reason: 'found',
+      error: null,
+    });
+    assert.equal(standaloneFetch.requests.length, 1);
+    assert.equal(standaloneFetch.requests[0].headers['x-tomba-key'], 'tomba-key');
+    assert.equal(standaloneFetch.requests[0].headers['x-tomba-secret'], 'tomba-secret');
+    assert.equal(JSON.stringify(standaloneResult.json).includes('tomba-secret'), false);
+
+    const cascadeFetch = scriptedFetch([
+      (request) => {
+        if (request.url.includes('icypeas.com')) return json({}, 500);
+        if (request.url.includes('/email-finder')) {
+          return json({ data: { email: 'ada@tomba.com', verification: { status: 'accept_all' } } });
+        }
+        throw new Error(`unexpected url ${request.url}`);
+      },
+    ]);
+    const cascade = createFindEmailHandler({
+      env: {
+        ICYPEAS_API_KEY: 'icypeas-key',
+        TOMBA_API_KEY: 'tomba-key',
+        TOMBA_SECRET_KEY: 'tomba-secret',
+      },
+      providers: [
+        createIcypeasFindEmailProvider({
+          clientDeps: { fetch: cascadeFetch.fetchFn, sleep: async () => undefined },
+        }),
+        createTombaFindEmailProvider({
+          clientDeps: { fetch: cascadeFetch.fetchFn },
+        }),
+      ],
+    });
+    const cascadeResult = await postJson(cascade, {
+      firstname: 'Ada',
+      domainOrCompany: 'acme.com',
+    });
+    assert.equal(cascadeResult.response.status, 200);
+    assert.deepEqual(cascadeResult.json, {
+      emails: [{ email: 'ada@tomba.com', status: 'catch_all', certainty: 'accept_all' }],
+      status: 'found',
+      service: 'tomba',
+      reason: 'found',
+      error: null,
+    });
+    assert.equal(cascadeFetch.requests.length, 2);
+    assert.equal(JSON.stringify(cascadeResult.json).includes('icypeas-key'), false);
+    assert.equal(JSON.stringify(cascadeResult.json).includes('tomba-key'), false);
   });
 
   it('returns 200 service_error/all_failed with the last error and redacts configured secrets', async () => {

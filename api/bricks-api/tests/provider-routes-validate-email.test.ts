@@ -147,6 +147,95 @@ describe('validate-email route handler (Icypeas last integration)', () => {
     assert.deepEqual(verifyCalls, ['ada@acme.com']);
   });
 
+  it('cascades from an Icypeas failure to Tomba verification last when Tomba is configured', async () => {
+    const requests: RecordedRequest[] = [];
+    const fakeFetch = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const req = recorded(url, init);
+      requests.push(req);
+      if (req.url.endsWith('/email-verification')) {
+        return json({ success: false, message: 'upstream failure' }, 500);
+      }
+      if (req.url.startsWith('https://api.tomba.io/v1/email-verifier')) {
+        return json({ data: { email: { status: 'valid' } } });
+      }
+      throw new Error(`unexpected url ${req.url}`);
+    };
+    const handler = createValidateEmailHandler({
+      env: {
+        VERIFY_EMAIL_ENABLED: 'true',
+        ICYPEAS_API_KEY: 'icypeas-key',
+        TOMBA_API_KEY: 'tomba-key',
+        TOMBA_SECRET_KEY: 'tomba-secret',
+      },
+      resolveMx: async () => mxRecords,
+      fetch: fakeFetch as unknown as typeof fetch,
+      sleep: async () => undefined,
+      random: () => 0.5,
+    });
+
+    const { response, json: body } = await postJson<ValidateEmailResponse>(handler, {
+      email: 'ADA@acme.com',
+    });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, {
+      email: 'ada@acme.com',
+      status: 'valid',
+      service: 'tomba',
+      reason: 'valid',
+      error: null,
+    });
+    assert.equal(requests.length, 2);
+    assert.match(requests[0].url, /\/email-verification$/);
+    assert.equal(requests[0].headers.authorization, 'icypeas-key');
+    const tombaUrl = new URL(requests[1].url);
+    assert.equal(tombaUrl.origin + tombaUrl.pathname, 'https://api.tomba.io/v1/email-verifier');
+    assert.equal(tombaUrl.searchParams.get('email'), 'ada@acme.com');
+    assert.equal(requests[1].headers['x-tomba-key'], 'tomba-key');
+    assert.equal(requests[1].headers['x-tomba-secret'], 'tomba-secret');
+    assert.equal(JSON.stringify(body).includes('icypeas-key'), false);
+    assert.equal(JSON.stringify(body).includes('tomba-key'), false);
+    assert.equal(JSON.stringify(body).includes('tomba-secret'), false);
+    expectCors(response);
+  });
+
+  it('uses Tomba when it is the only configured verification provider', async () => {
+    const requests: RecordedRequest[] = [];
+    const fakeFetch = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const req = recorded(url, init);
+      requests.push(req);
+      if (req.url.startsWith('https://api.tomba.io/v1/email-verifier')) {
+        return json({ data: { email: { status: 'accept_all' } } });
+      }
+      throw new Error(`unexpected url ${req.url}`);
+    };
+    const handler = createValidateEmailHandler({
+      env: { TOMBA_API_KEY: 'tomba-key', TOMBA_SECRET_KEY: 'tomba-secret' },
+      resolveMx: async () => mxRecords,
+      fetch: fakeFetch as unknown as typeof fetch,
+      sleep: async () => undefined,
+    });
+
+    const { response, json: body } = await postJson<ValidateEmailResponse>(handler, {
+      email: 'ada@acme.com',
+    });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, {
+      email: 'ada@acme.com',
+      status: 'catch_all',
+      service: 'tomba',
+      reason: 'catch_all_domain',
+      error: null,
+    });
+    assert.equal(requests.length, 1);
+    const url = new URL(requests[0].url);
+    assert.equal(url.origin + url.pathname, 'https://api.tomba.io/v1/email-verifier');
+    assert.equal(url.searchParams.get('email'), 'ada@acme.com');
+    assert.equal(requests[0].headers['x-tomba-key'], 'tomba-key');
+    assert.equal(requests[0].headers['x-tomba-secret'], 'tomba-secret');
+  });
+
   it('returns 503 route_disabled when VERIFY_EMAIL_ENABLED is false and skips DNS/providers', async () => {
     let mxCalls = 0;
     const handler = createValidateEmailHandler({

@@ -84,9 +84,14 @@ export function expectCors(response: Response, methods = 'GET, POST, OPTIONS') {
 
 export interface RecordedRequest {
   url: string;
+  method: string;
   headers: Record<string, string>;
   body: unknown;
 }
+
+export type FetchResponder = (
+  request: RecordedRequest,
+) => Response | Promise<Response>;
 
 export function recorded(url: RequestInfo | URL, init?: RequestInit): RecordedRequest {
   const headers: Record<string, string> = {};
@@ -103,13 +108,34 @@ export function recorded(url: RequestInfo | URL, init?: RequestInit): RecordedRe
       body = init.body;
     }
   }
-  return { url: String(url), headers, body };
+  return {
+    url: String(url),
+    method: init?.method ?? 'GET',
+    headers,
+    body,
+  };
 }
 
-export function json(body: unknown, status = 200): Response {
+export function scriptedFetch(responders: FetchResponder[]) {
+  const requests: RecordedRequest[] = [];
+  const fetchFn = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const request = recorded(url, init);
+    requests.push(request);
+    const responder = responders[requests.length - 1] ?? responders[responders.length - 1];
+    if (!responder) throw new Error(`Unexpected fetch call: ${request.url}`);
+    return responder(request);
+  };
+  return { fetchFn: fetchFn as unknown as typeof fetch, requests };
+}
+
+export function json(
+  body: unknown,
+  status = 200,
+  headers: Record<string, string> = {},
+): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
   });
 }
 

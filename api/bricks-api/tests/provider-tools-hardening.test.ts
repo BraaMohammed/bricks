@@ -24,62 +24,13 @@ import type {
 } from '../lib/provider-tools/types';
 import {
   fakeProvider,
+  json,
   postJson,
   postRaw,
+  scriptedFetch,
 } from './provider-test-helpers';
 
 const TEST_KEY = 'icypeas-test-secret-key-12345';
-
-interface RecordedRequest {
-  url: string;
-  method: string;
-  headers: Record<string, string>;
-  body: unknown;
-}
-
-type Responder = (request: RecordedRequest) => Response | Promise<Response>;
-
-function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json', ...headers },
-  });
-}
-
-function record(url: unknown, init?: RequestInit): RecordedRequest {
-  const headers: Record<string, string> = {};
-  if (init?.headers && typeof init.headers === 'object' && !Array.isArray(init.headers)) {
-    for (const [key, value] of Object.entries(init.headers as Record<string, string>)) {
-      headers[key.toLowerCase()] = String(value);
-    }
-  }
-  let body: unknown;
-  if (typeof init?.body === 'string') {
-    try {
-      body = JSON.parse(init.body);
-    } catch {
-      body = init.body;
-    }
-  }
-  return {
-    url: String(url),
-    method: init?.method ?? 'GET',
-    headers,
-    body,
-  };
-}
-
-function scriptedFetch(responders: Responder[]) {
-  const requests: RecordedRequest[] = [];
-  const fetchFn = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const request = record(url, init);
-    requests.push(request);
-    const responder = responders[requests.length - 1] ?? responders[responders.length - 1];
-    if (!responder) throw new Error(`Unexpected fetch call: ${request.url}`);
-    return responder(request);
-  };
-  return { fetchFn: fetchFn as unknown as typeof fetch, requests };
-}
 
 function fastDeps(fetchFn: typeof fetch, overrides: Partial<IcypeasClientDeps> = {}): IcypeasClientDeps {
   let now = 0;

@@ -35,7 +35,7 @@ curl.exe -s http://127.0.0.1:8080/app
 
 - `GET /api/provider-tools` must return JSON booleans `{ "findPeople": ..., "findEmail": ..., "findPhone": ..., "verifyEmail": ... }`. No API keys should appear in this response.
 - Check the backend process owns port 3000 and the Vite process owns 8080 before driving; do not drive a server you did not start when unsure whose instance it is.
-- For live Provider Mode runs, confirm the route capability you are about to exercise is `true` (server `.env.local` has the key and the route flag is not `false`/`0`/`off`/`no`) and get explicit developer approval because live calls can spend provider credits (Icypeas email-search 1 credit/found, phone-search 20 credits/found, find-people 0.02 credit/result, email-verification 0.1 credit).
+- For live Provider Mode runs, confirm the route capability you are about to exercise is `true` (server `.env.local` has the key and the route flag is not `false`/`0`/`off`/`no`) and get explicit developer approval because live calls can spend provider credits (Icypeas email-search 1 credit/found, phone-search 20 credits/found, find-people 0.02 credit/result, email-verification 0.1 credit). Tomba is an optional last-resort fallback when both `TOMBA_API_KEY` and `TOMBA_SECRET_KEY` are set and may spend Tomba credits if Icypeas is unconfigured or fails.
 
 ## Drive
 
