@@ -77,3 +77,4 @@ cmd /c node tests/e2e/provider-mode.e2e.mjs
 See [features/README.md](./features/README.md) and:
 - [features/provider-mode.md](./features/provider-mode.md)
 - [features/provider-tool-gating.md](./features/provider-tool-gating.md)
+- [features/job-sourcing-routes.md](./features/job-sourcing-routes.md)

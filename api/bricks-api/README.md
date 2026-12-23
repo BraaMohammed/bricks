@@ -15,6 +15,7 @@ Runs separately from the Vite frontend. Handles anything that can't run client-s
 - **Serverless Page Fetcher (`/api/fetch-page`)** — Puppeteer-free URL reading waterfall: Fetch → Firecrawl → TinyFish → scrape.do → ScraperAPI → Diffbot → Tavily → Scrapfly.
 - **Email Validation Cascade (`/api/validate-email`)** — Routes email validation through the configured validation providers (QuickEmailVerification, Verifalia, MillionVerifier, ZeroBounce, Emailable, Hunter, BillionVerify, Reoon, Icypeas, and Tomba) in sequence to maximize accuracy and stay within free tiers.
 - **Provider Waterfall Routes (`/api/find-email`, `/api/find-phone`, `/api/find-people`)** — Server-side enrichment waterfalls with Icypeas as the first provider; Tomba is an optional last-resort fallback for find-email and find-phone (not find-people). Routes are built on a shared extensible provider runner, and `GET /api/provider-tools` tells the frontend which options are enabled and configured so agents only receive available tools.
+- **Job Sourcing Routes (`/api/jobs/discover`, `/api/jobs/company`, `/api/jobs/job`)** — Stateless job discovery across free sources by default (Himalayas, Workable) plus optional paid Exa/Apify sources, deterministic company-to-ATS resolution, and job URL inspection with full descriptions. No caching, persistence, AI qualification, or auto-apply.
 
 ---
 
@@ -71,6 +72,14 @@ FIND_EMAIL_ENABLED=true
 FIND_PHONE_ENABLED=true
 VERIFY_EMAIL_ENABLED=true
 
+# ── Job Sourcing Routes (/api/jobs/*) ─────────────────────────────────────────
+EXA_API_KEY=                       # shared with /api/search; powers paid ats + social
+APIFY_API_TOKEN=                   # paid Apify actors; APIFY_API_KEY also accepted
+APIFY_API_KEY=                     # fallback Apify key name
+JOBS_ATS_DOMAINS=                  # optional JSON array override for ATS domain groups
+JOBS_ATS_RESULTS_PER_GROUP=5       # per ATS domain group, clamped 1..10
+JOBS_SOURCE_TIMEOUT_MS=90000       # per-source discovery timeout in ms
+
 # ── Puppeteer Settings ────────────────────────────────────────────────────────
 # Max concurrent browser instances (default: 5)
 PUPPETEER_MAX_BROWSERS=5
@@ -114,6 +123,11 @@ npm run dev
 - **`POST /api/find-phone`** — Takes `{ email }` or `{ profileUrl }`, runs Icypeas then Tomba, and returns normalized phone numbers.
 - **`POST /api/find-people`** — Takes `{ query, pagination? }`, searches a B2B people database and returns leads normalized to `{ fullName, firstName, lastName, headline, profileUrl, jobTitle, companyName, companyWebsite, companyLinkedin, location }`, plus total and pagination (page size default 10, max 25). Provider Mode always requests size 1 and writes the single lead as plain text lines.
 - **`GET /api/provider-tools`** — Returns `{ findPeople, findEmail, findPhone, verifyEmail }` capability booleans for the frontend; no keys are exposed.
+
+### Job Sourcing (`/api/jobs/*`)
+- **`POST /api/jobs/discover`** — Searches multiple job sources with a boolean query and returns normalized, deduped jobs plus per-source statuses.
+- **`POST /api/jobs/company`** — Resolves a company/domain/ATS hint to a Greenhouse, Lever, Ashby, or Workable board and returns its live jobs (`422` if unresolved).
+- **`POST /api/jobs/job`** — Inspects a job URL via the official ATS API, plain-HTTP `JobPosting` JSON-LD, or the public `/api/fetch-page` fallback, returning open/closed/unknown status and the full job description.
 
 ### AI Waterfall Gateway
 - **`POST /api/ai/v1/chat/completions`** — Standard OpenAI chat completion body. Tries each configured provider in priority order until one succeeds. Extra response headers: `x-provider-used`, `x-attempts`.
@@ -192,6 +206,177 @@ await openai.chat.completions.create({
   messages: [{ role: 'user', content: 'Hello' }],
 });
 ```
+
+---
+
+## Job Sourcing Routes
+
+Job sourcing is three stateless routes under `/api/jobs/*`: no cache, no
+persistence, no disk state, no AI qualification, and no auto-apply/outreach.
+Routes are tool-only for calling sub-agents.
+
+### `POST /api/jobs/discover`
+
+Request body:
+
+```json
+{
+  "query": "full stack remote",
+  "postedWithin": "7d",
+  "sources": ["himalayas", "workable"],
+  "limitPerSource": 20,
+  "remote": true,
+  "country": "US"
+}
+```
+
+- `query` (required) supports `AND`, `OR`, `NOT`, `-term`, quoted phrases,
+  parentheses, and implicit AND; operators are case-insensitive and precedence
+  is `NOT` > `AND` > `OR`. Invalid syntax returns `400`. Sources get a simplified
+  positive query for native recall only; the local boolean filter over job text
+  (HTML stripped) is the source of truth for returned results.
+- `postedWithin`: `24h | 3d | 7d | 2w | 1m | any`, default `7d`. Applied
+  natively where supported and always enforced locally; undated results are
+  dropped while a window is active.
+- `sources`: omitted → free sources only (`himalayas`, `workable`). Explicit
+  names select those sources; `all` selects all 8 configured sources. Unknown
+  names return `400`; named sources missing keys report per-source
+  `not_configured`.
+- `limitPerSource`: default `20`, clamped `1..50`. `remote` (boolean) and
+  `country` (string) are optional best-effort native hints passed to sources
+  that support them (not hard local filters; upstream metadata is preserved).
+- Partial source failures still return HTTP `200`, with that source's status set
+  to `error` and a redacted, bounded message. Sources run concurrently with a
+  per-source timeout.
+
+Response:
+
+```json
+{
+  "jobs": [
+    {
+      "source": "himalayas",
+      "source_id": "himalayas-123",
+      "company": "Acme",
+      "title": "Full Stack Engineer",
+      "url": "https://himalayas.app/jobs/...",
+      "apply_url": "https://acme.example/apply/123",
+      "location_raw": "Remote (US)",
+      "workplace_type": "remote",
+      "employment_type": "full_time",
+      "salary_min": 120000,
+      "salary_max": 150000,
+      "salary_currency": "USD",
+      "salary_period": "year",
+      "published_at": "2026-12-20T10:00:00.000Z",
+      "description_html": "<p>...</p>",
+      "fetched_at": "2026-12-22T10:00:00.000Z"
+    }
+  ],
+  "count": 1,
+  "sources": [
+    { "source": "himalayas", "count": 1, "status": "ok", "duration_ms": 412 },
+    { "source": "workable", "count": 0, "status": "ok", "duration_ms": 388 }
+  ]
+}
+```
+
+`NormalizedJob` is slim: `source`, `source_id`, `company`, `title`, `url`,
+`apply_url`, `location_raw`, `workplace_type`, `employment_type`, `salary_min`,
+`salary_max`, `salary_currency`, `salary_period`, `published_at`,
+`description_html`, optional `snippet`, `fetched_at`. `description_html` is
+returned in full when the source provides it and is never truncated (null for
+Exa ATS/social hits, which may set `snippet` from indexed highlights only).
+Results are deduped by normalized company + normalized title + canonical
+`apply_url`.
+
+### `POST /api/jobs/company`
+
+Request body (fields optional): `{ "company": "Databento" }`, or `{ "domain":
+"databento.com" }`, or `{ "atsUrl": "https://boards.greenhouse.io/databento" }`,
+or `{ "source": "greenhouse", "slug": "databento" }`.
+
+Resolution uses the explicit `atsUrl`, or `source` + `slug`, or deterministic
+public API probes derived from `company`/`domain` — no Exa or web search.
+Unresolved companies return `422`. Supported ATS public APIs (no keys):
+`greenhouse`, `lever`, `ashby`, `workable`. Response:
+
+```json
+{
+  "company": { "name": "Databento", "domain": null, "company_slug": "databento" },
+  "ats": { "type": "greenhouse", "slug": "databento", "board_url": "https://boards.greenhouse.io/databento" },
+  "jobs": [],
+  "count": 0,
+  "fetched_at": "2026-12-22T10:00:00.000Z"
+}
+```
+
+Other ATS platforms (SmartRecruiters, Recruitee, Teamtailor, Personio, Workday,
+BambooHR) are covered by the discover `ats` Exa source plus `/api/jobs/job`.
+
+### `POST /api/jobs/job`
+
+Request body: `{ "url": "https://boards.greenhouse.io/databento/jobs/..." }`.
+Malformed input returns `400`.
+
+Pipeline: ATS URL → official ATS API (Greenhouse/Lever/Ashby/Workable) →
+custom URL plain HTTP GET + `JobPosting` JSON-LD (SSRF-safe: public http/https
+only; blocks localhost, private ranges, and cloud metadata; revalidates
+redirects) → fallback to the existing public page scraper waterfall
+`POST /api/fetch-page` (Firecrawl/TinyFish/scrape.do/ScraperAPI/Diffbot/Tavily/
+Scrapfly; public pages only, no login/CDP/cookies). A scraper-only result
+returns the full scraped content as `description_html` with `status: "unknown"`
+and `method: "scraper"`. Official-path `404`/`410` returns `status: "closed"`.
+
+Response:
+
+```json
+{
+  "status": "open",
+  "method": "ats-api",
+  "ats": { "type": "greenhouse", "slug": "databento", "job_id": "123" },
+  "job": { "source": "greenhouse", "title": "...", "description_html": "<p>Full description...</p>" },
+  "error": null
+}
+```
+
+`status` is `open | closed | unknown`; `method` is `ats-api | json-ld | scraper |
+none`; `job` is a `NormalizedJob` or `null`; `error` is a redacted string or
+`null`.
+
+### Sources, configuration, and costs
+
+| Source id | Access | Requires | Approx. cost |
+| --- | --- | --- | --- |
+| `himalayas` | Free public API | none | free |
+| `workable` | Free public API | none | free |
+| `ats` | Exa Search: one `/search` per ATS domain group (`includeDomains`, `startPublishedDate`, `contents.highlights` only; no page fetch/scrape) | `EXA_API_KEY` | ~$0.007/query; ~$0.07 for 10 groups |
+| `linkedin` | Apify `crabwalker/linkedin-jobs-scraper` (public signed-out LinkedIn job pages only, no login/cookies) | Apify token | ~$0.011 per 5 jobs |
+| `wellfound` | Apify `tortuga/wellfound-jobs-scraper` (no login) | Apify token | ~$0.015 per 5 jobs |
+| `indeed` | Apify `valig/indeed-jobs-scraper` | Apify token | $0.001 start + $0.0001/item (~$0.0015 per 5) |
+| `yc` | Apify `hyperbach/workatastartup-jobs-scraper` (no login; summary rows filtered out) | Apify token | ~$0.016 per 5 jobs |
+| `social` | Exa Agent (`minimal` effort); LinkedIn `/posts/` only; rejects X/Twitter, mirrors, job boards, aggregators | `EXA_API_KEY` | ~$0.012/run |
+
+- `EXA_API_KEY` is shared with `/api/search` and Deep Research.
+- `APIFY_API_TOKEN` is preferred; `APIFY_API_KEY` is accepted as a fallback.
+- `JOBS_ATS_DOMAINS` overrides ATS domain groups with a JSON array of
+  `{ "name": string, "domains": string[] }`. Defaults: Greenhouse, Lever, Ashby,
+  Workable, SmartRecruiters, Recruitee (`*.recruitee.com`), Teamtailor
+  (`*.teamtailor.com`), Personio (`*.jobs.personio.de`/`*.jobs.personio.com`),
+  Workday (`*.myworkdayjobs.com`), BambooHR (`*.bamboohr.com`).
+- `JOBS_ATS_RESULTS_PER_GROUP` defaults to `5`, clamped `1..10`.
+- `JOBS_SOURCE_TIMEOUT_MS` sets the per-source discovery timeout (default
+  `90000`).
+- Paid sources run only when explicitly named or when `sources` includes `all`;
+  the default request spends nothing. Missing keys yield per-source
+  `not_configured` instead of failing the request.
+
+Intentional exclusions/limitations: no caching/persistence/daily ledger, no AI
+qualification/ranking in routes, no Puppeteer/CDP or logged-in browser sessions,
+no X/Twitter social source, no auto-apply/outreach, no paid aggregators
+(Jooble, Adzuna, JSearch, Serper), no extra free feeds, and non-Greenhouse/
+Lever/Ashby/Workable company boards are served through discover `ats` +
+`/api/jobs/job` rather than direct company adapters.
 
 ---
 

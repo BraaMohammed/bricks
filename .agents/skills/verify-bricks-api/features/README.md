@@ -27,3 +27,4 @@ This directory is the maintained source for verifying user-facing behavior of th
 
 - [Provider Mode](./provider-mode.md) covers the four formula-editor actions: Find People, Find Email, Find Phone Number, Verify Email.
 - [Provider tool gating](./provider-tool-gating.md) covers ability flags and the agent tool exposure contract.
+- [Job sourcing routes](./job-sourcing-routes.md) covers `/api/jobs/discover`, `/api/jobs/company`, and `/api/jobs/job`, including approval-gated paid-source smoke runs.

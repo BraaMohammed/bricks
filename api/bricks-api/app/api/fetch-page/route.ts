@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import dns from 'dns/promises';
 import { extractReadableContent } from '@/lib/content-extractor';
-import { pickRandomUA, buildFetchHeaders } from '@/lib/fetch-headers';
+import {
+    FETCH_PAGE_DEFAULT_MAX_CONTENT_LENGTH,
+    FETCH_PAGE_MAX_CONTENT_LENGTH,
+    defaultDnsLookup,
+    plainFetchHtml,
+    validatePublicUrl,
+    type PlainFetchOutcome,
+} from '@/lib/public-url';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -11,8 +17,6 @@ const corsHeaders = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 };
-
-const MAX_CONTENT_LENGTH = 8000;
 
 // Minimum chars to consider a result "useful". Below this we fall through.
 const MIN_USEFUL_CHARS = 100;
@@ -27,35 +31,68 @@ export interface FetchPageResponse {
 
 // ── Provider 1: Plain fetch + Readability ─────────────────────────────────────
 // Free, no API key, works for static/SSR pages.
+// Uses the shared public-URL guard and manual redirect revalidation so the local
+// fetch cannot be steered to loopback, private networks, or cloud metadata.
 // Retries once on 403 with a different UA before giving up.
 
-async function readWithFetch(url: string): Promise<{ content: string; title: string }> {
-    async function attempt(): Promise<{ content: string; title: string }> {
-        const res = await fetch(url, {
-            headers: buildFetchHeaders(pickRandomUA(), url),
-            signal: AbortSignal.timeout(12000),
-        });
-        if (!res.ok) throw new Error(`fetch failed: ${res.status} ${res.statusText}`);
+type FetchReadOutcome =
+    | { kind: 'ok'; content: string; title: string }
+    | { kind: 'blocked'; error: string }
+    | { kind: 'failed'; error: string };
 
-        const html = await res.text();
-        const extracted = extractReadableContent(html, url);
-
-        if (!extracted.readabilityParsed) {
-            throw new Error('fetch got a JS-rendered SPA — Readability could not parse readable content');
-        }
-        return extracted;
+async function fetchPublicPage(startUrl: URL): Promise<PlainFetchOutcome> {
+    const options = {
+        fetchFn: (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
+        dnsLookup: defaultDnsLookup,
+    };
+    const first = await plainFetchHtml(startUrl, options);
+    if (first.kind === 'failed' && /HTTP (403|429)\b/.test(first.error)) {
+        console.warn(`  ⚠️ fetch got a block — retrying with different UA...`);
+        return plainFetchHtml(startUrl, options);
     }
+    return first;
+}
 
-    try {
-        return await attempt();
-    } catch (err) {
-        const msg = String(err);
-        if (msg.includes('403') || msg.includes('429')) {
-            console.warn(`  ⚠️ fetch got a block — retrying with different UA...`);
-            return await attempt();
-        }
-        throw err;
+async function readWithFetch(startUrl: URL): Promise<FetchReadOutcome> {
+    const outcome = await fetchPublicPage(startUrl);
+    if (outcome.kind === 'blocked') return { kind: 'blocked', error: outcome.error };
+    if (outcome.kind === 'notFound') {
+        return { kind: 'failed', error: `fetch failed: ${outcome.status}` };
     }
+    if (outcome.kind === 'failed') return { kind: 'failed', error: outcome.error };
+
+    const extracted = extractReadableContent(outcome.html, outcome.finalUrl || startUrl.toString());
+    if (!extracted.readabilityParsed) {
+        return {
+            kind: 'failed',
+            error: 'fetch got a JS-rendered SPA — Readability could not parse readable content',
+        };
+    }
+    return { kind: 'ok', content: extracted.content, title: extracted.title };
+}
+
+function sliceContent(content: string, maxLength: number): string {
+    return content.length > maxLength ? content.slice(0, maxLength) : content;
+}
+
+function parseMaxContentLength(
+    value: unknown,
+): { ok: true; value: number } | { ok: false; error: string } {
+    if (value === undefined) {
+        return { ok: true, value: FETCH_PAGE_DEFAULT_MAX_CONTENT_LENGTH };
+    }
+    if (
+        typeof value !== 'number' ||
+        !Number.isInteger(value) ||
+        value < 1 ||
+        value > FETCH_PAGE_MAX_CONTENT_LENGTH
+    ) {
+        return {
+            ok: false,
+            error: `maxContentLength must be an integer between 1 and ${FETCH_PAGE_MAX_CONTENT_LENGTH}`,
+        };
+    }
+    return { ok: true, value };
 }
 
 // ── Provider 2: TinyFish ──────────────────────────────────────────────────────
@@ -332,21 +369,19 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        let hostname = '';
-        try {
-            hostname = new URL(url).hostname;
-        } catch {
+        const contentLength = parseMaxContentLength(body?.maxContentLength);
+        if (!contentLength.ok) {
             return NextResponse.json(
-                { url, content: '', title: '', provider: 'none', error: 'Invalid URL provided' } satisfies FetchPageResponse,
+                { url, content: '', title: '', provider: 'none', error: contentLength.error } satisfies FetchPageResponse,
                 { status: 400, headers: corsHeaders }
             );
         }
+        const contentLimit = contentLength.value;
 
-        try {
-            await dns.lookup(hostname);
-        } catch {
+        const validated = await validatePublicUrl(url, defaultDnsLookup);
+        if (!validated.ok) {
             return NextResponse.json(
-                { url, content: '', title: '', provider: 'none', error: `DNS resolution failed for "${hostname}". The website may not exist or is offline.` } satisfies FetchPageResponse,
+                { url, content: '', title: '', provider: 'none', error: validated.error } satisfies FetchPageResponse,
                 { status: 400, headers: corsHeaders }
             );
         }
@@ -356,16 +391,26 @@ export async function POST(request: NextRequest) {
         // ── Stack 1: Free — plain fetch + Readability ─────────────────────────
         try {
             console.log(`  ↳ [1/?] Trying plain fetch + Readability...`);
-            const { content, title } = await readWithFetch(url);
-            if (content.length >= MIN_USEFUL_CHARS) {
-                const truncated = content.slice(0, MAX_CONTENT_LENGTH);
-                console.log(`  ✅ fetch extracted ${truncated.length} chars`);
+            const fetchOutcome = await readWithFetch(validated.url);
+            if (fetchOutcome.kind === 'blocked') {
+                console.warn(`  ⛔ fetch blocked: ${fetchOutcome.error}`);
                 return NextResponse.json(
-                    { url, content: truncated, title, provider: 'fetch', error: null } satisfies FetchPageResponse,
-                    { headers: corsHeaders }
+                    { url, content: '', title: '', provider: 'none', error: fetchOutcome.error } satisfies FetchPageResponse,
+                    { status: 400, headers: corsHeaders }
                 );
             }
-            console.warn(`  ⚠️ fetch: only ${content.length} chars — falling through`);
+            if (fetchOutcome.kind === 'failed') {
+                console.warn(`  ⚠️ fetch failed: ${fetchOutcome.error} — falling through`);
+            } else if (fetchOutcome.content.length >= MIN_USEFUL_CHARS) {
+                const limited = sliceContent(fetchOutcome.content, contentLimit);
+                console.log(`  ✅ fetch extracted ${limited.length} chars`);
+                return NextResponse.json(
+                    { url, content: limited, title: fetchOutcome.title, provider: 'fetch', error: null } satisfies FetchPageResponse,
+                    { headers: corsHeaders }
+                );
+            } else {
+                console.warn(`  ⚠️ fetch: only ${fetchOutcome.content.length} chars — falling through`);
+            }
         } catch (err) {
             console.warn(`  ⚠️ fetch failed: ${err} — falling through`);
         }
@@ -418,10 +463,10 @@ export async function POST(request: NextRequest) {
                 const { content, title } = await svc.fn();
 
                 if (content.length >= MIN_USEFUL_CHARS) {
-                    const truncated = content.slice(0, MAX_CONTENT_LENGTH);
-                    console.log(`  ✅ ${svc.name} extracted ${truncated.length} chars`);
+                    const limited = sliceContent(content, contentLimit);
+                    console.log(`  ✅ ${svc.name} extracted ${limited.length} chars`);
                     return NextResponse.json(
-                        { url, content: truncated, title, provider: svc.name, error: null } satisfies FetchPageResponse,
+                        { url, content: limited, title, provider: svc.name, error: null } satisfies FetchPageResponse,
                         { headers: corsHeaders }
                     );
                 }
