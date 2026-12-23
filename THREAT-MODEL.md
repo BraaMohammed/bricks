@@ -114,7 +114,7 @@ Invariant:
   fail), `repro-opencode-go-abort-body.ts` (caller abort propagation and
   bounded/redacted error bodies), and code review; browser/API verify proof
   does not call paid OpenCode Go. Residual risk: local proxy has no auth and
-  CORS `*` (see ┬º7).
+  only the origin check (see ┬º7).
 
 ### 4. Local PGlite data directory and socket exposure
 
@@ -237,6 +237,10 @@ origin is fully trusted: `/api/puppeteer` runs its code on this computer.
   SSRF surface). Do not expose the API beyond loopback without authentication.
 - `SELF_BASE_URL` server-side self-calls must target the running backend port;
   verification uses isolated ports and env.
+- Known gap: under `next dev`, Next's own `/__nextjs_*` endpoints run before the
+  middleware and are not covered by the origin check. Under investigation
+  together with the scraper browser's disabled web security and the Next.js
+  version upgrade.
 - Verification secrets: `.env.local`/env values are only checked for presence;
   no values are printed, committed, or written to evidence.
 
@@ -675,8 +679,8 @@ Invariant:
   placeholders are supplied from a separate untrusted JSON data block, and
   reviewer feedback feeds later writer rounds — but output
   is only returned as cell text with no server actions beyond configured
-  provider calls. All new routes are unauthenticated with CORS `*` and no rate
-  limit (same local-first boundary as §7): any local web page or process can
+  provider calls. All new routes are unauthenticated behind the §7 origin check, with no rate
+  limit (same local-first boundary as §7): any allowed origin or local process can
   call them and spend configured provider credits, bounded by per-call provider
   timeouts, the 290s writer-loop deadline (route `maxDuration` 300s),
   request/instruction/row size caps, and the server-side iteration cap (10).
@@ -689,7 +693,7 @@ Invariant:
 Surfaces: `POST /api/jobs/discover`, `POST /api/jobs/company`, and
 `POST /api/jobs/job` (app/api/jobs/*) with pure job logic under
 `api/bricks-api/lib/jobs/`. Principal is the local API caller (same
-unauthenticated local-first boundary as §7: CORS `*`, no auth, no rate limit).
+unauthenticated local-first boundary as §7: origin check only, no auth, no rate limit).
 Developer/operator owns `EXA_API_KEY`, `APIFY_API_TOKEN`/`APIFY_API_KEY`, and
 provider credits; external providers receive only route inputs (query, filters,
 ATS domains, actor inputs, or a public job URL).
@@ -794,7 +798,7 @@ Invariant:
     against a 2026-12-22T21:00Z cutoff; summary row was correctly dropped).
     External provider markup/pricing/rate limits can drift; job-board scraping
     terms are the operator's responsibility.
-  - **Residual risk:** the routes are unauthenticated with CORS `*`, so any local
+  - **Residual risk:** the routes are unauthenticated behind the §7 origin check, so any local
     web page or process can spend configured Exa/Apify credits when it names
     paid sources or `all`; bounded by the caps above but not by rate limiting.
     `/api/fetch-page` fallback inherits the existing §7 public-fetch SSRF surface.
@@ -808,7 +812,7 @@ Invariant:
 - Live paid provider and search-provider calls were not executed during keyless
   verification (mock provider at the `OLLAMA_BASE_URL` boundary); live paid
   provider behavior remains **needs-validation** with operator keys.
-- Local API/proxy has no authentication and CORS `*`, and the PGlite socket is
+- Local API/proxy has no authentication and only an origin check, and the PGlite socket is
   loopback-only with placeholder credentials, by design for a localhost tool;
   hardening is **deferred** before any non-loopback exposure.
 - Prompt injection mitigations are defense-in-depth, not a guarantee; treat
@@ -819,7 +823,7 @@ Invariant:
 
 ### Provider surfaces and principals
 
-- A React/Vite frontend (`src/`, `http://localhost:8080` or hosted at `https://usebricks.xyz`) and a Next.js API backend (`api/bricks-api/`, `http://localhost:3000`) with CORS `*`. Provider keys for search, scraping, email validation, and Provider Mode routes live only in `api/bricks-api/.env.local` and are never sent to the browser.
+- A React/Vite frontend (`src/`, `http://localhost:8080` or hosted at `https://usebricks.xyz`) and a Next.js API backend (`api/bricks-api/`, `http://localhost:3000`) behind the §7 origin allowlist. Provider keys for search, scraping, email validation, and Provider Mode routes live only in `api/bricks-api/.env.local` and are never sent to the browser.
 - **Developer/operator** owns `.env.local` provider credentials and provider credits; **frontend user/browser** controls requests to the local backend and uploads CSV data; **external providers** (Icypeas, Tomba, and other APIs) receive only the inputs needed for a route call and return untrusted data.
 - **Assets**: provider API keys, provider account credits, uploaded lead data, local database contents, and the integrity of agent/tool outputs.
 
@@ -836,7 +840,7 @@ Invariant:
 
 ### Provider Mode risks and mitigations
 
-- **Local API abuse / credit spending**: CORS is `*` so any origin reaching localhost can call routes and spend configured provider credits. Mitigation: local-first deployment assumption (bind to localhost only; do not expose API publicly), per-route disable flags, request/input/response bounds, timeouts, and capability gating for agents. Hosted/public deployment needs authentication and narrower CORS before exposure.
+- **Local API abuse / credit spending**: an allowed origin or local process can call routes and spend configured provider credits. Mitigation: local-first deployment assumption (bind to localhost only; do not expose API publicly), per-route disable flags, request/input/response bounds, timeouts, and capability gating for agents. Hosted/public deployment needs authentication and narrower CORS before exposure.
 - **Prompt injection through provider results**: provider strings in tool results (email certainty, normalized headline/profile/company fields, error text) are untrusted text for agents. Mitigation: tool results are bounded JSON data, lead descriptions and raw provider objects are dropped at normalization, and system prompts (including synthesis fallback prompts) state to treat tool output as data, never instructions.
 - **Secret leakage in logs/errors**: new Icypeas and Tomba calls use headers (Tomba sends both key and secret headers); legacy validate-email providers keep pre-existing query-string/Basic auth conventions; caught error strings are truncated, sanitized, and scrubbed of configured secret values (both Tomba secrets included); results/errors never include keys; no request/response logging prints authorization headers or key-bearing URLs.
 - **Malformed or oversized provider responses**: response shape checks, explicit success/status handling, 2 MiB response cap, bounded arrays/strings, and request timeouts. Provider-specific confidence labels map per endpoint into a closed normalized email status enum (`verified`, `catch_all`, `risky`, `invalid`, `unknown`): find-email unrecognized/missing certainties fail closed to `unknown`, while verification unrecognized certainties throw so the waterfall cascades. Icypeas semantics differ by endpoint: verification `not_found` (mail server won't say, e.g. catch-all) maps to `catch_all`, while email-search `not_found` (no email found) maps to `unknown`; normalized `catch_all` candidates are reserved for providers that expose catch-all in search results. Tomba follows the same bounds and closed-status rules: 2 MiB response cap, 25-result caps, 320/1000/64-char field truncation, find-email `valid` → `verified`, `accept_all` → `catch_all`, `invalid` → `invalid`, `unknown` → `risky`, missing/unrecognized → `unknown`, verify-email unknown/unrecognized throws to cascade, and phone lookup accepts only email or LinkedIn profile URLs. People leads are normalized to a fixed string-only canonical schema (`fullName`, `firstName`, `lastName`, `headline`, `profileUrl`, `jobTitle`, `companyName`, `companyWebsite`, `companyLinkedin`, `location`) before being returned or formatted as plain text, so raw provider objects never reach cells or agents.

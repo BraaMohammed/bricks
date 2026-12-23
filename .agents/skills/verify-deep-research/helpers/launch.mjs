@@ -110,7 +110,7 @@ export async function cmdLaunch(flags) {
     const api = spawnLogged(
       'api',
       process.execPath,
-      [nextBin, 'dev', '--turbopack', '-p', String(apiPort)],
+      [nextBin, 'dev', '--turbopack', '-H', '127.0.0.1', '-p', String(apiPort)],
       API_DIR,
       apiEnv,
       path.join(runDir, 'api.log'),

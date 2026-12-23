@@ -113,8 +113,7 @@ Ask which browser they use.
 
 Firefox and Safari skip this.
 
-**Local UI** → nothing to do. The API already sends
-`Access-Control-Allow-Origin: *`, so 8080 can call 3000 as-is.
+**Local UI** → nothing to do. Port 8080 on this computer is allowed by default.
 
 Then open the UI. It uses `http://localhost:3000` by default, remembers the
 URL under the `backend_api_url` key, and probes 3001 if 3000 is silent.
