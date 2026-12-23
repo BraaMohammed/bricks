@@ -7,6 +7,7 @@ import {
   parseQuery,
   positiveQueryTerms,
   simplifiedQuery,
+  nativeRecallQuery,
 } from '../lib/jobs/query';
 
 function matches(query: string, text: string): boolean {
@@ -129,6 +130,19 @@ describe('jobs boolean query parser', () => {
     assert.equal(simplifiedQuery('"next.js"'), 'next.js');
     assert.deepEqual(positiveQueryTerms('react or vue and node'), ['react', 'vue', 'node']);
     assert.deepEqual(positiveQueryTerms('-(java OR php)'), []);
+  });
+
+  it('builds a compact native recall query from the leftmost AND/OR branches', () => {
+    assert.equal(
+      nativeRecallQuery(
+        '("full stack" OR fullstack) AND (typescript OR javascript OR "next.js" OR node) AND (remote OR emea OR mena OR worldwide OR egypt)',
+      ),
+      'full stack typescript',
+    );
+    assert.equal(nativeRecallQuery('react AND (node OR vue) -java'), 'react node');
+    assert.equal(nativeRecallQuery('full stack remote'), 'full stack remote');
+    assert.equal(nativeRecallQuery('-(java OR php)'), '');
+    assert.equal(nativeRecallQuery('"full stack"', 5), 'full stack');
   });
 
   it('throws a QuerySyntaxError from simplifiedQuery on invalid input', () => {

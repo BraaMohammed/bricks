@@ -2,6 +2,7 @@ import type { NormalizedJob, PostedWithin } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asNumber, asRecord, asString } from '../http';
 import { selectSourceJobs } from '../filter';
+import { nativeRecallQuery } from '../query';
 import { toIsoDate } from '../date';
 import { APIFY_MISSING_CONFIG_MESSAGE, resolveApifyToken, runApifyActor } from './apify';
 
@@ -46,7 +47,7 @@ export const ycSource: JobSourceAdapter = {
   missingConfig: (env) => (resolveApifyToken(env) ? null : APIFY_MISSING_CONFIG_MESSAGE),
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     const input: Record<string, unknown> = {
-      queries: [ctx.simplifiedQuery || 'jobs'],
+      queries: [nativeRecallQuery(ctx.ast) || 'jobs'],
       locationTypes: ctx.request.remote ? ['remote'] : [],
       postedWithin: YC_POSTED_WITHIN[ctx.request.postedWithin],
       maxItems: ctx.request.limitPerSource,

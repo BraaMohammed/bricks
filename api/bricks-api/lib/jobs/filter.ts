@@ -10,6 +10,8 @@ export type SearchableJob = {
   description_html: string | null;
   snippet?: string | null;
   location_raw: string | null;
+  workplace_type?: string | null;
+  employment_type?: string | null;
 };
 
 /** Source of truth: every returned job must match the exact boolean query locally. */
@@ -19,6 +21,8 @@ export function jobMatchesQuery(job: SearchableJob, ast: QueryNode): boolean {
     job.company,
     job.description_html ?? job.snippet ?? '',
     job.location_raw ?? '',
+    job.workplace_type ?? '',
+    job.employment_type ?? '',
   ].join('\n');
   return matchesQuery(ast, text);
 }

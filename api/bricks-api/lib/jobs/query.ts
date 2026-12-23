@@ -315,3 +315,40 @@ export function simplifiedQuery(query: string | QueryNode): string {
     .map((value) => (/\s/.test(value) ? `"${value}"` : value))
     .join(' ');
 }
+
+function collectNativeWords(node: QueryNode, words: string[], maxWords: number): void {
+  if (words.length >= maxWords) return;
+  switch (node.type) {
+    case 'term':
+    case 'phrase':
+      for (const word of node.value.split(/\s+/)) {
+        if (words.length >= maxWords) return;
+        if (word && !words.includes(word)) words.push(word);
+      }
+      return;
+    case 'not':
+      return;
+    case 'and':
+      collectNativeWords(node.left, words, maxWords);
+      collectNativeWords(node.right, words, maxWords);
+      return;
+    case 'or': {
+      const before = words.length;
+      collectNativeWords(node.left, words, maxWords);
+      if (words.length === before) collectNativeWords(node.right, words, maxWords);
+      return;
+    }
+  }
+}
+
+/**
+ * Compact plain-keyword query for source-native search APIs whose relevance or
+ * query limits degrade with long boolean strings. Multi-word phrases are
+ * flattened to plain words (quotes are not universally supported); the exact
+ * boolean filter still runs locally after recall.
+ */
+export function nativeRecallQuery(query: string | QueryNode, maxWords = 3): string {
+  const words: string[] = [];
+  collectNativeWords(ensureAst(query), words, Math.max(1, Math.floor(maxWords)));
+  return words.join(' ');
+}

@@ -264,6 +264,54 @@ describe('workable source adapter', () => {
     assert.equal(url.searchParams.get('limit'), '5');
     assert.equal(url.searchParams.has('workplace'), false);
   });
+
+  it('paginates Workable with nextPageToken and matches remote via workplace_type', async () => {
+    const pageOneJobs = Array.from({ length: 20 }, (_, index) => ({
+      id: `p1-${index}`,
+      title: `Full Stack Engineer ${index}`,
+      url: `https://jobs.workable.com/view/p1-${index}`,
+      company: { title: 'Acme' },
+      location: { city: 'Remote', countryName: 'Poland' },
+      workplace: 'remote',
+      employmentType: 'Full-time',
+      created: '2026-12-20T10:00:00.000Z',
+      description: '<p>TypeScript role</p>',
+    }));
+    const pageTwoJobs = Array.from({ length: 10 }, (_, index) => ({
+      id: `p2-${index}`,
+      title: `Full Stack Engineer B ${index}`,
+      url: `https://jobs.workable.com/view/p2-${index}`,
+      company: { title: 'Beta' },
+      location: { countryName: 'Spain' },
+      workplace: 'remote',
+      employmentType: 'Full-time',
+      created: '2026-12-20T10:00:00.000Z',
+      description: '<p>TypeScript role</p>',
+    }));
+    const { fetchFn, requests } = routedFetch((request) => {
+      const url = new URL(request.url);
+      if (url.searchParams.get('pageToken') === 'page-2') {
+        return json({ jobs: pageTwoJobs });
+      }
+      return json({ jobs: pageOneJobs, nextPageToken: 'page-2' });
+    });
+    const outcome = await workableSource.run(
+      makeContext(
+        { query: '("full stack" OR fullstack) AND (typescript OR javascript OR "next.js") AND remote', remote: true, limitPerSource: 25 },
+        fetchFn,
+      ),
+    );
+
+    assert.equal(requests.length, 2);
+    const firstUrl = new URL(requests[0].url);
+    const secondUrl = new URL(requests[1].url);
+    assert.equal(firstUrl.searchParams.get('query'), 'full stack typescript');
+    assert.equal(firstUrl.searchParams.get('workplace'), 'remote');
+    assert.equal(secondUrl.searchParams.get('pageToken'), 'page-2');
+    assert.equal(outcome.jobs.length, 25);
+    assert.equal(outcome.jobs[0].workplace_type, 'remote');
+    assert.equal(outcome.jobs[24].source_id, 'p2-4');
+  });
 });
 
 describe('ats source adapter (Exa Search)', () => {

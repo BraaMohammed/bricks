@@ -2,6 +2,7 @@ import type { NormalizedJob, PostedWithin } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asNumber, asRecord, asString } from '../http';
 import { selectSourceJobs } from '../filter';
+import { nativeRecallQuery } from '../query';
 import { toIsoDate } from '../date';
 import { APIFY_MISSING_CONFIG_MESSAGE, resolveApifyToken, runApifyActor } from './apify';
 
@@ -85,7 +86,7 @@ export const indeedSource: JobSourceAdapter = {
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     const input: Record<string, unknown> = {
       country: resolveIndeedCountry(ctx.request.country),
-      title: ctx.simplifiedQuery || 'jobs',
+      title: nativeRecallQuery(ctx.ast) || 'jobs',
       location: ctx.request.remote ? 'remote' : '',
       limit: ctx.request.limitPerSource,
     };

@@ -2,6 +2,7 @@ import type { NormalizedJob } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asRecord, asString, errorMessage, fetchJsonOrThrow } from '../http';
 import { selectSourceJobs } from '../filter';
+import { nativeRecallQuery } from '../query';
 import { postedWithinStartIso, toIsoDate } from '../date';
 import { cleanAtsApplyUrl } from '../url';
 import { resolveAtsDomainGroups, resolveAtsResultsPerGroup } from '../ats-domains';
@@ -129,7 +130,7 @@ export const atsSource: JobSourceAdapter = {
     const numResults = resolveAtsResultsPerGroup(ctx.env);
     const startPublishedDate = postedWithinStartIso(ctx.request.postedWithin, ctx.now);
     const query = [
-      ctx.simplifiedQuery || 'jobs',
+      nativeRecallQuery(ctx.ast, 4) || 'jobs',
       ctx.request.remote ? 'remote' : null,
       ctx.request.country ?? null,
     ]

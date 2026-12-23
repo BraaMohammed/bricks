@@ -3,6 +3,7 @@ import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../so
 import { asRecord, asString, fetchJsonOrThrow } from '../http';
 import { selectSourceJobs } from '../filter';
 import { toIsoDate } from '../date';
+import { nativeRecallQuery } from '../query';
 
 const HIMALAYAS_SEARCH_URL = 'https://himalayas.app/jobs/api/search';
 /** Himalayas search API returns at most 20 jobs per request. */
@@ -46,7 +47,7 @@ export const himalayasSource: JobSourceAdapter = {
   missingConfig: () => null,
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     const url = new URL(HIMALAYAS_SEARCH_URL);
-    url.searchParams.set('q', ctx.simplifiedQuery || 'jobs');
+    url.searchParams.set('q', nativeRecallQuery(ctx.ast) || 'jobs');
     url.searchParams.set('ai_training', 'hide');
     if (ctx.request.country) {
       url.searchParams.set('country', ctx.request.country);

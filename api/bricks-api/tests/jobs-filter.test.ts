@@ -12,7 +12,7 @@ import {
 } from '../lib/jobs/date';
 import { canonicalJobUrl, cleanAtsApplyUrl, isTrackingParam } from '../lib/jobs/url';
 import { dedupeJobs, jobDedupeKey } from '../lib/jobs/dedupe';
-import { selectJobsForRequest } from '../lib/jobs/filter';
+import { jobMatchesQuery, selectJobsForRequest } from '../lib/jobs/filter';
 import { parseQuery } from '../lib/jobs/query';
 
 const NOW = new Date('2026-12-22T12:00:00.000Z');
@@ -226,5 +226,23 @@ describe('jobs local request filtering', () => {
       limitPerSource: 20,
     });
     assert.ok(anyWindow.some((item) => item.source_id === 'undated'));
+  });
+
+  it('matches query terms against workplace_type metadata', () => {
+    const ast = parseQuery('remote typescript');
+    const remoteJob = job({
+      title: 'Engineer',
+      description_html: '<p>TypeScript role</p>',
+      location_raw: 'Poland',
+      workplace_type: 'remote',
+    });
+    const onsiteJob = job({
+      title: 'Engineer',
+      description_html: '<p>TypeScript role</p>',
+      location_raw: 'Poland',
+      workplace_type: 'on_site',
+    });
+    assert.equal(jobMatchesQuery(remoteJob, ast), true);
+    assert.equal(jobMatchesQuery(onsiteJob, ast), false);
   });
 });

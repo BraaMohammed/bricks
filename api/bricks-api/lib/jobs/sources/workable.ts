@@ -3,6 +3,7 @@ import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../so
 import { asRecord, asString, fetchJsonOrThrow } from '../http';
 import { selectSourceJobs } from '../filter';
 import { toIsoDate } from '../date';
+import { nativeRecallQuery } from '../query';
 
 const WORKABLE_SEARCH_URL = 'https://jobs.workable.com/api/v1/jobs';
 /** Workable search API caps limit at 20 per request. */
@@ -47,32 +48,51 @@ export const workableSource: JobSourceAdapter = {
   id: 'workable',
   missingConfig: () => null,
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
-    const url = new URL(WORKABLE_SEARCH_URL);
-    url.searchParams.set('query', ctx.simplifiedQuery || 'jobs');
-    url.searchParams.set('limit', String(Math.min(ctx.request.limitPerSource, WORKABLE_MAX_RESULTS)));
-    if (ctx.request.remote) {
-      url.searchParams.set('workplace', 'remote');
-    }
-
-    const payload = await fetchJsonOrThrow(
-      ctx.fetchFn,
-      url.toString(),
-      { method: 'GET', headers: { Accept: 'application/json' }, signal: ctx.signal },
-      'Workable search',
+    // Each page holds at most 20 jobs and local boolean filtering can drop many
+    // rows, so keep paging (bounded) until the local limit is filled or the API
+    // runs out of pages.
+    const maxPages = Math.min(
+      5,
+      Math.max(1, Math.ceil(ctx.request.limitPerSource / WORKABLE_MAX_RESULTS) + 2),
     );
-    const record = asRecord(payload);
-    const rawJobs = Array.isArray(record?.jobs) ? record.jobs : null;
-    if (!rawJobs) {
-      throw new Error('Workable search returned an unexpected payload');
-    }
-
     const mapped: NormalizedJob[] = [];
-    for (const raw of rawJobs) {
-      const item = asRecord(raw);
-      if (!item) continue;
-      const job = mapWorkableJob(item, ctx);
-      if (job) mapped.push(job);
+    let selected: NormalizedJob[] = [];
+    let nextPageToken: string | undefined;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      const url = new URL(WORKABLE_SEARCH_URL);
+      url.searchParams.set('query', nativeRecallQuery(ctx.ast) || 'jobs');
+      url.searchParams.set('limit', String(Math.min(ctx.request.limitPerSource, WORKABLE_MAX_RESULTS)));
+      if (ctx.request.remote) {
+        url.searchParams.set('workplace', 'remote');
+      }
+      if (nextPageToken) {
+        url.searchParams.set('pageToken', nextPageToken);
+      }
+
+      const payload = await fetchJsonOrThrow(
+        ctx.fetchFn,
+        url.toString(),
+        { method: 'GET', headers: { Accept: 'application/json' }, signal: ctx.signal },
+        'Workable search',
+      );
+      const record = asRecord(payload);
+      const rawJobs = Array.isArray(record?.jobs) ? record.jobs : null;
+      if (!rawJobs) {
+        throw new Error('Workable search returned an unexpected payload');
+      }
+
+      for (const raw of rawJobs) {
+        const item = asRecord(raw);
+        if (!item) continue;
+        const job = mapWorkableJob(item, ctx);
+        if (job) mapped.push(job);
+      }
+      selected = selectSourceJobs(mapped, ctx);
+      if (selected.length >= ctx.request.limitPerSource) break;
+      nextPageToken = asString(record?.nextPageToken) ?? undefined;
+      if (!nextPageToken) break;
     }
-    return { jobs: selectSourceJobs(mapped, ctx) };
+    return { jobs: selected };
   },
 };
