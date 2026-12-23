@@ -1,4 +1,5 @@
 import type { Browser, Page } from 'puppeteer';
+import { defaultDnsLookup, isPublicPageRequest } from '../../../lib/public-url';
 
 // Note: Using regular Puppeteer for now to avoid stealth plugin compatibility issues
 // Stealth features are implemented manually in browser configuration
@@ -22,6 +23,7 @@ interface PageInstance {
   page: Page;
   browserId: string;
   inUse: boolean;
+  publicOnly: boolean;
 }
 
 class BrowserPool {
@@ -191,7 +193,11 @@ class BrowserPool {
     return { browser, browserId, release };
   }
 
-  async getPage(browserId: string): Promise<{ page: Page; release: () => Promise<void> }> {
+  /** `publicOnly` refuses file and private-network requests for this checkout of the page. */
+  async getPage(
+    browserId: string,
+    { publicOnly = false }: { publicOnly?: boolean } = {},
+  ): Promise<{ page: Page; release: () => Promise<void> }> {
     const browserInstance = this.browsers.get(browserId);
     if (!browserInstance) {
       throw new Error(`Browser ${browserId} not found`);
@@ -359,13 +365,21 @@ class BrowserPool {
           return;
         }
 
-        req.continue();
+        // Pages are pooled and shared with user scripts, so read the flag per request.
+        if (!availablePage?.publicOnly) {
+          req.continue();
+          return;
+        }
+        isPublicPageRequest(reqUrl, defaultDnsLookup)
+          .then((allowed) => (allowed ? req.continue() : req.abort('blockedbyclient')))
+          .catch((error) => console.warn('Request filtering failed:', error));
       });
 
       availablePage = {
         page,
         browserId,
-        inUse: false
+        inUse: false,
+        publicOnly: false
       };
 
       this.pages.push(availablePage);
@@ -373,6 +387,7 @@ class BrowserPool {
     }
 
     availablePage.inUse = true;
+    availablePage.publicOnly = publicOnly;
 
     const release = async () => {
       if (availablePage) {

@@ -232,9 +232,14 @@ origin is fully trusted: `/api/puppeteer` runs its code on this computer.
 - **Coverage:** `tests/origin-allowlist.test.ts`. Residual risk: no user
   authentication, so a compromised allowed site, another app served on port
   8080, or any local process has full access. Routes still send CORS `*`, which
-  only matters after the origin check passes. `/api/reader`, `/api/search`,
-  `/api/fetch-page` and tool calls can fetch caller-supplied URLs (intentional
-  SSRF surface). Do not expose the API beyond loopback without authentication.
+  only matters after the origin check passes. `/api/puppeteer` scripts can
+  reach any URL by design. Do not expose the API beyond loopback without authentication.
+- `/api/reader` accepts only public http(s) URLs. Plain fetches re-validate every
+  redirect; its browser fallback refuses `file:` and private-network requests
+  for that checkout of the pooled page. User scripts on `/api/puppeteer` are not
+  restricted. Coverage: `tests/reader-url-safety.test.ts`. Residual risk: the
+  browser resolves DNS itself (rebinding), and popups or WebSockets opened by a
+  page are not filtered.
 - `SELF_BASE_URL` server-side self-calls must target the running backend port;
   verification uses isolated ports and env.
 - Known gap: under `next dev`, Next's own `/__nextjs_*` endpoints run before the

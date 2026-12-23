@@ -280,6 +280,20 @@ export async function validatePublicUrl(
   return { ok: true, url, addresses: pinned };
 }
 
+/**
+ * Whether a browser page restricted to public content may load this request.
+ * Only the host is validated, so long resource URLs are not refused for length.
+ */
+export async function isPublicPageRequest(
+  rawUrl: string,
+  dnsLookup: DnsLookupFn,
+): Promise<boolean> {
+  if (/^(data|blob|about):/i.test(rawUrl)) return true;
+  if (!/^https?:\/\//i.test(rawUrl)) return false;
+  const { protocol, host } = new URL(rawUrl);
+  return (await validatePublicUrl(`${protocol}//${host}/`, dnsLookup)).ok;
+}
+
 export type PlainFetchOutcome =
   | { kind: 'ok'; html: string; finalUrl: string }
   | { kind: 'notFound'; status: number }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Readability } from '@mozilla/readability';
 import { JSDOM } from 'jsdom';
 import TurndownService from 'turndown';
+import { defaultDnsLookup, plainFetchHtml, validatePublicUrl } from '../../../lib/public-url';
 import { getSelfBaseUrl, selfRequestHeaders } from '../../../lib/selfUrl';
 
 export const runtime = 'nodejs';
@@ -92,72 +93,22 @@ function isCaptchaOrChallenge(html: string, textContent: string): boolean {
 //  - Add a Google Referer to simulate organic search traffic
 //  - Retry once with a fresh UA on 403 (many soft-blocks are per-UA, not per-IP)
 
-const FETCH_USER_AGENTS = [
-    // Windows Chrome
-    {
-        ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        secChUa: '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
-        platform: '"Windows"',
-    },
-    {
-        ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-        secChUa: '"Chromium";v="122", "Google Chrome";v="122", "Not-A.Brand";v="24"',
-        platform: '"Windows"',
-    },
-    // macOS Chrome
-    {
-        ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        secChUa: '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
-        platform: '"macOS"',
-    },
-    // macOS Safari
-    {
-        ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4.1 Safari/605.1.15',
-        secChUa: '"Safari";v="17"',
-        platform: '"macOS"',
-    },
-];
-
-function pickRandomUA() {
-    return FETCH_USER_AGENTS[Math.floor(Math.random() * FETCH_USER_AGENTS.length)];
-}
-
-function buildFetchHeaders(uaEntry: typeof FETCH_USER_AGENTS[0], url: string): Record<string, string> {
-    const hostname = new URL(url).hostname;
-    return {
-        'User-Agent': uaEntry.ua,
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Accept-Encoding': 'gzip, deflate, br',
-        // Sec-CH-UA — fingerprinted by Cloudflare; missing = instant bot flag
-        'Sec-CH-UA': uaEntry.secChUa,
-        'Sec-CH-UA-Mobile': '?0',
-        'Sec-CH-UA-Platform': uaEntry.platform,
-        // Sec-Fetch-* — set by real browsers on every navigation request
-        'Sec-Fetch-Dest': 'document',
-        'Sec-Fetch-Mode': 'navigate',
-        'Sec-Fetch-Site': 'cross-site',
-        'Sec-Fetch-User': '?1',
-        'Upgrade-Insecure-Requests': '1',
-        // Referer: simulate arriving from a Google search result
-        'Referer': `https://www.google.com/search?q=${encodeURIComponent(hostname)}`,
-        'Cache-Control': 'max-age=0',
-    };
-}
-
 async function readWithFetch(url: string): Promise<{ content: string; title: string }> {
-    async function attemptFetch(uaEntry: typeof FETCH_USER_AGENTS[0]): Promise<{ content: string; title: string }> {
-        const res = await fetch(url, {
-            headers: buildFetchHeaders(uaEntry, url),
-            signal: AbortSignal.timeout(12000),
+    async function attemptFetch(): Promise<{ content: string; title: string }> {
+        // Re-validates every redirect so a public URL cannot lead to a private one.
+        const outcome = await plainFetchHtml(new URL(url), {
+            fetchFn: fetch,
+            dnsLookup: defaultDnsLookup,
         });
 
-        if (!res.ok) {
-            throw new Error(`fetch failed: ${res.status} ${res.statusText}`);
+        if (outcome.kind === 'notFound') {
+            throw new Error(`fetch failed: ${outcome.status}`);
+        }
+        if (outcome.kind !== 'ok') {
+            throw new Error(outcome.error);
         }
 
-        const html = await res.text();
-        const extracted = extractReadableContent(html, url);
+        const extracted = extractReadableContent(outcome.html, outcome.finalUrl);
 
         // If Readability couldn't parse, the page is a JS shell (React SPA etc.).
         // The raw textContent will be JavaScript source — not useful at all.
@@ -171,13 +122,13 @@ async function readWithFetch(url: string): Promise<{ content: string; title: str
 
     // First attempt
     try {
-        return await attemptFetch(pickRandomUA());
+        return await attemptFetch();
     } catch (err) {
         const msg = String(err);
         // Only retry on soft HTTP blocks — not on the SPA detection above
         if (msg.includes('403') || msg.includes('429')) {
             console.warn(`  ⚠️ fetch got a block — retrying with different UA...`);
-            return await attemptFetch(pickRandomUA());
+            return await attemptFetch();
         }
         throw err;
     }
@@ -251,26 +202,35 @@ async function readWithTinyFish(url: string, apiKey: string): Promise<{ content:
 async function readWithPuppeteer(url: string): Promise<{ content: string; title: string; release: () => Promise<void>; browserRelease: () => void }> {
     const { browserPool } = await import('../puppeteer/browser-pool');
     const browserInfo = await browserPool.getBrowser();
-    const pageInfo = await browserPool.getPage(browserInfo.browserId);
-    const page = pageInfo.page;
+    let releasePage: (() => Promise<void>) | null = null;
+    try {
+        const pageInfo = await browserPool.getPage(browserInfo.browserId, { publicOnly: true });
+        releasePage = pageInfo.release;
+        const page = pageInfo.page;
 
-    await page.goto(url, {
-        waitUntil: 'networkidle2',
-        timeout: 30000,
-    });
+        await page.goto(url, {
+            waitUntil: 'networkidle2',
+            timeout: 30000,
+        });
 
-    const html = await page.content();
-    const extracted = extractReadableContent(html, url);
+        const html = await page.content();
+        const extracted = extractReadableContent(html, url);
 
-    if (isCaptchaOrChallenge(html, extracted.content)) {
-        throw new Error('Puppeteer hit a CAPTCHA/Challenge page (Cloudflare/Datadome)');
+        if (isCaptchaOrChallenge(html, extracted.content)) {
+            throw new Error('Puppeteer hit a CAPTCHA/Challenge page (Cloudflare/Datadome)');
+        }
+
+        return {
+            ...extracted,
+            release: pageInfo.release,
+            browserRelease: browserInfo.release,
+        };
+    } catch (error) {
+        // The caller only gets release handles on success.
+        if (releasePage) await releasePage();
+        browserInfo.release();
+        throw error;
     }
-
-    return {
-        ...extracted,
-        release: pageInfo.release,
-        browserRelease: browserInfo.release,
-    };
 }
 
 // ── Main handler ──────────────────────────────────────────────────────────────
@@ -312,11 +272,11 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        try {
-            new URL(url);
-        } catch {
+        // Refuses file URLs and private addresses before any provider sees them.
+        const validated = await validatePublicUrl(url, defaultDnsLookup);
+        if (!validated.ok) {
             return NextResponse.json(
-                { url, content: '', title: '', provider: 'none', error: 'Invalid URL provided' } satisfies ReaderResponse,
+                { url, content: '', title: '', provider: 'none', error: `Invalid URL provided: ${validated.error}` } satisfies ReaderResponse,
                 { status: 400, headers: corsHeaders }
             );
         }
