@@ -26,7 +26,7 @@ import {
   validatePublicUrl,
   type DnsLookupFn,
 } from '../public-url';
-import { getSelfBaseUrl } from '../selfUrl';
+import { getSelfBaseUrl, selfRequestHeaders } from '../selfUrl';
 import { urlHostname } from './url';
 
 type Env = Record<string, string | undefined>;
@@ -324,7 +324,11 @@ async function fetchViaScraper(
   try {
     const response = await fetchFn(`${selfBaseUrl.replace(/\/+$/, '')}/api/fetch-page`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...selfRequestHeaders(),
+      },
       // Request the full allowed content so scraped descriptions are not cut at
       // fetch-page's generic 8k default.
       body: JSON.stringify({ url, maxContentLength: FETCH_PAGE_MAX_CONTENT_LENGTH }),

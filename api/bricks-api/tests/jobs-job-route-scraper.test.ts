@@ -23,11 +23,13 @@ describe('POST /api/jobs/job scraper fallback and redirects', () => {
     const longMarkdown = `# Scraped Role\n\n${'M'.repeat(9000)}\nend`;
     let scraperBody: unknown = null;
     let scraperMethod = '';
+    let scraperOrigin = '';
     const { fetchFn, requests } = routedFetch((request) => {
       if (request.url === inputUrl) {
         return htmlResponse('<html><body><div id="app"></div></body></html>');
       }
       if (request.url === 'http://self.test/api/fetch-page') {
+        scraperOrigin = request.headers.origin;
         scraperMethod = request.method;
         scraperBody = request.body;
         return json({
@@ -52,6 +54,8 @@ describe('POST /api/jobs/job scraper fallback and redirects', () => {
       [inputUrl, 'http://self.test/api/fetch-page'],
     );
     assert.equal(scraperMethod, 'POST');
+    // The origin allowlist refuses self-calls that do not identify themselves.
+    assert.equal(scraperOrigin, 'http://127.0.0.1:3000');
     const scraperBodyRecord = scraperBody as Record<string, unknown>;
     assert.equal(scraperBodyRecord.url, inputUrl);
     assert.equal(typeof scraperBodyRecord.maxContentLength, 'number');
