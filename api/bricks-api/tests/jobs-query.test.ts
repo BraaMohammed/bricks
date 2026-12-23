@@ -132,14 +132,17 @@ describe('jobs boolean query parser', () => {
     assert.deepEqual(positiveQueryTerms('-(java OR php)'), []);
   });
 
-  it('builds a compact native recall query from the leftmost AND/OR branches', () => {
+  it('builds a compact native recall query including OR alternatives within the word budget', () => {
     assert.equal(
       nativeRecallQuery(
         '("full stack" OR fullstack) AND (typescript OR javascript OR "next.js" OR node) AND (remote OR emea OR mena OR worldwide OR egypt)',
       ),
       'full stack typescript',
     );
-    assert.equal(nativeRecallQuery('react AND (node OR vue) -java'), 'react node');
+    assert.equal(nativeRecallQuery('react OR vue'), 'react vue');
+    assert.equal(nativeRecallQuery('react OR vue OR angular'), 'react vue angular');
+    assert.equal(nativeRecallQuery('react OR vue', 1), 'react');
+    assert.equal(nativeRecallQuery('react AND (node OR vue) -java'), 'react node vue');
     assert.equal(nativeRecallQuery('full stack remote'), 'full stack remote');
     assert.equal(nativeRecallQuery('-(java OR php)'), '');
     assert.equal(nativeRecallQuery('"full stack"', 5), 'full stack');

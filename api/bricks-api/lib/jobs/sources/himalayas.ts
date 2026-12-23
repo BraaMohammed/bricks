@@ -1,7 +1,6 @@
 import type { NormalizedJob } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asRecord, asString, fetchJsonOrThrow } from '../http';
-import { selectSourceJobs } from '../filter';
 import { toIsoDate } from '../date';
 import { nativeRecallQuery } from '../query';
 
@@ -74,6 +73,6 @@ export const himalayasSource: JobSourceAdapter = {
       const job = mapHimalayasJob(item, ctx);
       if (job) mapped.push(job);
     }
-    return { jobs: selectSourceJobs(mapped, ctx) };
+    return { jobs: mapped };
   },
 };

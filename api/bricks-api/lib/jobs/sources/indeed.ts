@@ -1,7 +1,6 @@
 import type { NormalizedJob, PostedWithin } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asNumber, asRecord, asString } from '../http';
-import { selectSourceJobs } from '../filter';
 import { nativeRecallQuery } from '../query';
 import { toIsoDate } from '../date';
 import { APIFY_MISSING_CONFIG_MESSAGE, resolveApifyToken, runApifyActor } from './apify';
@@ -101,6 +100,6 @@ export const indeedSource: JobSourceAdapter = {
       const job = mapIndeedItem(record, ctx);
       if (job) mapped.push(job);
     }
-    return { jobs: selectSourceJobs(mapped, ctx) };
+    return { jobs: mapped };
   },
 };

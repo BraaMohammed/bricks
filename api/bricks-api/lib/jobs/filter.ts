@@ -27,22 +27,6 @@ export function jobMatchesQuery(job: SearchableJob, ast: QueryNode): boolean {
   return matchesQuery(ast, text);
 }
 
-export function selectSourceJobs<T extends SearchableJob & { published_at: string | null }>(
-  jobs: readonly T[],
-  ctx: {
-    ast: QueryNode;
-    now: Date;
-    request: { postedWithin: PostedWithin; limitPerSource: number };
-  },
-): T[] {
-  return selectJobsForRequest(jobs, {
-    ast: ctx.ast,
-    postedWithin: ctx.request.postedWithin,
-    now: ctx.now,
-    limitPerSource: ctx.request.limitPerSource,
-  });
-}
-
 export interface JobFilterParams {
   ast: QueryNode;
   postedWithin: PostedWithin;

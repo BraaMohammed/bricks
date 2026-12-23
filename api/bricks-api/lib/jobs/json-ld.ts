@@ -2,6 +2,7 @@ import type { NormalizedJob } from './types';
 import { asNumber, asRecord, asString } from './http';
 import { parseJobDate, toIsoDate } from './date';
 import { normalizeSalaryPeriod } from './salary';
+import { urlHostname } from './url';
 
 function getAttribute(attributes: string, name: string): string | null {
   const pattern = new RegExp(
@@ -173,14 +174,6 @@ function salaryFromBaseSalary(baseSalary: unknown): SalaryFields {
     salary_currency: currency,
     salary_period: normalizeSalaryPeriod(periodRaw),
   };
-}
-
-function urlHostname(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    return url;
-  }
 }
 
 function identifierValue(value: unknown): string | null {

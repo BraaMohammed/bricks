@@ -666,6 +666,24 @@ describe('POST /api/jobs/company resolution', () => {
     assert.equal(requests.length, 10);
   });
 
+  it('returns 502 when probes fail upstream instead of reporting the company unresolved', async () => {
+    const secret = 'probe-secret-key';
+    const { fetchFn } = routedFetch(() => json({ error: `upstream exploded ${secret}` }, 500));
+    const handler = createCompanyJobsHandler({
+      fetchFn,
+      env: { EXA_API_KEY: secret },
+      now: NOW,
+    });
+    const { response, json: body } = await postJson<{ error?: string }>(handler, {
+      company: 'Acme Robotics',
+    });
+    assert.equal(response.status, 502);
+    expectJsonCors(response);
+    assert.match(body.error ?? '', /probe|failed/i);
+    assert.equal((body.error ?? '').includes(secret), false);
+    assert.match(body.error ?? '', /\[redacted\]/);
+  });
+
   it('returns 422 when a directly resolved board is not found', async () => {
     const { fetchFn } = routedFetch(() => json({ message: 'not found' }, 404));
     const handler = createCompanyJobsHandler({ fetchFn, env: {}, now: NOW });

@@ -11,6 +11,8 @@
  * matching. Matching strips HTML tags and decodes basic entities first.
  */
 
+import { decodeHtmlEntitiesOnce } from './html-entities';
+
 export class QuerySyntaxError extends Error {
   constructor(message: string) {
     super(message);
@@ -214,21 +216,9 @@ export function parseQuery(input: string): QueryNode {
   return ast;
 }
 
-function decodeBasicEntities(value: string): string {
-  return value.replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/gi, (match, name: string) => {
-    const key = name.toLowerCase();
-    if (key === 'amp') return '&';
-    if (key === 'lt') return '<';
-    if (key === 'gt') return '>';
-    if (key === 'quot') return '"';
-    if (key === 'nbsp') return ' ';
-    return "'";
-  });
-}
-
-/** Strips HTML tags, decodes basic entities, lowercases, and collapses whitespace. */
+/** Strips HTML tags, decodes entities, lowercases, and collapses whitespace. */
 export function normalizeSearchText(value: string): string {
-  return decodeBasicEntities(value.replace(/<[^>]*>/g, ' '))
+  return decodeHtmlEntitiesOnce(value.replace(/<[^>]*>/g, ' '))
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
@@ -341,14 +331,41 @@ function collectNativeWords(node: QueryNode, words: string[], maxWords: number):
   }
 }
 
+/** Adds remaining positive words (including every OR alternative) within the word budget. */
+function collectRemainingPositiveWords(node: QueryNode, words: string[], maxWords: number): void {
+  if (words.length >= maxWords) return;
+  switch (node.type) {
+    case 'term':
+    case 'phrase':
+      for (const word of node.value.split(/\s+/)) {
+        if (words.length >= maxWords) return;
+        if (word && !words.includes(word)) words.push(word);
+      }
+      return;
+    case 'not':
+      return;
+    case 'and':
+    case 'or':
+      collectRemainingPositiveWords(node.left, words, maxWords);
+      collectRemainingPositiveWords(node.right, words, maxWords);
+      return;
+  }
+}
+
 /**
  * Compact plain-keyword query for source-native search APIs whose relevance or
  * query limits degrade with long boolean strings. Multi-word phrases are
  * flattened to plain words (quotes are not universally supported); the exact
  * boolean filter still runs locally after recall.
+ *
+ * Primary AND branches are filled first so compound queries stay compact; any
+ * remaining word budget is spent on OR alternatives (e.g. `react OR vue`).
  */
 export function nativeRecallQuery(query: string | QueryNode, maxWords = 3): string {
+  const ast = ensureAst(query);
+  const limit = Math.max(1, Math.floor(maxWords));
   const words: string[] = [];
-  collectNativeWords(ensureAst(query), words, Math.max(1, Math.floor(maxWords)));
+  collectNativeWords(ast, words, limit);
+  if (words.length < limit) collectRemainingPositiveWords(ast, words, limit);
   return words.join(' ');
 }

@@ -310,25 +310,33 @@ function boardPayloadHasJobs(type: AtsType, payload: unknown): boolean {
   return Boolean(record && Array.isArray(record.jobs) && record.jobs.length > 0);
 }
 
+interface ProbeOutcome {
+  board: ResolvedBoard | null;
+  upstreamError: string | null;
+}
+
 async function probeBoard(
   candidates: readonly string[],
   deps: CompanyJobsDeps,
   fetchFn: FetchLike,
-): Promise<ResolvedBoard | null> {
+): Promise<ProbeOutcome> {
   const types: readonly AtsType[] = ['greenhouse', 'lever', 'ashby', 'workable'];
   const timeoutMs = deps.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   let emptyBoard: ResolvedBoard | null = null;
+  let upstreamError: string | null = null;
   for (const slug of candidates) {
     for (const type of types) {
       const result = await fetchAtsBoard(type, slug, { fetchFn, timeoutMs });
       if (result.ok) {
         const board: ResolvedBoard = { type, slug, eu: result.eu, payload: result.payload };
-        if (boardPayloadHasJobs(type, result.payload)) return board;
+        if (boardPayloadHasJobs(type, result.payload)) return { board, upstreamError: null };
         if (!emptyBoard) emptyBoard = board;
+      } else if (!result.notFound && !upstreamError) {
+        upstreamError = result.error;
       }
     }
   }
-  return emptyBoard;
+  return { board: emptyBoard, upstreamError: emptyBoard ? null : upstreamError };
 }
 
 function buildCompanyResponse(
@@ -391,11 +399,18 @@ export async function resolveCompanyJobs(
   if (candidates.length === 0) {
     return { ok: false, status: 422, error: UNRESOLVED_MESSAGE };
   }
-  const board = await probeBoard(candidates, deps, fetchFn);
-  if (!board) {
+  const probe = await probeBoard(candidates, deps, fetchFn);
+  if (!probe.board) {
+    if (probe.upstreamError) {
+      return {
+        ok: false,
+        status: 502,
+        error: `Failed to probe ATS boards: ${probe.upstreamError}`,
+      };
+    }
     return { ok: false, status: 422, error: UNRESOLVED_MESSAGE };
   }
-  return { ok: true, value: buildCompanyResponse(board, request, now) };
+  return { ok: true, value: buildCompanyResponse(probe.board, request, now) };
 }
 
 /** Creates a POST handler with injectable dependencies for tests. */
@@ -415,16 +430,18 @@ export function createCompanyJobsHandler(
     try {
       const result = await resolveCompanyJobs(validated.value, deps);
       if (!result.ok) {
-        return jsonResponse({ error: redactJobErrorText(result.error, env) }, result.status);
+        const error = redactJobErrorText(result.error, env);
+        console.warn(`[jobs/company] status=${result.status} error=${error}`);
+        return jsonResponse({ error }, result.status);
       }
+      console.log(
+        `[jobs/company] status=ok ats=${result.value.ats.type} jobs=${result.value.count}`,
+      );
       return jsonResponse(result.value, 200);
     } catch (error) {
-      return jsonResponse(
-        {
-          error: `Company job lookup failed: ${redactJobErrorText(errorMessage(error), env)}`,
-        },
-        500,
-      );
+      const message = redactJobErrorText(errorMessage(error), env);
+      console.error(`[jobs/company] status=500 error=${message}`);
+      return jsonResponse({ error: `Company job lookup failed: ${message}` }, 500);
     }
   };
 }

@@ -102,9 +102,12 @@ flowchart TD
 Malformed input returns `400`. The scraper fallback reuses the existing
 `/api/fetch-page` waterfall (Firecrawl, TinyFish, scrape.do, ScraperAPI,
 Diffbot, Tavily, Scrapfly) for public pages only — no login, cookie jar, or CDP.
+Plain-fetch `404`/`410` for a custom URL also returns `status: 'closed'`
+(agreed during grilling: "404/410 -> closed" applies to ATS and custom pages).
 Response: `{ status: 'open'|'closed'|'unknown', method: 'ats-api'|'json-ld'|
 'scraper'|'none', ats?: { type, slug, job_id? }, job: NormalizedJob|null,
-error: string|null }`. Full descriptions are always returned when available.
+error: string|null }`. Full descriptions are always returned when available,
+including untruncated scraper-only fallback content.
 
 ## Rejected alternatives
 
@@ -137,6 +140,7 @@ error: string|null }`. Full descriptions are always returned when available.
   name (existing `.env.local` files use `APIFY_API_KEY`).
 - `JOBS_ATS_DOMAINS` — optional JSON array overriding ATS domain groups.
 - `JOBS_ATS_RESULTS_PER_GROUP` — default `5`, clamped `1..10`.
+- `JOBS_SOURCE_TIMEOUT_MS` — per-source discovery timeout, default `90000`.
 - Paid sources run only when explicitly named or when `sources` includes `all`;
   the default free path spends nothing. Missing keys yield per-source
   `not_configured` instead of failing the request.

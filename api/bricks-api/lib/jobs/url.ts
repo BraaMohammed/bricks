@@ -29,13 +29,22 @@ export function isTrackingParam(name: string): boolean {
   return TRACKING_PREFIXES.some((prefix) => lower.startsWith(prefix));
 }
 
-function parseHttpUrl(raw: string): URL | null {
+export function parseHttpUrl(raw: string): URL | null {
   try {
-    const url = new URL(raw);
+    const url = new URL(raw.trim());
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     return url;
   } catch {
     return null;
+  }
+}
+
+/** Lowercase hostname without a leading `www.`, or the raw value when unparseable. */
+export function urlHostname(raw: string): string {
+  try {
+    return new URL(raw).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return raw;
   }
 }
 

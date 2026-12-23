@@ -720,14 +720,18 @@ Invariant:
 - **Untrusted external job content.** Job HTML, descriptions, snippets, salary
   and location strings, Exa records/highlights, and Apify dataset items are
   untrusted data: they are length/shape-normalized into `NormalizedJob`, never
-  executed server-side, never treated as instructions (routes perform no AI
-  qualification and call no model), and never used to choose fetch targets or
-  actor inputs. `description_html` is returned in full when the source provides
-  it and is never truncated; `snippet` is set only from Exa indexed
-  summary/highlights. Local boolean query filters strip HTML tags/entities
-  before matching. No auto-apply, outreach, or outbound messaging exists in
-  these routes. The `social` source accepts LinkedIn `/posts/` URLs only and
-  rejects X/Twitter, mirrors, job boards, and aggregators.
+  executed server-side, never treated as instructions, and never used to build
+  ATS API identifiers or actor inputs. Routes perform no FIT qualification,
+  ranking, or model calls; the only model-backed step is the optional `social`
+  source, which calls the fixed Exa Agent search provider with a fixed schema
+  and LinkedIn-only prompt. The `social` liveness check fetches only URLs that
+  normalize to `https://www.linkedin.com/posts/...` (host-pinned, bounded
+  concurrency/timeout) and drops everything else alongside X/Twitter, mirrors,
+  job boards, and aggregators. `description_html` is returned in full when the
+  source provides it and is never truncated (including scraper-only fallback
+  content); `snippet` is set only from Exa indexed summary/highlights. Local
+  boolean query filters strip HTML tags/entities before matching. No
+  auto-apply, outreach, or outbound messaging exists in these routes.
 - **SSRF guard on `/api/jobs/job`.** Caller-supplied `url` must be public
   `http`/`https`; the plain HTTP fetch path (ATS API or `JobPosting` JSON-LD)
   blocks loopback, private/link-local ranges, and cloud metadata hosts and
@@ -736,10 +740,14 @@ Invariant:
   platform hosts and identifiers, never the caller's host. Only when the plain
   fetch path fails does the route fall back to the existing public-page scraper
   waterfall `POST /api/fetch-page` (Firecrawl/TinyFish/scrape.do/ScraperAPI/
-  Diffbot/Tavily/Scrapfly) — public pages only, no login, cookies, or CDP. A
-  scraper-only result returns the scraped content as `description_html` with
+  Diffbot/Tavily/Scrapfly) - public pages only, no login, cookies, or CDP. The
+  local plain-fetch step in `/api/fetch-page` shares the same public-URL/DNS
+  guard and revalidates redirects, so the fallback cannot bypass the SSRF
+  boundary; the job route requests the full untruncated scraped content. A
+  scraper-only result returns that content as `description_html` with
   `status: 'unknown'` and `method: 'scraper'`; `404`/`410` on the official path
-  maps to `status: 'closed'`; malformed/private URLs are rejected.
+  (and plain-fetch 404/410 for custom pages) maps to `status: 'closed'`;
+  malformed/private URLs are rejected.
 - **Company resolution.** `/api/jobs/company` resolves only via explicit
   `atsUrl`, explicit `source`+`slug`, or deterministic public ATS API probes
   from `company`/`domain` — no Exa/web search, no user-controlled probe hosts.

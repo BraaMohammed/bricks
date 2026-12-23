@@ -5,6 +5,11 @@ import { errorMessage, type FetchLike } from './http';
 
 export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string; family?: number }>>;
 
+/** Character cap returned by /api/fetch-page unless a caller opts into more. */
+export const FETCH_PAGE_DEFAULT_MAX_CONTENT_LENGTH = 8000;
+/** Hard ceiling for /api/fetch-page caller-requested content length. */
+export const FETCH_PAGE_MAX_CONTENT_LENGTH = 2_000_000;
+
 export function defaultDnsLookup(hostname: string): Promise<Array<{ address: string; family?: number }>> {
   return dns.lookup(hostname, { all: true });
 }

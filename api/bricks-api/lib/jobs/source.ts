@@ -1,4 +1,3 @@
-import type { SearchProviderResult, SearchProviderRunParams } from '../deep-research/search-providers/contract';
 import type { DiscoverJobsRequest, JobSourceId, NormalizedJob } from './types';
 import type { QueryNode } from './query';
 import type { FetchLike } from './http';
@@ -14,8 +13,6 @@ export interface JobSearchContext {
   fetchFn: FetchLike;
   env: Env;
   signal: AbortSignal;
-  /** Optional Exa Agent runner override used by the social adapter (tests). */
-  exaSearch?: (params: SearchProviderRunParams) => Promise<SearchProviderResult>;
 }
 
 export interface JobSourceOutcome {

@@ -145,10 +145,9 @@ export function createDiscoverJobsHandler(
       return jsonResponse(result, 200);
     } catch (error) {
       const env = deps.env ?? process.env;
-      return jsonResponse(
-        { error: `Job discovery failed: ${redactJobErrorText(errorMessage(error), env)}` },
-        500,
-      );
+      const message = redactJobErrorText(errorMessage(error), env);
+      console.error(`[jobs/discover] status=500 error=${message}`);
+      return jsonResponse({ error: `Job discovery failed: ${message}` }, 500);
     }
   };
 }

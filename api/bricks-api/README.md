@@ -75,8 +75,10 @@ VERIFY_EMAIL_ENABLED=true
 # ── Job Sourcing Routes (/api/jobs/*) ─────────────────────────────────────────
 EXA_API_KEY=                       # shared with /api/search; powers paid ats + social
 APIFY_API_TOKEN=                   # paid Apify actors; APIFY_API_KEY also accepted
-# JOBS_ATS_DOMAINS=[{"name":"Greenhouse","domains":["boards.greenhouse.io","job-boards.greenhouse.io"]}]
+APIFY_API_KEY=                     # fallback Apify key name
+JOBS_ATS_DOMAINS=                  # optional JSON array override for ATS domain groups
 JOBS_ATS_RESULTS_PER_GROUP=5       # per ATS domain group, clamped 1..10
+JOBS_SOURCE_TIMEOUT_MS=90000       # per-source discovery timeout in ms
 
 # ── Puppeteer Settings ────────────────────────────────────────────────────────
 # Max concurrent browser instances (default: 5)
@@ -362,6 +364,8 @@ none`; `job` is a `NormalizedJob` or `null`; `error` is a redacted string or
   (`*.teamtailor.com`), Personio (`*.jobs.personio.de`/`*.jobs.personio.com`),
   Workday (`*.myworkdayjobs.com`), BambooHR (`*.bamboohr.com`).
 - `JOBS_ATS_RESULTS_PER_GROUP` defaults to `5`, clamped `1..10`.
+- `JOBS_SOURCE_TIMEOUT_MS` sets the per-source discovery timeout (default
+  `90000`).
 - Paid sources run only when explicitly named or when `sources` includes `all`;
   the default request spends nothing. Missing keys yield per-source
   `not_configured` instead of failing the request.

@@ -1,7 +1,6 @@
 import type { NormalizedJob, PostedWithin } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asNumber, asRecord, asString } from '../http';
-import { selectSourceJobs } from '../filter';
 import { nativeRecallQuery } from '../query';
 import { toIsoDate } from '../date';
 import { APIFY_MISSING_CONFIG_MESSAGE, resolveApifyToken, runApifyActor } from './apify';
@@ -18,12 +17,17 @@ export const LINKEDIN_DATE_POSTED: Record<PostedWithin, string> = {
   any: 'anyTime',
 };
 
-function extractLinkedInSalary(value: unknown): { min: number | null; max: number | null } {
+function extractLinkedInSalary(value: unknown): {
+  min: number | null;
+  max: number | null;
+  currency: string | null;
+} {
   const record = asRecord(value);
-  if (!record) return { min: null, max: null };
+  if (!record) return { min: null, max: null, currency: null };
   return {
     min: asNumber(record.min ?? record.minimum ?? record.from),
     max: asNumber(record.max ?? record.maximum ?? record.to),
+    currency: asString(record.currency),
   };
 }
 
@@ -44,7 +48,7 @@ function mapLinkedInItem(raw: Record<string, unknown>, ctx: JobSearchContext): N
     employment_type: asString(raw.employmentType),
     salary_min: salary.min,
     salary_max: salary.max,
-    salary_currency: null,
+    salary_currency: asString(raw.currency) ?? salary.currency,
     salary_period: null,
     published_at:
       toIsoDate(raw.publishedAt) ?? toIsoDate(raw.datePosted) ?? toIsoDate(raw.postedAt),
@@ -76,6 +80,6 @@ export const linkedinSource: JobSourceAdapter = {
       const job = mapLinkedInItem(record, ctx);
       if (job) mapped.push(job);
     }
-    return { jobs: selectSourceJobs(mapped, ctx) };
+    return { jobs: mapped };
   },
 };

@@ -2,52 +2,59 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { DiscoverJobsRequest } from '../lib/jobs/types';
-import type { JobSearchContext } from '../lib/jobs/source';
-import type { SearchProviderRunParams, SearchProviderResult } from '../lib/deep-research/search-providers/contract';
-import { parseQuery, positiveQueryTerms, simplifiedQuery } from '../lib/jobs/query';
-import { socialSource } from '../lib/jobs/sources/social';
+import type { JobSearchContext, JobSourceOutcome } from '../lib/jobs/source';
+import {
+  SOCIAL_EXA_MAX_WAIT_MS,
+  SOCIAL_LIVENESS_CONCURRENCY,
+  SOCIAL_MAX_RECORDS,
+  SOCIAL_OUTPUT_SCHEMA,
+  socialSource,
+} from '../lib/jobs/sources/social';
 import { recorded, type RecordedRequest } from './provider-test-helpers';
+import {
+  NOW,
+  exaAgentSseResponse,
+  installExaKey,
+  installGlobalFetch,
+  makeContext,
+  routedFetch,
+} from './jobs-source-test-helpers';
 
-const NOW = new Date('2026-12-22T12:00:00.000Z');
+function socialContext(
+  overrides: Partial<DiscoverJobsRequest>,
+  fetchFn: typeof fetch,
+  env: Record<string, string | undefined> = { EXA_API_KEY: 'exa-secret-key' },
+): JobSearchContext {
+  return makeContext(
+    { query: 'react', postedWithin: '7d', sources: ['social'], limitPerSource: 20, remote: false, ...overrides },
+    fetchFn,
+    env,
+  );
+}
 
-type FetchHandler = (request: RecordedRequest) => Response | Promise<Response>;
-
-function routedFetch(handler: FetchHandler) {
+/** Mocks the Exa Agent HTTP boundary (exaSearchProvider uses global fetch). */
+function exaAgentFetch(records: Record<string, unknown>[]) {
   const requests: RecordedRequest[] = [];
   const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = recorded(input, init);
     requests.push(request);
-    return handler(request);
+    if (request.url === 'https://api.exa.ai/agent/runs') {
+      return exaAgentSseResponse(records);
+    }
+    throw new Error(`unexpected global fetch ${request.url}`);
   }) as unknown as typeof fetch;
   return { fetchFn, requests };
 }
 
-function makeContext(
-  requestOverrides: Partial<DiscoverJobsRequest>,
-  fetchFn: typeof fetch,
-  env: Record<string, string | undefined> = {},
-  extra: Partial<JobSearchContext> = {},
-): JobSearchContext {
-  const request: DiscoverJobsRequest = {
-    query: 'react',
-    postedWithin: '7d',
-    sources: ['social'],
-    limitPerSource: 20,
-    remote: false,
-    ...requestOverrides,
-  };
-  const ast = parseQuery(request.query);
-  return {
-    request,
-    ast,
-    simplifiedQuery: simplifiedQuery(ast),
-    positiveTerms: positiveQueryTerms(ast),
-    now: NOW,
-    fetchFn,
-    env,
-    signal: new AbortController().signal,
-    ...extra,
-  };
+function socialRecords(count: number): Record<string, unknown>[] {
+  return Array.from({ length: count }, (_, index) => ({
+    source_url: `https://www.linkedin.com/posts/user-${index}_activity-${index}`,
+    company: `Company ${index}`,
+    role_title: 'React Engineer',
+    location: 'Remote',
+    posted_date: '2026-12-20',
+    evidence_snippet: 'We are hiring a React engineer',
+  }));
 }
 
 describe('social source adapter (Exa Agent)', () => {
@@ -126,46 +133,55 @@ describe('social source adapter (Exa Agent)', () => {
     },
   ];
 
-  it('calls Exa with the records schema, keeps only live LinkedIn /posts/ hits, and maps fields', async () => {
-    const exaCalls: SearchProviderRunParams[] = [];
-    const exaSearch = async (params: SearchProviderRunParams): Promise<SearchProviderResult> => {
-      exaCalls.push(params);
-      return { records };
-    };
+  it('calls the real Exa Agent path with the records schema, prefilters queries/dates, and maps live LinkedIn /posts/ hits', async () => {
+    const exa = exaAgentFetch(records);
+    const restoreFetch = installGlobalFetch(exa.fetchFn);
+    const restoreKey = installExaKey('exa-secret-key');
     const { fetchFn, requests } = routedFetch((request) => {
       if (request.url.includes('dead-post')) return new Response('gone', { status: 404 });
       if (request.url.includes('auth-walled')) return new Response('auth', { status: 403 });
       return new Response('<html><body>post</body></html>', { status: 200 });
     });
 
-    const ctx = makeContext(
-      { query: 'react', remote: true, country: 'EG' },
-      fetchFn,
-      { EXA_API_KEY: 'exa-secret-key' },
-      { exaSearch },
-    );
-    const outcome = await socialSource.run(ctx);
+    let outcome: JobSourceOutcome;
+    try {
+      outcome = await socialSource.run(
+        socialContext({ query: 'react', remote: true, country: 'EG' }, fetchFn),
+      );
+    } finally {
+      restoreKey();
+      restoreFetch();
+    }
 
-    assert.equal(exaCalls.length, 1);
-    const params = exaCalls[0];
-    assert.equal(params.level, 'minimal');
-    assert.equal(params.maxWaitMs, 60_000);
-    assert.equal(typeof params.onEvent, 'function');
-    const schema = params.schema as {
-      properties?: { records?: { items?: { required?: string[]; properties?: Record<string, unknown> } } };
+    assert.equal(SOCIAL_EXA_MAX_WAIT_MS, 60_000);
+    assert.equal(exa.requests.length, 1);
+    const exaRequest = exa.requests[0];
+    assert.equal(exaRequest.method, 'POST');
+    assert.equal(exaRequest.headers['x-api-key'], 'exa-secret-key');
+    const body = exaRequest.body as Record<string, unknown>;
+    assert.equal(body.effort, 'minimal');
+    const schema = body.outputSchema as {
+      properties?: {
+        records?: {
+          maxItems?: number;
+          items?: { required?: string[]; properties?: Record<string, unknown> };
+        };
+      };
     };
+    assert.equal(schema.properties?.records?.maxItems, SOCIAL_MAX_RECORDS);
     assert.ok(schema.properties?.records?.items?.properties);
     for (const field of ['source_url', 'company', 'role_title', 'location', 'posted_date', 'evidence_snippet']) {
       assert.ok(field in (schema.properties?.records?.items?.properties ?? {}), `schema field ${field}`);
     }
-    assert.match(params.prompt, /linkedin\.com\/posts/i);
-    assert.match(params.prompt, /X\/Twitter/i);
-    assert.match(params.prompt, /last 7 days/i);
-    assert.match(params.prompt, /2026-12-15T12:00:00\.000Z/);
-    assert.match(params.prompt, /Remote only/i);
-    assert.match(params.prompt, /country: EG/i);
+    const prompt = String(body.query);
+    assert.match(prompt, /linkedin\.com\/posts/i);
+    assert.match(prompt, /X\/Twitter/i);
+    assert.match(prompt, /last 7 days/i);
+    assert.match(prompt, /2026-12-15T12:00:00\.000Z/);
+    assert.match(prompt, /Remote only/i);
+    assert.match(prompt, /country: EG/i);
 
-    // Only valid unique LinkedIn post URLs get a liveness request, including ones later filtered locally.
+    // Only matching, dated, unique LinkedIn post URLs reach liveness; others are prefiltered.
     assert.deepEqual(
       requests.map((request) => new URL(request.url).pathname).sort(),
       [
@@ -173,8 +189,6 @@ describe('social source adapter (Exa Agent)', () => {
         '/posts/dead-post_activity-404',
         '/posts/duplicate_activity-3',
         '/posts/jane-doe_hiring-react-engineer-activity-123',
-        '/posts/undated_activity-1',
-        '/posts/wrong-role_activity-2',
       ].sort(),
     );
     for (const request of requests) {
@@ -208,37 +222,85 @@ describe('social source adapter (Exa Agent)', () => {
     assert.equal(outcome.jobs[2].snippet, 'first snippet');
   });
 
-  it('keeps undated posts only when postedWithin is any and drops posts when liveness times out', async () => {
-    const exaSearch = async (): Promise<SearchProviderResult> => ({
-      records: [
-        {
-          source_url: 'https://www.linkedin.com/posts/undated_activity-1',
-          company: 'UndatedCo',
-          role_title: 'React Engineer',
-          evidence_snippet: 'No date',
-        },
-      ],
-    });
-    const { fetchFn } = routedFetch(() => new Response('ok', { status: 200 }));
+  it('prefilters undated posts when postedWithin is active, keeps them for any, and drops failed liveness', async () => {
+    const undated = [
+      {
+        source_url: 'https://www.linkedin.com/posts/undated_activity-1',
+        company: 'UndatedCo',
+        role_title: 'React Engineer',
+        evidence_snippet: 'No date',
+      },
+    ];
+    const exa = exaAgentFetch(undated);
+    const restoreFetch = installGlobalFetch(exa.fetchFn);
+    const restoreKey = installExaKey('key');
+    try {
+      let livenessCalls = 0;
+      const live = routedFetch(() => {
+        livenessCalls += 1;
+        return new Response('ok', { status: 200 });
+      });
+      const weekly = await socialSource.run(
+        socialContext({ postedWithin: '7d' }, live.fetchFn, { EXA_API_KEY: 'key' }),
+      );
+      assert.equal(weekly.jobs.length, 0);
+      assert.equal(livenessCalls, 0);
 
-    const weekly = await socialSource.run(
-      makeContext({ postedWithin: '7d' }, fetchFn, { EXA_API_KEY: 'key' }, { exaSearch }),
-    );
-    assert.equal(weekly.jobs.length, 0);
+      const any = await socialSource.run(
+        socialContext({ postedWithin: 'any', remote: false }, live.fetchFn, { EXA_API_KEY: 'key' }),
+      );
+      assert.equal(any.jobs.length, 1);
+      assert.equal(any.jobs[0].published_at, null);
+      assert.equal(livenessCalls, 1);
 
-    const any = await socialSource.run(
-      makeContext({ postedWithin: 'any', remote: false }, fetchFn, { EXA_API_KEY: 'key' }, { exaSearch }),
-    );
-    assert.equal(any.jobs.length, 1);
-    assert.equal(any.jobs[0].published_at, null);
+      const networkFailure = routedFetch(() => {
+        throw new Error('socket hang up');
+      });
+      const dropped = await socialSource.run(
+        socialContext({ postedWithin: 'any' }, networkFailure.fetchFn, { EXA_API_KEY: 'key' }),
+      );
+      assert.equal(dropped.jobs.length, 0);
+      assert.equal(networkFailure.requests.length, 1);
+    } finally {
+      restoreKey();
+      restoreFetch();
+    }
+  });
 
-    const networkFailure = routedFetch(() => {
-      throw new Error('socket hang up');
-    });
-    const dropped = await socialSource.run(
-      makeContext({ postedWithin: 'any' }, networkFailure.fetchFn, { EXA_API_KEY: 'key' }, { exaSearch }),
-    );
-    assert.equal(dropped.jobs.length, 0);
+  it('caps liveness checks by limitPerSource and record cap, and bounds concurrency', async () => {
+    const exa = exaAgentFetch(socialRecords(120));
+    const restoreFetch = installGlobalFetch(exa.fetchFn);
+    const restoreKey = installExaKey('key');
+    try {
+      let active = 0;
+      let maxActive = 0;
+      let calls = 0;
+      const fetchFn = (async () => {
+        calls += 1;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await Promise.resolve();
+        active -= 1;
+        return new Response('ok', { status: 200 });
+      }) as unknown as typeof fetch;
+
+      const outcome = await socialSource.run(
+        socialContext({ postedWithin: '7d', limitPerSource: 50 }, fetchFn, { EXA_API_KEY: 'key' }),
+      );
+      assert.equal(calls, SOCIAL_MAX_RECORDS);
+      assert.equal(outcome.jobs.length, SOCIAL_MAX_RECORDS);
+      assert.equal(maxActive, SOCIAL_LIVENESS_CONCURRENCY);
+
+      const small = routedFetch(() => new Response('ok', { status: 200 }));
+      const limited = await socialSource.run(
+        socialContext({ postedWithin: '7d', limitPerSource: 3 }, small.fetchFn, { EXA_API_KEY: 'key' }),
+      );
+      assert.equal(small.requests.length, 3);
+      assert.equal(limited.jobs.length, 3);
+    } finally {
+      restoreKey();
+      restoreFetch();
+    }
   });
 
   it('reports missing EXA_API_KEY configuration', () => {
@@ -247,90 +309,24 @@ describe('social source adapter (Exa Agent)', () => {
     assert.equal(socialSource.missingConfig({ EXA_API_KEY: 'key' }), null);
   });
 
-  it('runs through the real exaSearchProvider SSE path when no exaSearch is injected', async () => {
-    const previousKey = process.env.EXA_API_KEY;
-    const originalFetch = globalThis.fetch;
-    process.env.EXA_API_KEY = 'real-path-test-key';
-    const sse = [
-      'event: agent_run.created',
-      'data: {"id":"run_social_1"}',
-      '',
-      'event: agent_run.completed',
-      `data: ${JSON.stringify({
-        id: 'run_social_1',
-        output: {
-          structured: {
-            records: [
-              {
-                source_url: 'https://www.linkedin.com/posts/real-path_activity-1',
-                company: 'RealCo',
-                role_title: 'React Engineer',
-                posted_date: '2026-12-20',
-                evidence_snippet: 'Hiring a React engineer',
-              },
-            ],
-          },
-          text: 'done',
-        },
-        costDollars: { total: 0.02 },
-      })}`,
-      '',
-    ].join('\n');
-    let exaRequest: RecordedRequest | undefined;
-    const liveRequests: RecordedRequest[] = [];
-    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = recorded(input, init);
-      if (request.url === 'https://api.exa.ai/agent/runs') {
-        exaRequest = request;
-        return new Response(sse, {
-          status: 200,
-          headers: { 'Content-Type': 'text/event-stream' },
-        });
-      }
-      liveRequests.push(request);
-      return new Response('<html></html>', { status: 200 });
-    }) as unknown as typeof fetch;
-    globalThis.fetch = fetchFn;
-
-    try {
-      const outcome = await socialSource.run(
-        makeContext({}, fetchFn, { EXA_API_KEY: 'real-path-test-key' }),
-      );
-      assert.ok(exaRequest);
-      assert.equal(exaRequest.method, 'POST');
-      assert.equal(exaRequest.headers['x-api-key'], 'real-path-test-key');
-      const body = exaRequest.body as Record<string, unknown>;
-      assert.equal(body.effort, 'minimal');
-      assert.ok(body.outputSchema);
-      assert.equal(liveRequests.length, 1);
-      assert.equal(outcome.jobs.length, 1);
-      assert.equal(outcome.jobs[0].company, 'RealCo');
-      assert.equal(outcome.jobs[0].source, 'social');
-    } finally {
-      globalThis.fetch = originalFetch;
-      if (previousKey === undefined) delete process.env.EXA_API_KEY;
-      else process.env.EXA_API_KEY = previousKey;
-    }
-  });
-
   it('propagates Exa errors through the real provider path', async () => {
-    const previousKey = process.env.EXA_API_KEY;
-    const originalFetch = globalThis.fetch;
-    process.env.EXA_API_KEY = 'real-path-test-key';
-    globalThis.fetch = (async () =>
+    const restoreFetch = installGlobalFetch((async () =>
       new Response(JSON.stringify({ error: 'invalid api key real-path-test-key' }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
-      })) as unknown as typeof fetch;
+      })) as unknown as typeof fetch);
+    const restoreKey = installExaKey('real-path-test-key');
     try {
       await assert.rejects(
-        () => socialSource.run(makeContext({}, originalFetch, { EXA_API_KEY: 'real-path-test-key' })),
+        () =>
+          socialSource.run(
+            socialContext({}, fetch, { EXA_API_KEY: 'real-path-test-key' }),
+          ),
         /Exa Agent/,
       );
     } finally {
-      globalThis.fetch = originalFetch;
-      if (previousKey === undefined) delete process.env.EXA_API_KEY;
-      else process.env.EXA_API_KEY = previousKey;
+      restoreKey();
+      restoreFetch();
     }
   });
 });

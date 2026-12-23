@@ -1,4 +1,3 @@
-import type { SearchProviderResult, SearchProviderRunParams } from '../deep-research/search-providers/contract';
 import type {
   DiscoverJobsRequest,
   DiscoverJobsResponse,
@@ -7,14 +6,31 @@ import type {
   SourceStatus,
 } from './types';
 import { JOB_SOURCE_IDS } from './types';
-import type { JobSearchContext, JobSourceAdapter } from './source';
+import type { JobSearchContext } from './source';
 import { parseQuery, positiveQueryTerms, simplifiedQuery } from './query';
 import { selectJobsForRequest } from './filter';
 import { dedupeJobs } from './dedupe';
-import { errorMessage, redactJobErrorText, type FetchLike } from './http';
+import {
+  errorMessage,
+  redactJobErrorText,
+  resolveNow,
+  type FetchLike,
+} from './http';
 import { JOB_SOURCE_ADAPTERS } from './sources';
 
 export const DEFAULT_SOURCE_TIMEOUT_MS = 90_000;
+
+/** Parses per-source timeout from env; invalid or non-positive values fall back. */
+export function resolveSourceTimeoutMs(env: Record<string, string | undefined>): number {
+  const raw = env.JOBS_SOURCE_TIMEOUT_MS;
+  if (raw === undefined) return DEFAULT_SOURCE_TIMEOUT_MS;
+  const trimmed = raw.trim();
+  if (!trimmed) return DEFAULT_SOURCE_TIMEOUT_MS;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_SOURCE_TIMEOUT_MS;
+  const floored = Math.floor(parsed);
+  return floored > 0 ? floored : DEFAULT_SOURCE_TIMEOUT_MS;
+}
 
 export interface JobDiscoveryDeps {
   /** Injected environment (defaults to process.env). */
@@ -23,25 +39,11 @@ export interface JobDiscoveryDeps {
   fetchFn?: FetchLike;
   /** Fixed date or clock injection for deterministic tests. */
   now?: Date | (() => Date);
-  /** Exa Agent runner override for the social source. */
-  exaSearch?: (params: SearchProviderRunParams) => Promise<SearchProviderResult>;
-  /** Adapter overrides keyed by source id (tests). */
-  adapters?: Partial<Record<JobSourceId, JobSourceAdapter>>;
-  sourceTimeoutMs?: number;
-}
-
-function resolveNow(now: JobDiscoveryDeps['now']): Date {
-  if (now instanceof Date) return new Date(now.getTime());
-  if (typeof now === 'function') {
-    const value = now();
-    return value instanceof Date ? new Date(value.getTime()) : new Date(value);
-  }
-  return new Date();
 }
 
 /**
  * Runs requested sources concurrently (per-source timeout, partial results),
- * enforces the local boolean/date/limit contract, and dedupes across sources.
+ * applies the local boolean/date/limit contract once, and dedupes across sources.
  */
 export async function discoverJobs(
   request: DiscoverJobsRequest,
@@ -53,14 +55,14 @@ export async function discoverJobs(
   const ast = parseQuery(request.query);
   const simplified = simplifiedQuery(ast);
   const positiveTerms = positiveQueryTerms(ast);
-  const timeoutMs = deps.sourceTimeoutMs ?? DEFAULT_SOURCE_TIMEOUT_MS;
+  const timeoutMs = resolveSourceTimeoutMs(env);
   const selected = JOB_SOURCE_IDS.filter((id) => request.sources.includes(id));
 
   const runSource = async (
     id: JobSourceId,
   ): Promise<{ status: SourceStatus; jobs: NormalizedJob[] }> => {
     const startedAt = Date.now();
-    const adapter = deps.adapters?.[id] ?? JOB_SOURCE_ADAPTERS[id];
+    const adapter = JOB_SOURCE_ADAPTERS[id];
     const missing = adapter.missingConfig(env);
     if (missing) {
       return {
@@ -84,12 +86,10 @@ export async function discoverJobs(
       fetchFn,
       env,
       signal: controller.signal,
-      ...(deps.exaSearch ? { exaSearch: deps.exaSearch } : {}),
     };
 
     try {
       const outcome = await adapter.run(ctx);
-      // Adapters filter locally; re-applying the same contract keeps routes honest.
       const jobs = selectJobsForRequest(outcome.jobs, {
         ast,
         postedWithin: request.postedWithin,
@@ -125,9 +125,16 @@ export async function discoverJobs(
 
   const results = await Promise.all(selected.map(runSource));
   const deduped = dedupeJobs(results.flatMap((result) => result.jobs));
+  const sources = results.map((result) => result.status);
+  for (const status of sources) {
+    const line = `[jobs/discover] source=${status.source} status=${status.status} count=${status.count} duration_ms=${status.duration_ms ?? 0}${status.error ? ` error=${status.error}` : ''}`;
+    if (status.status === 'ok') console.log(line);
+    else console.warn(line);
+  }
+  console.log(`[jobs/discover] status=ok count=${deduped.length} sources=${sources.length}`);
   return {
     jobs: deduped,
     count: deduped.length,
-    sources: results.map((result) => result.status),
+    sources,
   };
 }

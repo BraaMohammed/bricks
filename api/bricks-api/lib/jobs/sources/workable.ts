@@ -1,7 +1,6 @@
 import type { NormalizedJob } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asRecord, asString, fetchJsonOrThrow } from '../http';
-import { selectSourceJobs } from '../filter';
 import { toIsoDate } from '../date';
 import { nativeRecallQuery } from '../query';
 
@@ -56,7 +55,6 @@ export const workableSource: JobSourceAdapter = {
       Math.max(1, Math.ceil(ctx.request.limitPerSource / WORKABLE_MAX_RESULTS) + 2),
     );
     const mapped: NormalizedJob[] = [];
-    let selected: NormalizedJob[] = [];
     let nextPageToken: string | undefined;
 
     for (let page = 0; page < maxPages; page += 1) {
@@ -88,11 +86,10 @@ export const workableSource: JobSourceAdapter = {
         const job = mapWorkableJob(item, ctx);
         if (job) mapped.push(job);
       }
-      selected = selectSourceJobs(mapped, ctx);
-      if (selected.length >= ctx.request.limitPerSource) break;
+      if (mapped.length >= ctx.request.limitPerSource) break;
       nextPageToken = asString(record?.nextPageToken) ?? undefined;
       if (!nextPageToken) break;
     }
-    return { jobs: selected };
+    return { jobs: mapped };
   },
 };

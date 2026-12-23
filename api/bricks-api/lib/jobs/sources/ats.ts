@@ -1,7 +1,6 @@
 import type { NormalizedJob } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asRecord, asString, errorMessage, fetchJsonOrThrow } from '../http';
-import { selectSourceJobs } from '../filter';
 import { nativeRecallQuery } from '../query';
 import { postedWithinStartIso, toIsoDate } from '../date';
 import { cleanAtsApplyUrl } from '../url';
@@ -187,9 +186,8 @@ export const atsSource: JobSourceAdapter = {
       throw new Error(failures.join('; ') || 'Exa ATS search failed');
     }
 
-    const jobs = selectSourceJobs(mapped, ctx);
     return failures.length > 0
-      ? { jobs, warning: `Some ATS groups failed: ${failures.join('; ')}` }
-      : { jobs };
+      ? { jobs: mapped, warning: `Some ATS groups failed: ${failures.join('; ')}` }
+      : { jobs: mapped };
   },
 };

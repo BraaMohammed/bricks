@@ -1,5 +1,5 @@
 import type { NextRequest } from 'next/server';
-import { handleDiscoverJobs } from '../../../../lib/jobs/handler';
+import { handleDiscoverJobs } from '../../../../lib/jobs/discover-handler';
 import { defaultCorsHeaders, optionsResponse } from '../../../../lib/provider-tools/http';
 
 export const runtime = 'nodejs';

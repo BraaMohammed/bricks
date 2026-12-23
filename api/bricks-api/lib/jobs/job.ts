@@ -20,12 +20,14 @@ import { extractAtsBoardName, mapAtsJob } from './ats-map';
 import { deriveCompanyFromAtsUrl } from './sources/ats';
 import { findJsonLdJobPosting, mapJsonLdJobPosting } from './json-ld';
 import {
+  FETCH_PAGE_MAX_CONTENT_LENGTH,
   defaultDnsLookup,
   plainFetchHtml,
   validatePublicUrl,
   type DnsLookupFn,
 } from './public-url';
 import { getSelfBaseUrl } from '../selfUrl';
+import { urlHostname } from './url';
 
 type Env = Record<string, string | undefined>;
 
@@ -92,14 +94,6 @@ function idString(value: unknown): string | null {
   }
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   return null;
-}
-
-function urlHostname(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    return url;
-  }
 }
 
 function companyForAtsUrl(inputUrl: string, slug: string): string {
@@ -334,7 +328,9 @@ async function fetchViaScraper(
     const response = await fetchFn(`${selfBaseUrl.replace(/\/+$/, '')}/api/fetch-page`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ url }),
+      // Request the full allowed content so scraped descriptions are not cut at
+      // fetch-page's generic 8k default.
+      body: JSON.stringify({ url, maxContentLength: FETCH_PAGE_MAX_CONTENT_LENGTH }),
       signal: controller.signal,
     });
     const text = await response.text().catch(() => '');
@@ -546,12 +542,13 @@ export function createJobPostingHandler(
         ...deps,
         dnsLookup,
       });
+      const detail = result.error ? ` error=${redactJobErrorText(result.error, env)}` : '';
+      console.log(`[jobs/job] status=${result.status} method=${result.method}${detail}`);
       return jsonResponse(result, 200);
     } catch (error) {
-      return jsonResponse(
-        { error: `Job lookup failed: ${redactJobErrorText(errorMessage(error), env)}` },
-        500,
-      );
+      const message = redactJobErrorText(errorMessage(error), env);
+      console.error(`[jobs/job] status=500 error=${message}`);
+      return jsonResponse({ error: `Job lookup failed: ${message}` }, 500);
     }
   };
 }

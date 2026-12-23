@@ -1,7 +1,6 @@
 import type { NormalizedJob } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asNumber, asRecord, asString } from '../http';
-import { selectSourceJobs } from '../filter';
 import { toIsoDate } from '../date';
 import { APIFY_MISSING_CONFIG_MESSAGE, resolveApifyToken, runApifyActor } from './apify';
 
@@ -45,15 +44,23 @@ const WELLFOUND_ROLE_RULES: ReadonlyArray<{ role: string; pattern: RegExp }> = [
 
 /**
  * The Wellfound actor searches role pages (or URLs), not free-text queries.
- * Infer a reasonable Wellfound role slug from the caller's query; unknown
- * queries fall back to a slugified positive phrase.
+ * Infer a reasonable Wellfound role slug from positive query terms only so
+ * negated terms (for example `python -react`) do not select the wrong role;
+ * unknown queries fall back to a slugified positive phrase.
  */
-export function inferWellfoundRoles(query: string, positiveTerms: readonly string[]): string[] {
-  const text = `${query} ${positiveTerms.join(' ')}`;
+export function inferWellfoundRoles(
+  positiveTermsOrQuery: readonly string[] | string,
+  positiveTerms?: readonly string[],
+): string[] {
+  // Legacy callers passed the raw query first; only positive terms are trusted.
+  const terms = Array.isArray(positiveTermsOrQuery)
+    ? positiveTermsOrQuery
+    : (positiveTerms ?? []);
+  const text = terms.join(' ');
   for (const rule of WELLFOUND_ROLE_RULES) {
     if (rule.pattern.test(text)) return [rule.role];
   }
-  const fallback = positiveTerms
+  const fallback = terms
     .join('-')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -97,7 +104,7 @@ export const wellfoundSource: JobSourceAdapter = {
     // title-keyword filter narrows recall too aggressively for boolean queries;
     // use an inferred role for native recall and let local filtering be exact.
     const input: Record<string, unknown> = {
-      roles: inferWellfoundRoles(ctx.request.query, ctx.positiveTerms),
+      roles: inferWellfoundRoles(ctx.positiveTerms),
       remoteOnly: ctx.request.remote,
       maxItems: ctx.request.limitPerSource,
       includeDetails: true,
@@ -111,6 +118,6 @@ export const wellfoundSource: JobSourceAdapter = {
       const job = mapWellfoundItem(record, ctx);
       if (job) mapped.push(job);
     }
-    return { jobs: selectSourceJobs(mapped, ctx) };
+    return { jobs: mapped };
   },
 };

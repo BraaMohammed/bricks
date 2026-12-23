@@ -1,6 +1,7 @@
 import type { AtsType } from './types';
 import type { FetchLike } from './http';
 import { asRecord, fetchJsonSafe } from './http';
+import { parseHttpUrl } from './url';
 
 export interface ParsedAtsUrl {
   type: AtsType;
@@ -37,16 +38,6 @@ function sanitizeJobId(raw: string | null | undefined): string | null {
   if (!value || value === '.' || value === '..') return null;
   if (value.length > 200 || /[\u0000-\u001f\u007f\s]/.test(value)) return null;
   return value;
-}
-
-function parseHttpUrl(raw: string): URL | null {
-  try {
-    const url = new URL(raw.trim());
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-    return url;
-  } catch {
-    return null;
-  }
 }
 
 export function normalizeHostname(hostname: string): string {
@@ -186,6 +177,9 @@ export function parseAtsUrl(raw: string): ParsedAtsUrl | null {
     if (segs[0] === 'jobs' || segs[0] === 'j') {
       const jobId = sanitizeJobId(segs[1]) ?? undefined;
       return { type: 'workable', slug: null, ...(jobId ? { jobId } : {}) };
+    }
+    if (segs[0] === 'view') {
+      return { type: 'workable', slug: null };
     }
     const slug = sanitizeSlug(segs[0]);
     return { type: 'workable', slug: slug && !RESERVED_FIRST_SEGMENTS.has(slug.toLowerCase()) ? slug : null };
