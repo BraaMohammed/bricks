@@ -216,6 +216,7 @@ export async function validatePublicUrl(
   dnsLookup: DnsLookupFn,
 ): Promise<PublicUrlResult> {
   const trimmed = rawUrl.trim();
+  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
   if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
     return { ok: false, error: 'url must be a valid absolute http(s) URL' };
   }

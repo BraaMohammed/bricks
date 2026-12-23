@@ -28,6 +28,7 @@ function sanitizeSlug(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
   const value = raw.trim();
   if (!value || value === '.' || value === '..') return null;
+  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
   if (value.length > 200 || /[\u0000-\u001f\u007f]/.test(value)) return null;
   return value;
 }
@@ -36,6 +37,7 @@ function sanitizeJobId(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
   const value = raw.trim();
   if (!value || value === '.' || value === '..') return null;
+  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
   if (value.length > 200 || /[\u0000-\u001f\u007f\s]/.test(value)) return null;
   return value;
 }
