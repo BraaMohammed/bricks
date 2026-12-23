@@ -238,14 +238,12 @@ origin is fully trusted: `/api/puppeteer` runs its code on this computer.
   redirect; its browser fallback refuses `file:` and private-network requests
   for that checkout of the pooled page. User scripts on `/api/puppeteer` are not
   restricted. Coverage: `tests/reader-url-safety.test.ts`. Residual risk: the
-  browser resolves DNS itself (rebinding), and popups or WebSockets opened by a
-  page are not filtered.
+  browser resolves DNS itself (rebinding), and popups, workers or WebSockets
+  opened by a page are not filtered.
 - `SELF_BASE_URL` server-side self-calls must target the running backend port;
   verification uses isolated ports and env.
 - Known gap: under `next dev`, Next's own `/__nextjs_*` endpoints run before the
-  middleware and are not covered by the origin check. Under investigation
-  together with the scraper browser's disabled web security and the Next.js
-  version upgrade.
+  middleware and are not covered by the origin check.
 - Verification secrets: `.env.local`/env values are only checked for presence;
   no values are printed, committed, or written to evidence.
 

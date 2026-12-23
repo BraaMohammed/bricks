@@ -193,7 +193,7 @@ class BrowserPool {
     return { browser, browserId, release };
   }
 
-  /** `publicOnly` refuses file and private-network requests for this checkout of the page. */
+  /** `publicOnly` pages refuse file and private-network requests. */
   async getPage(
     browserId: string,
     { publicOnly = false }: { publicOnly?: boolean } = {},
@@ -204,7 +204,7 @@ class BrowserPool {
     }
 
     // Try to find an available page
-    let availablePage = this.pages.find(p => p.browserId === browserId && !p.inUse);
+    let availablePage = this.pages.find(p => p.browserId === browserId && !p.inUse && p.publicOnly === publicOnly);
 
     if (!availablePage) {
       // Create new page
@@ -365,21 +365,24 @@ class BrowserPool {
           return;
         }
 
-        // Pages are pooled and shared with user scripts, so read the flag per request.
-        if (!availablePage?.publicOnly) {
+        // Public-only pages are pooled apart from user scripts, whose listeners persist.
+        if (!publicOnly) {
           req.continue();
           return;
         }
         isPublicPageRequest(reqUrl, defaultDnsLookup)
           .then((allowed) => (allowed ? req.continue() : req.abort('blockedbyclient')))
-          .catch((error) => console.warn('Request filtering failed:', error));
+          .catch((error) => {
+            console.warn('Request filtering failed, refusing the request:', error);
+            return req.abort('blockedbyclient').catch(() => {});
+          });
       });
 
       availablePage = {
         page,
         browserId,
         inUse: false,
-        publicOnly: false
+        publicOnly
       };
 
       this.pages.push(availablePage);
@@ -387,7 +390,6 @@ class BrowserPool {
     }
 
     availablePage.inUse = true;
-    availablePage.publicOnly = publicOnly;
 
     const release = async () => {
       if (availablePage) {
