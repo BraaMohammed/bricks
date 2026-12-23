@@ -5,66 +5,9 @@ import { nativeRecallQuery } from '../query';
 import { postedWithinStartIso, toIsoDate } from '../date';
 import { cleanAtsApplyUrl } from '../url';
 import { resolveAtsDomainGroups, resolveAtsResultsPerGroup } from '../ats-domains';
+import { deriveCompanyFromAtsUrl } from '../ats-api';
 
 const EXA_SEARCH_URL = 'https://api.exa.ai/search';
-
-function humanizeSlug(slug: string): string {
-  let decoded = slug;
-  try {
-    decoded = decodeURIComponent(slug);
-  } catch {
-    // keep raw slug when it is not valid percent-encoding
-  }
-  const cleaned = decoded.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!cleaned) return '';
-  return cleaned
-    .split(' ')
-    .map((word) => (word ? word[0].toUpperCase() + word.slice(1) : word))
-    .join(' ');
-}
-
-/**
- * Fallback company name from an ATS URL: subdomain-as-company hosts
- * (Recruitee/Teamtailor/Personio/Workday/BambooHR) or first path segment for
- * path-as-company hosts (Greenhouse/Lever/Ashby/SmartRecruiters/Workable).
- */
-export function deriveCompanyFromAtsUrl(rawUrl: string): string {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    return '';
-  }
-  const host = url.hostname.toLowerCase().replace(/^www\./, '');
-  const labels = host.split('.');
-
-  if (
-    host.endsWith('.recruitee.com') ||
-    host.endsWith('.teamtailor.com') ||
-    host.endsWith('.bamboohr.com') ||
-    host.endsWith('.myworkdayjobs.com') ||
-    host.endsWith('.jobs.personio.de') ||
-    host.endsWith('.jobs.personio.com')
-  ) {
-    return humanizeSlug(labels[0] ?? '') || host;
-  }
-
-  if (
-    host.endsWith('.greenhouse.io') ||
-    host.endsWith('.lever.co') ||
-    host.endsWith('.ashbyhq.com') ||
-    host.endsWith('.smartrecruiters.com') ||
-    host.endsWith('.workable.com')
-  ) {
-    const firstSegment = url.pathname.split('/').filter(Boolean)[0] ?? '';
-    const skip = new Set(['view', 'jobs', 'job', 'apply', 'embed']);
-    if (firstSegment && !skip.has(firstSegment.toLowerCase())) {
-      return humanizeSlug(firstSegment) || host;
-    }
-  }
-
-  return host;
-}
 
 function parseAtsTitleAndCompany(
   rawTitle: string | null,

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
   QuerySyntaxError,
+  createTermPatternCache,
   matchesQuery,
+  normalizeSearchText,
   parseQuery,
   positiveQueryTerms,
   simplifiedQuery,
@@ -150,5 +152,35 @@ describe('jobs boolean query parser', () => {
 
   it('throws a QuerySyntaxError from simplifiedQuery on invalid input', () => {
     assert.throws(() => simplifiedQuery('react AND'), QuerySyntaxError);
+  });
+
+  it('strips malformed HTML tags in linear time and preserves unclosed tags', () => {
+    const hostile = `${'<'.repeat(50_000)} react`;
+    const started = Date.now();
+    const normalized = normalizeSearchText(hostile);
+    const elapsed = Date.now() - started;
+    assert.ok(normalized.endsWith('react'));
+    assert.ok(elapsed < 500, `expected linear tag stripping, took ${elapsed}ms`);
+    assert.equal(normalizeSearchText('a < b'), 'a < b');
+  });
+
+  it('bounds its compiled term-pattern cache and leaves overlong terms uncached', () => {
+    const cache = createTermPatternCache(3, 12);
+    const firstReact = cache.get('react');
+    assert.equal(cache.get('react'), firstReact);
+
+    cache.get('vue');
+    cache.get('node');
+    cache.get('next');
+    assert.equal(cache.size, 3);
+
+    const recompiledReact = cache.get('react');
+    assert.notEqual(recompiledReact, firstReact);
+    assert.equal(cache.size, 3);
+    assert.equal(recompiledReact.test('senior react developer'), true);
+
+    const longTerm = 'x'.repeat(13);
+    assert.notEqual(cache.get(longTerm), cache.get(longTerm));
+    assert.equal(cache.size, 3);
   });
 });

@@ -1,18 +1,18 @@
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: '\u00a0',
-  ndash: '\u2013',
-  mdash: '\u2014',
-  rsquo: '\u2019',
-  lsquo: '\u2018',
-  ldquo: '\u201c',
-  rdquo: '\u201d',
-  hellip: '\u2026',
-};
+const NAMED_ENTITIES = new Map<string, string>([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+  ['nbsp', '\u00a0'],
+  ['ndash', '\u2013'],
+  ['mdash', '\u2014'],
+  ['rsquo', '\u2019'],
+  ['lsquo', '\u2018'],
+  ['ldquo', '\u201c'],
+  ['rdquo', '\u201d'],
+  ['hellip', '\u2026'],
+]);
 
 function decodeNumericEntity(codeText: string, radix: number): string | null {
   const code = parseInt(codeText, radix);
@@ -34,7 +34,7 @@ export function decodeHtmlEntitiesOnce(value: string): string {
         : decodeNumericEntity(body.slice(1), 10);
       return decoded ?? match;
     }
-    const named = NAMED_ENTITIES[body.toLowerCase()];
+    const named = NAMED_ENTITIES.get(body.toLowerCase());
     return named ?? match;
   });
 }

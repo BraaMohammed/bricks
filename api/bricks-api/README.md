@@ -243,7 +243,8 @@ Request body:
   names return `400`; named sources missing keys report per-source
   `not_configured`.
 - `limitPerSource`: default `20`, clamped `1..50`. `remote` (boolean) and
-  `country` (string) are optional.
+  `country` (string) are optional best-effort native hints passed to sources
+  that support them (not hard local filters; upstream metadata is preserved).
 - Partial source failures still return HTTP `200`, with that source's status set
   to `error` and a redacted, bounded message. Sources run concurrently with a
   per-source timeout.

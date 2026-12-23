@@ -48,19 +48,12 @@ const WELLFOUND_ROLE_RULES: ReadonlyArray<{ role: string; pattern: RegExp }> = [
  * negated terms (for example `python -react`) do not select the wrong role;
  * unknown queries fall back to a slugified positive phrase.
  */
-export function inferWellfoundRoles(
-  positiveTermsOrQuery: readonly string[] | string,
-  positiveTerms?: readonly string[],
-): string[] {
-  // Legacy callers passed the raw query first; only positive terms are trusted.
-  const terms = Array.isArray(positiveTermsOrQuery)
-    ? positiveTermsOrQuery
-    : (positiveTerms ?? []);
-  const text = terms.join(' ');
+export function inferWellfoundRoles(positiveTerms: readonly string[]): string[] {
+  const text = positiveTerms.join(' ');
   for (const rule of WELLFOUND_ROLE_RULES) {
     if (rule.pattern.test(text)) return [rule.role];
   }
-  const fallback = terms
+  const fallback = positiveTerms
     .join('-')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')

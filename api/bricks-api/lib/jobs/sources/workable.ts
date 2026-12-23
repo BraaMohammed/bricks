@@ -47,9 +47,9 @@ export const workableSource: JobSourceAdapter = {
   id: 'workable',
   missingConfig: () => null,
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
-    // Each page holds at most 20 jobs and local boolean filtering can drop many
-    // rows, so keep paging (bounded) until the local limit is filled or the API
-    // runs out of pages.
+    // Each page holds at most 20 jobs; discover applies canonical query/date
+    // filtering and the per-source limit after mapping, so page until the API
+    // has no next token or the bounded page cap is reached without cutting rows.
     const maxPages = Math.min(
       5,
       Math.max(1, Math.ceil(ctx.request.limitPerSource / WORKABLE_MAX_RESULTS) + 2),
@@ -86,7 +86,6 @@ export const workableSource: JobSourceAdapter = {
         const job = mapWorkableJob(item, ctx);
         if (job) mapped.push(job);
       }
-      if (mapped.length >= ctx.request.limitPerSource) break;
       nextPageToken = asString(record?.nextPageToken) ?? undefined;
       if (!nextPageToken) break;
     }

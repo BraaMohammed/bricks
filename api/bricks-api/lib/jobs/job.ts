@@ -10,6 +10,7 @@ import {
 } from './http';
 import { jsonResponse, parseJsonBody } from '../provider-tools/http';
 import {
+  deriveCompanyFromAtsUrl,
   fetchAtsBoard,
   greenhouseJobApiUrl,
   leverJobApiUrl,
@@ -17,7 +18,6 @@ import {
   type ParsedAtsUrl,
 } from './ats-api';
 import { extractAtsBoardName, mapAtsJob } from './ats-map';
-import { deriveCompanyFromAtsUrl } from './sources/ats';
 import { findJsonLdJobPosting, mapJsonLdJobPosting } from './json-ld';
 import {
   FETCH_PAGE_MAX_CONTENT_LENGTH,
@@ -25,7 +25,7 @@ import {
   plainFetchHtml,
   validatePublicUrl,
   type DnsLookupFn,
-} from './public-url';
+} from '../public-url';
 import { getSelfBaseUrl } from '../selfUrl';
 import { urlHostname } from './url';
 
@@ -305,12 +305,9 @@ async function attemptAtsPosting(
   }
 }
 
-interface ScraperOutcome {
-  ok: boolean;
-  content?: string;
-  title?: string;
-  error?: string;
-}
+type ScraperOutcome =
+  | { ok: true; content: string; title?: string }
+  | { ok: false; error: string };
 
 async function fetchViaScraper(
   fetchFn: FetchLike,
@@ -353,11 +350,7 @@ async function fetchViaScraper(
       return { ok: false, error: errorText ?? 'Scraper returned no content' };
     }
     const title = asString(record.title);
-    return {
-      ok: true,
-      content,
-      ...(title ? { title } : {}),
-    };
+    return title ? { ok: true, content, title } : { ok: true, content };
   } catch (error) {
     return {
       ok: false,
@@ -493,7 +486,7 @@ export async function resolveJobPosting(
     inputUrl,
     ctx.scraperTimeoutMs,
   );
-  if (scraped.ok && typeof scraped.content === 'string') {
+  if (scraped.ok) {
     return {
       status: 'unknown',
       method: 'scraper',
@@ -502,7 +495,7 @@ export async function resolveJobPosting(
     };
   }
 
-  const scraperError = scraped.error ?? 'Scraper returned no content';
+  const scraperError = scraped.error;
   const reason = plainFailure
     ? `Plain fetch failed (${plainFailure}); scraper failed: ${scraperError}`
     : `Scraper failed: ${scraperError}`;

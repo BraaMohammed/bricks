@@ -741,9 +741,13 @@ Invariant:
   fetch path fails does the route fall back to the existing public-page scraper
   waterfall `POST /api/fetch-page` (Firecrawl/TinyFish/scrape.do/ScraperAPI/
   Diffbot/Tavily/Scrapfly) - public pages only, no login, cookies, or CDP. The
-  local plain-fetch step in `/api/fetch-page` shares the same public-URL/DNS
-  guard and revalidates redirects, so the fallback cannot bypass the SSRF
-  boundary; the job route requests the full untruncated scraped content. A
+  shared plain-fetch helper (`lib/public-url.ts`, used by `/api/jobs/job` and
+  the local plain-fetch step in `/api/fetch-page`) resolves DNS once per request
+  or redirect hop, rejects private/loopback/link-local/metadata and NAT64/
+  IPv4-translatable IPv6 prefixes, and pins the socket connection to the
+  validated public address(es) (no independent re-resolution/rebinding); the job
+  route requests the full untruncated scraped content, and scraper HTML/query
+  normalization uses linear scanners with a bounded pattern cache. A
   scraper-only result returns that content as `description_html` with
   `status: 'unknown'` and `method: 'scraper'`; `404`/`410` on the official path
   (and plain-fetch 404/410 for custom pages) maps to `status: 'closed'`;

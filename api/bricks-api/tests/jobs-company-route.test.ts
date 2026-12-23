@@ -555,6 +555,7 @@ describe('POST /api/jobs/company resolution', () => {
       if (request.url.startsWith('https://boards-api.greenhouse.io/')) return json({}, 404);
       if (request.url.startsWith('https://api.lever.co/')) return json({}, 404);
       if (request.url.startsWith('https://api.eu.lever.co/')) return json({}, 404);
+      if (request.url.startsWith('https://apply.workable.com/')) return json({}, 404);
       throw new Error(`unexpected url ${request.url}`);
     });
     const handler = createCompanyJobsHandler({ fetchFn, env: {}, now: NOW });
@@ -565,12 +566,13 @@ describe('POST /api/jobs/company resolution', () => {
 
     assert.equal(response.status, 200);
     assert.deepEqual(
-      requests.map((request) => request.url),
+      requests.map((request) => request.url).sort(),
       [
-        'https://boards-api.greenhouse.io/v1/boards/databento/jobs?content=true',
-        'https://api.lever.co/v0/postings/databento?mode=json',
-        'https://api.eu.lever.co/v0/postings/databento?mode=json',
         'https://api.ashbyhq.com/posting-api/job-board/databento?includeCompensation=true',
+        'https://api.eu.lever.co/v0/postings/databento?mode=json',
+        'https://api.lever.co/v0/postings/databento?mode=json',
+        'https://apply.workable.com/api/v1/widget/accounts/databento?details=true',
+        'https://boards-api.greenhouse.io/v1/boards/databento/jobs?content=true',
       ],
     );
     assert.deepEqual(body.company, {
@@ -647,11 +649,170 @@ describe('POST /api/jobs/company resolution', () => {
     assert.equal(body.company.company_slug, 'acme-robotics');
     assert.equal(body.ats.slug, 'acme-robotics');
     assert.equal(body.jobs[0].company, 'Acme Robotics');
-    assert.equal(requests[0].url.includes('/boards/acmerobotics/'), true);
     assert.equal(
-      requests[requests.length - 1].url,
-      'https://boards-api.greenhouse.io/v1/boards/acme-robotics/jobs?content=true',
+      requests.some((request) => request.url.includes('/boards/acmerobotics/')),
+      true,
     );
+    assert.equal(
+      requests.some(
+        (request) =>
+          request.url ===
+          'https://boards-api.greenhouse.io/v1/boards/acme-robotics/jobs?content=true',
+      ),
+      true,
+    );
+  });
+
+  it('bounds probe concurrency across candidate slugs and ATS types', async () => {
+    const delay = (ms: number): Promise<void> =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+    let active = 0;
+    let maxActive = 0;
+    const { fetchFn, requests } = routedFetch(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await delay(15);
+      active -= 1;
+      return json({}, 404);
+    });
+    const handler = createCompanyJobsHandler({
+      fetchFn,
+      env: {},
+      now: NOW,
+      probeTimeoutMs: 500,
+      probeDeadlineMs: 2_000,
+    });
+    const { response } = await postJson<{ error?: string }>(handler, {
+      company: 'Acme Robotics',
+      domain: 'acme-labs.co.uk',
+      slug: 'acme-inc',
+    });
+
+    assert.equal(response.status, 422);
+    assert.ok(maxActive > 1, `expected concurrent probes, maxActive=${maxActive}`);
+    assert.ok(maxActive <= 6, `expected bounded probes, maxActive=${maxActive}`);
+    assert.equal(requests.length, 25);
+  });
+
+  it('stops probing at the overall deadline and returns 502 for timed-out probes', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const fetchFn = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        let settled = false;
+        const onAbort = (): void => {
+          if (settled) return;
+          settled = true;
+          active -= 1;
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }) as unknown as typeof fetch;
+    const handler = createCompanyJobsHandler({
+      fetchFn,
+      env: {},
+      now: NOW,
+      probeTimeoutMs: 30,
+      probeDeadlineMs: 120,
+    });
+    const startedAt = Date.now();
+    const { response, json: body } = await postJson<{ error?: string }>(handler, {
+      company: 'Acme Robotics',
+      domain: 'acme-labs.co.uk',
+      slug: 'acme-inc',
+    });
+    const elapsed = Date.now() - startedAt;
+
+    assert.equal(response.status, 502);
+    assert.match(body.error ?? '', /probe|timed out/i);
+    assert.ok(elapsed < 500, `expected bounded probe time, elapsed=${elapsed}ms`);
+    assert.ok(maxActive <= 6, `maxActive=${maxActive}`);
+  });
+
+  it('selects the lowest candidate/type non-empty board regardless of response timing', async () => {
+    const pending = new Map<string, (response: Response) => void>();
+    const fetchFn = ((input: RequestInfo | URL) => {
+      const url = String(input);
+      return new Promise<Response>((resolve) => {
+        pending.set(url, resolve);
+      });
+    }) as unknown as typeof fetch;
+    const waitUntil = async (condition: () => boolean): Promise<void> => {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if (condition()) return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error('timed out waiting for probe requests');
+    };
+    const waitTick = (): Promise<void> =>
+      new Promise((resolve) => setTimeout(resolve, 5));
+    const gh0 = 'https://boards-api.greenhouse.io/v1/boards/acmerobotics/jobs?content=true';
+    const lever0 = 'https://api.lever.co/v0/postings/acmerobotics?mode=json';
+    const ashby0 =
+      'https://api.ashbyhq.com/posting-api/job-board/acmerobotics?includeCompensation=true';
+    const workable0 =
+      'https://apply.workable.com/api/v1/widget/accounts/acmerobotics?details=true';
+    const gh1 = 'https://boards-api.greenhouse.io/v1/boards/acme-robotics/jobs?content=true';
+    const lever1 = 'https://api.lever.co/v0/postings/acme-robotics?mode=json';
+    const handler = createCompanyJobsHandler({ fetchFn, env: {}, now: NOW });
+    const resultPromise = postJson<CompanyJobsResponse>(handler, {
+      company: 'Acme Robotics',
+    });
+
+    await waitUntil(
+      () =>
+        pending.has(gh0) &&
+        pending.has(lever0) &&
+        pending.has(ashby0) &&
+        pending.has(workable0) &&
+        pending.has(gh1),
+    );
+
+    pending.get(gh1)?.(json({
+      jobs: [
+        {
+          id: 'gh-1',
+          title: 'Second Candidate Role',
+          absolute_url: 'https://job-boards.greenhouse.io/acme-robotics/jobs/1',
+        },
+      ],
+    }));
+    await waitTick();
+    pending.get(workable0)?.(json({
+      name: 'Acme',
+      jobs: [
+        {
+          shortcode: 'wb0',
+          title: 'Workable Role',
+          url: 'https://apply.workable.com/acmerobotics/j/WB0/',
+        },
+      ],
+    }));
+    await waitTick();
+    pending.get(lever0)?.(json({}, 404));
+    pending.get(ashby0)?.(json({}, 404));
+    pending.get(lever1)?.(json({}, 404));
+    await waitTick();
+    pending.get(gh0)?.(json({
+      jobs: [
+        {
+          id: 'gh-0',
+          title: 'First Candidate Role',
+          absolute_url: 'https://job-boards.greenhouse.io/acmerobotics/jobs/1',
+        },
+      ],
+    }));
+
+    const { response, json: body } = await resultPromise;
+    assert.equal(response.status, 200);
+    assert.equal(body.ats.type, 'greenhouse');
+    assert.equal(body.ats.slug, 'acmerobotics');
+    assert.equal(body.jobs[0].source_id, 'gh-0');
   });
 
   it('returns actionable 422 when probes cannot resolve any board', async () => {

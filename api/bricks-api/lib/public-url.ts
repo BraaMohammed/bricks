@@ -1,9 +1,25 @@
 import net from 'node:net';
 import dns from 'node:dns/promises';
-import { buildFetchHeaders, pickRandomUA } from '../fetch-headers';
-import { errorMessage, type FetchLike } from './http';
+import { Agent } from 'undici';
+import { buildFetchHeaders, pickRandomUA } from './fetch-headers';
+import { errorMessage, type FetchLike } from './jobs/http';
 
 export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string; family?: number }>>;
+
+export interface PinnedAddress {
+  address: string;
+  family: number;
+}
+
+export type PinnedLookupFn = (
+  hostname: string,
+  options: { all?: boolean; family?: number | 'IPv4' | 'IPv6' } | undefined,
+  callback: (
+    error: NodeJS.ErrnoException | null,
+    address: string | PinnedAddress[],
+    family?: number,
+  ) => void,
+) => void;
 
 /** Character cap returned by /api/fetch-page unless a caller opts into more. */
 export const FETCH_PAGE_DEFAULT_MAX_CONTENT_LENGTH = 8000;
@@ -94,6 +110,20 @@ function isPublicIPv6Bytes(bytes: readonly number[]): boolean {
     // IPv4-mapped ::ffff:0:0/96
     return isPublicIPv4Bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
   }
+  if (
+    zeroPrefix(8) &&
+    bytes[8] === 0xff &&
+    bytes[9] === 0xff &&
+    bytes[10] === 0 &&
+    bytes[11] === 0
+  ) {
+    return false; // IPv4-translatable ::ffff:0:0:0/96
+  }
+  if (bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b) {
+    const wellKnownNat64 = bytes.slice(4, 12).every((byte) => byte === 0);
+    const localUseNat64 = bytes[4] === 0x00 && bytes[5] === 0x01;
+    if (wellKnownNat64 || localUseNat64) return false; // NAT64 64:ff9b::/96 and 64:ff9b:1::/48
+  }
   if (zeroPrefix(12)) return false; // deprecated IPv4-compatible ::/96
   if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x0d && bytes[3] === 0xb8) {
     return false; // documentation 2001:db8::/32
@@ -121,13 +151,59 @@ export function isPublicIpAddress(address: string): boolean {
 }
 
 export type PublicUrlResult =
-  | { ok: true; url: URL }
+  | { ok: true; url: URL; addresses: PinnedAddress[] }
   | { ok: false; error: string };
 
 function normalizeHostname(hostname: string): string {
   let host = hostname.toLowerCase();
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
   return host.replace(/\.+$/, '');
+}
+
+function toPinnedAddress(address: string): PinnedAddress | null {
+  const family = net.isIP(address);
+  return family === 4 || family === 6 ? { address, family } : null;
+}
+
+/**
+ * Builds a node lookup function that only ever returns the addresses already
+ * validated as public, binding the socket connection to that DNS answer.
+ */
+export function createPinnedLookup(addresses: readonly PinnedAddress[]): PinnedLookupFn {
+  const pinned: PinnedAddress[] = [];
+  for (const { address } of addresses) {
+    const family = net.isIP(address);
+    if (family === 4 || family === 6) pinned.push({ address, family });
+  }
+  return (hostname, options, callback) => {
+    const familyOption = options?.family;
+    const requestedFamily =
+      familyOption === 4 || familyOption === 'IPv4'
+        ? 4
+        : familyOption === 6 || familyOption === 'IPv6'
+          ? 6
+          : null;
+    const candidates = requestedFamily
+      ? pinned.filter((entry) => entry.family === requestedFamily)
+      : pinned;
+    if (candidates.length === 0) {
+      const error = new Error(`getaddrinfo ENOTFOUND ${hostname}`) as NodeJS.ErrnoException;
+      error.code = 'ENOTFOUND';
+      if (options?.all) callback(error, []);
+      else callback(error, '');
+      return;
+    }
+    if (options?.all) {
+      callback(null, candidates.map((entry) => ({ ...entry })));
+      return;
+    }
+    const [first] = candidates;
+    callback(null, first.address, first.family);
+  };
+}
+
+function createPinnedDispatcher(addresses: readonly PinnedAddress[]): Agent {
+  return new Agent({ connect: { lookup: createPinnedLookup(addresses) } });
 }
 
 /**
@@ -172,7 +248,11 @@ export async function validatePublicUrl(
     if (!isPublicIpAddress(host)) {
       return { ok: false, error: 'url host must be publicly routable' };
     }
-    return { ok: true, url };
+    return {
+      ok: true,
+      url,
+      addresses: [{ address: host, family: ipVersion === 6 ? 6 : 4 }],
+    };
   }
 
   let addresses: Array<{ address: string; family?: number }>;
@@ -184,13 +264,19 @@ export async function validatePublicUrl(
   if (!Array.isArray(addresses) || addresses.length === 0) {
     return { ok: false, error: 'url host could not be resolved' };
   }
+  const pinned: PinnedAddress[] = [];
   for (const entry of addresses) {
     const address = typeof entry === 'string' ? entry : entry?.address;
     if (typeof address !== 'string' || !isPublicIpAddress(address)) {
       return { ok: false, error: 'url host resolves to a non-public address' };
     }
+    const pinnedAddress = toPinnedAddress(address);
+    if (!pinnedAddress) {
+      return { ok: false, error: 'url host resolves to a non-public address' };
+    }
+    pinned.push(pinnedAddress);
   }
-  return { ok: true, url };
+  return { ok: true, url, addresses: pinned };
 }
 
 export type PlainFetchOutcome =
@@ -255,9 +341,21 @@ async function readTextCapped(
   }
 }
 
+async function discardResponseBody(response: Response): Promise<void> {
+  const body = response.body as ReadableStream<Uint8Array> | null | undefined;
+  if (!body || typeof body.cancel !== 'function') return;
+  try {
+    await body.cancel();
+  } catch {
+    // The response is being discarded; a locked or already-aborted body is fine.
+  }
+}
+
 /**
  * Fetches a public HTML page with manual redirects re-validated for SSRF,
  * browser-like headers, a timeout, content-type restriction, and a size cap.
+ * Every request resolves DNS once and pins the socket to those validated public
+ * addresses so a second, rebinding DNS answer cannot redirect the connection.
  */
 export async function plainFetchHtml(
   startUrl: URL,
@@ -266,24 +364,34 @@ export async function plainFetchHtml(
   const timeoutMs = options.timeoutMs ?? PAGE_TIMEOUT_MS;
   const maxRedirects = options.maxRedirects ?? MAX_REDIRECTS;
   const maxBytes = options.maxBytes ?? MAX_PAGE_BYTES;
-  let currentUrl = startUrl.toString();
+  const initial = await validatePublicUrl(startUrl.toString(), options.dnsLookup);
+  if (!initial.ok) {
+    return { kind: 'blocked', error: `URL blocked: ${initial.error}` };
+  }
+  let validated = initial;
 
   for (let redirectCount = 0; ; redirectCount += 1) {
+    const currentUrl = validated.url.toString();
+    const pinDns = net.isIP(normalizeHostname(validated.url.hostname)) === 0;
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort(new Error('Page fetch timed out'));
     }, timeoutMs);
+    let dispatcher: Agent | null = null;
     try {
       let response: Response;
       try {
-        response = await options.fetchFn(currentUrl, {
+        if (pinDns) dispatcher = createPinnedDispatcher(validated.addresses);
+        const init: RequestInit & { dispatcher?: Agent } = {
           method: 'GET',
           headers: buildFetchHeaders(pickRandomUA(), currentUrl),
           redirect: 'manual',
           signal: controller.signal,
-        });
+          ...(dispatcher ? { dispatcher } : {}),
+        };
+        response = await options.fetchFn(currentUrl, init);
       } catch (error) {
         return {
           kind: 'failed',
@@ -294,6 +402,7 @@ export async function plainFetchHtml(
       }
 
       if (REDIRECT_STATUSES.has(response.status)) {
+        await discardResponseBody(response);
         if (redirectCount >= maxRedirects) {
           return { kind: 'blocked', error: `Too many redirects (max ${maxRedirects})` };
         }
@@ -307,18 +416,20 @@ export async function plainFetchHtml(
         } catch {
           return { kind: 'blocked', error: 'Redirect target is not a valid URL' };
         }
-        const validated = await validatePublicUrl(next.toString(), options.dnsLookup);
-        if (!validated.ok) {
-          return { kind: 'blocked', error: `Redirect target blocked: ${validated.error}` };
+        const nextValidated = await validatePublicUrl(next.toString(), options.dnsLookup);
+        if (!nextValidated.ok) {
+          return { kind: 'blocked', error: `Redirect target blocked: ${nextValidated.error}` };
         }
-        currentUrl = validated.url.toString();
+        validated = nextValidated;
         continue;
       }
 
       if (response.status === 404 || response.status === 410) {
+        await discardResponseBody(response);
         return { kind: 'notFound', status: response.status };
       }
       if (!response.ok) {
+        await discardResponseBody(response);
         return { kind: 'failed', error: `Page fetch failed: HTTP ${response.status}` };
       }
 
@@ -328,6 +439,7 @@ export async function plainFetchHtml(
         !contentType.includes('text/html') &&
         !contentType.includes('application/xhtml+xml')
       ) {
+        await discardResponseBody(response);
         return {
           kind: 'failed',
           error: `Unsupported page content type: ${contentType.split(';')[0].slice(0, 80)}`,
@@ -337,6 +449,7 @@ export async function plainFetchHtml(
       if (contentLength) {
         const declared = Number(contentLength);
         if (Number.isFinite(declared) && declared > maxBytes) {
+          await discardResponseBody(response);
           return { kind: 'failed', error: 'Page response exceeded size limit' };
         }
       }
@@ -350,6 +463,7 @@ export async function plainFetchHtml(
       return { kind: 'ok', html: read.text, finalUrl: currentUrl };
     } finally {
       clearTimeout(timer);
+      if (dispatcher) await dispatcher.destroy().catch(() => undefined);
     }
   }
 }

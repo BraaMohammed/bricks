@@ -218,52 +218,88 @@ describe('workable source adapter', () => {
     assert.equal(url.searchParams.has('workplace'), false);
   });
 
-  it('paginates Workable with nextPageToken until mapped rows reach the requested limit', async () => {
-    const pageOneJobs = Array.from({ length: 20 }, (_, index) => ({
-      id: `p1-${index}`,
-      title: `Full Stack Engineer ${index}`,
-      url: `https://jobs.workable.com/view/p1-${index}`,
-      company: { title: 'Acme' },
-      location: { city: 'Remote', countryName: 'Poland' },
-      workplace: 'remote',
-      employmentType: 'Full-time',
-      created: '2026-12-20T10:00:00.000Z',
-      description: '<p>TypeScript role</p>',
-    }));
-    const pageTwoJobs = Array.from({ length: 10 }, (_, index) => ({
-      id: `p2-${index}`,
-      title: `Full Stack Engineer B ${index}`,
-      url: `https://jobs.workable.com/view/p2-${index}`,
-      company: { title: 'Beta' },
-      location: { countryName: 'Spain' },
-      workplace: 'remote',
-      employmentType: 'Full-time',
-      created: '2026-12-20T10:00:00.000Z',
-      description: '<p>TypeScript role</p>',
-    }));
+  it('paginates Workable with pageToken until nextPageToken is exhausted and returns all mapped rows', async () => {
+    const makeJobs = (page: string, count: number, company: string) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `${page}-${index}`,
+        title: `Full Stack Engineer ${page} ${index}`,
+        url: `https://jobs.workable.com/view/${page}-${index}`,
+        company: { title: company },
+        location: { city: 'Remote', countryName: 'Poland' },
+        workplace: 'remote',
+        employmentType: 'Full-time',
+        created: '2026-12-20T10:00:00.000Z',
+        description: '<p>TypeScript role</p>',
+      }));
+    const pageOneJobs = makeJobs('p1', 20, 'Acme');
+    const pageTwoJobs = makeJobs('p2', 10, 'Beta');
+    const pageThreeJobs = makeJobs('p3', 5, 'Gamma');
     const { fetchFn, requests } = routedFetch((request) => {
       const url = new URL(request.url);
-      if (url.searchParams.get('pageToken') === 'page-2') {
-        return json({ jobs: pageTwoJobs });
+      const token = url.searchParams.get('pageToken');
+      if (token === 'page-2') {
+        return json({ jobs: pageTwoJobs, nextPageToken: 'page-3' });
+      }
+      if (token === 'page-3') {
+        return json({ jobs: pageThreeJobs });
       }
       return json({ jobs: pageOneJobs, nextPageToken: 'page-2' });
     });
     const outcome = await workableSource.run(
       makeContext(
-        { query: '("full stack" OR fullstack) AND (typescript OR javascript OR "next.js") AND remote', remote: true, limitPerSource: 25 },
+        {
+          query:
+            '("full stack" OR fullstack) AND (typescript OR javascript OR "next.js") AND remote',
+          remote: true,
+          limitPerSource: 20,
+        },
         fetchFn,
       ),
     );
 
-    assert.equal(requests.length, 2);
+    // limitPerSource=20 allows maxPages=min(5, ceil(20/20)+2)=3; page one already
+    // maps 20 rows but later pages must still be fetched for local filtering.
+    assert.equal(requests.length, 3);
     const firstUrl = new URL(requests[0].url);
     const secondUrl = new URL(requests[1].url);
+    const thirdUrl = new URL(requests[2].url);
     assert.equal(firstUrl.searchParams.get('query'), 'full stack typescript');
     assert.equal(firstUrl.searchParams.get('workplace'), 'remote');
+    assert.equal(firstUrl.searchParams.has('pageToken'), false);
     assert.equal(secondUrl.searchParams.get('pageToken'), 'page-2');
+    assert.equal(thirdUrl.searchParams.get('pageToken'), 'page-3');
     // Adapter maps all fetched rows; discover owns local query/date/limit selection.
-    assert.equal(outcome.jobs.length, 30);
+    assert.equal(outcome.jobs.length, 35);
     assert.equal(outcome.jobs[0].workplace_type, 'remote');
-    assert.equal(outcome.jobs[29].source_id, 'p2-9');
+    assert.equal(outcome.jobs[34].source_id, 'p3-4');
+  });
+
+  it('bounds Workable pagination at maxPages when nextPageToken keeps coming', async () => {
+    const { fetchFn, requests } = routedFetch((request) => {
+      const url = new URL(request.url);
+      const token = url.searchParams.get('pageToken');
+      const page = token === null ? 0 : Number(token);
+      return json({
+        jobs: [
+          {
+            id: `page-${page}`,
+            title: 'React Engineer',
+            url: `https://jobs.workable.com/view/page-${page}`,
+            company: { title: 'Acme' },
+            created: '2026-12-20T10:00:00.000Z',
+          },
+        ],
+        nextPageToken: String(page + 1),
+      });
+    });
+    const outcome = await workableSource.run(
+      makeContext({ query: 'react', limitPerSource: 20 }, fetchFn),
+    );
+
+    assert.equal(requests.length, 3);
+    assert.equal(new URL(requests[0].url).searchParams.has('pageToken'), false);
+    assert.equal(new URL(requests[1].url).searchParams.get('pageToken'), '1');
+    assert.equal(new URL(requests[2].url).searchParams.get('pageToken'), '2');
+    assert.equal(outcome.jobs.length, 3);
   });
 });

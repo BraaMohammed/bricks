@@ -260,7 +260,6 @@ describe('wellfound source adapter (Apify)', () => {
 
   it('infers a Wellfound role from positive terms only so negated terms are ignored', async () => {
     assert.deepEqual(inferWellfoundRoles(['python']), ['python']);
-    assert.deepEqual(inferWellfoundRoles('python -react', ['python']), ['python']);
     const cases: Array<[string, string[]]> = [
       ['full stack remote', ['full-stack-engineer']],
       ['front end developer AND next.js', ['frontend-engineer']],
@@ -505,8 +504,69 @@ describe('yc source adapter (Apify)', () => {
     expectNoSnippet(outcome.jobs[0]);
     assert.equal(outcome.jobs[1].apply_url, 'https://www.workatastartup.com/jobs/123046');
     assert.equal(outcome.jobs[1].description_html, 'React full stack role');
+    assert.equal(outcome.jobs[1].workplace_type, 'hybrid');
     assert.equal(outcome.jobs[2].company, 'OldCo');
+    assert.equal(outcome.jobs[2].workplace_type, 'remote');
     assert.equal(outcome.jobs[3].title, 'Marketing Lead');
+    assert.equal(outcome.jobs[3].workplace_type, 'onsite');
+  });
+
+  it('maps YC workplace_type from record fields, never the request remote flag', async () => {
+    const items = [
+      {
+        record_type: 'job',
+        id: 'yc-onsite',
+        title: 'Onsite Engineer',
+        company: 'Acme',
+        url: 'https://www.workatastartup.com/jobs/1',
+        work_arrangement: 'onsite',
+        posted_at_approx: '2026-12-20',
+      },
+      {
+        record_type: 'job',
+        id: 'yc-bool-remote',
+        title: 'Remote Engineer',
+        company: 'Beta',
+        url: 'https://www.workatastartup.com/jobs/2',
+        remote: true,
+        posted_at_approx: '2026-12-20',
+      },
+      {
+        record_type: 'job',
+        id: 'yc-bool-onsite',
+        title: 'Office Engineer',
+        company: 'Gamma',
+        url: 'https://www.workatastartup.com/jobs/3',
+        remote: false,
+        posted_at_approx: '2026-12-20',
+      },
+      {
+        record_type: 'job',
+        id: 'yc-unknown',
+        title: 'Unknown Arrangement Engineer',
+        company: 'Delta',
+        url: 'https://www.workatastartup.com/jobs/4',
+        posted_at_approx: '2026-12-20',
+      },
+    ];
+    const { fetchFn, requests } = routedFetch(() => json(items));
+    const ctx = makeContext(
+      { query: 'engineer', remote: true, limitPerSource: 10 },
+      fetchFn,
+      { APIFY_API_TOKEN: 'apify-token' },
+    );
+
+    const outcome = await ycSource.run(ctx);
+    assert.deepEqual(requests[0].body, {
+      queries: ['engineer'],
+      locationTypes: ['remote'],
+      postedWithin: '7d',
+      maxItems: 10,
+    });
+    assert.deepEqual(
+      outcome.jobs.map((job) => job.workplace_type),
+      ['onsite', 'remote', 'onsite', null],
+    );
   });
 
   it('maps postedWithin and keeps item work arrangement when not remote', async () => {

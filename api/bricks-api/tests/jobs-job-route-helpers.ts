@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { NextRequest } from 'next/server';
 
 import { createJobPostingHandler, type JobPostingDeps } from '../lib/jobs/job';
-import type { DnsLookupFn } from '../lib/jobs/public-url';
+import type { DnsLookupFn } from '../lib/public-url';
 import { recorded, type RecordedRequest } from './provider-test-helpers';
 
 export const NOW = new Date('2026-12-22T12:00:00.000Z');

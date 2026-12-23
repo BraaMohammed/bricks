@@ -59,6 +59,34 @@ describe('POST /api/jobs/job validation', () => {
     assert.equal(fetchCalls, 0);
   });
 
+  it('never fetches when DNS rebinds to a private address after initial validation', async () => {
+    let lookups = 0;
+    const dnsLookup = async () => {
+      lookups += 1;
+      return lookups === 1
+        ? [{ address: '93.184.216.34', family: 4 }]
+        : [{ address: '127.0.0.1', family: 4 }];
+    };
+    let fetchCalls = 0;
+    const handler = createJobPostingHandler({
+      env: {},
+      now: NOW,
+      dnsLookup,
+      fetchFn: (async () => {
+        fetchCalls += 1;
+        return json({});
+      }) as unknown as typeof fetch,
+    });
+    const result = await postJson<{ error?: string }>(handler, {
+      url: 'https://rebind.example.com/job/1',
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.json.error !== undefined, true);
+    assert.match(result.json.error ?? '', /non-public/i);
+    assert.equal(fetchCalls, 0);
+    assert.equal(lookups, 2);
+  });
+
   it('returns 400 when DNS resolves to a private address or resolution fails', async () => {
     let fetchCalls = 0;
     const fetchFn = (async () => {

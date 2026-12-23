@@ -30,7 +30,9 @@ Request: `{ query, postedWithin?, sources?, limitPerSource?, remote?, country? }
   `workable`). Explicit names select those sources; `all` selects all eight
   configured sources. Unknown names return `400`.
 - `limitPerSource` defaults to `20`, clamped to `1..50`.
-- `remote` (boolean) and `country` (string) are optional local filters.
+- `remote` (boolean) and `country` (string) are optional best-effort native
+  hints passed to sources that support them (not hard local filters); records
+  keep their upstream metadata and eligibility qualification stays downstream.
 - Response: `{ jobs: NormalizedJob[], count, sources: [{ source, count, status,
   error?, duration_ms? }] }`. `status` is `ok`, `error` (partial failure, still
   HTTP `200`), or `not_configured` (missing key for a named source). Sources run

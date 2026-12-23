@@ -17,6 +17,13 @@ export const YC_POSTED_WITHIN: Record<PostedWithin, string> = {
   any: 'any',
 };
 
+function mapYcWorkplaceType(raw: Record<string, unknown>): string | null {
+  const arrangement = asString(raw.work_arrangement);
+  if (arrangement) return arrangement;
+  if (typeof raw.remote === 'boolean') return raw.remote ? 'remote' : 'onsite';
+  return null;
+}
+
 function mapYcItem(raw: Record<string, unknown>, ctx: JobSearchContext): NormalizedJob | null {
   const url = asString(raw.url);
   const id = asString(raw.id) ?? url;
@@ -29,7 +36,7 @@ function mapYcItem(raw: Record<string, unknown>, ctx: JobSearchContext): Normali
     url,
     apply_url: asString(raw.apply_url) ?? url,
     location_raw: asString(raw.location),
-    workplace_type: ctx.request.remote ? 'remote' : asString(raw.work_arrangement),
+    workplace_type: mapYcWorkplaceType(raw),
     employment_type: asString(raw.employment_type),
     salary_min: asNumber(raw.salary_min),
     salary_max: asNumber(raw.salary_max),

@@ -41,15 +41,94 @@ function collectJobPostings(
   if (graph !== undefined) collectJobPostings(graph, out, seen);
 }
 
+// Bounds untrusted HTML parsing work while still allowing normal pages.
+const MAX_JSON_LD_SCRIPT_BLOCKS = 64;
+const MAX_JSON_LD_TOTAL_CHARS = 1_000_000;
+
+function matchesAsciiIgnoreCase(text: string, start: number, lowerNeedle: string): boolean {
+  for (let offset = 0; offset < lowerNeedle.length; offset += 1) {
+    const code = text.charCodeAt(start + offset);
+    const expected = lowerNeedle.charCodeAt(offset);
+    if (code === expected) continue;
+    if (code >= 65 && code <= 90 && code + 32 === expected) continue;
+    return false;
+  }
+  return true;
+}
+
+function isScriptNameBoundary(ch: string | undefined): boolean {
+  return ch === undefined || !/[A-Za-z0-9_]/.test(ch);
+}
+
+function findNextScriptOpen(html: string, from: number): number {
+  let search = from;
+  for (;;) {
+    const start = html.indexOf('<', search);
+    if (start === -1) return -1;
+    if (!matchesAsciiIgnoreCase(html, start, '<script')) {
+      search = start + 1;
+      continue;
+    }
+    const after = start + 7;
+    if (!isScriptNameBoundary(html[after])) {
+      search = after;
+      continue;
+    }
+    return after;
+  }
+}
+
+function findClosingScriptTag(
+  html: string,
+  from: number,
+): { contentEnd: number; nextIndex: number } | null {
+  let search = from;
+  for (;;) {
+    let closeStart = -1;
+    let candidate = html.indexOf('<', search);
+    while (candidate !== -1) {
+      if (matchesAsciiIgnoreCase(html, candidate, '</script')) {
+        closeStart = candidate;
+        break;
+      }
+      candidate = html.indexOf('<', candidate + 1);
+    }
+    if (closeStart === -1) return null;
+    let cursor = closeStart + 8;
+    while (cursor < html.length && /\s/.test(html[cursor])) cursor += 1;
+    if (html[cursor] === '>') {
+      return { contentEnd: closeStart, nextIndex: cursor + 1 };
+    }
+    search = closeStart + 8;
+  }
+}
+
 /** Extracts JSON-LD blocks and returns the first JobPosting with a title. */
 export function findJsonLdJobPosting(html: string): Record<string, unknown> | null {
   const postings: Record<string, unknown>[] = [];
-  const scriptPattern = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = scriptPattern.exec(html)) !== null) {
-    const type = getAttribute(match[1], 'type');
+  let searchFrom = 0;
+  let parsedBlocks = 0;
+  let totalChars = 0;
+  while (parsedBlocks < MAX_JSON_LD_SCRIPT_BLOCKS && totalChars < MAX_JSON_LD_TOTAL_CHARS) {
+    const attrsStart = findNextScriptOpen(html, searchFrom);
+    if (attrsStart === -1) break;
+    const tagEnd = html.indexOf('>', attrsStart);
+    if (tagEnd === -1) break;
+    const contentStart = tagEnd + 1;
+    const close = findClosingScriptTag(html, contentStart);
+    if (!close) break;
+    searchFrom = close.nextIndex;
+
+    const attrs = html.slice(attrsStart, tagEnd);
+    const type = getAttribute(attrs, 'type');
     if (!type || type.toLowerCase().split(';')[0].trim() !== 'application/ld+json') continue;
-    let content = match[2].trim();
+
+    parsedBlocks += 1;
+    const contentLength = close.contentEnd - contentStart;
+    if (totalChars + contentLength > MAX_JSON_LD_TOTAL_CHARS) break;
+    totalChars += contentLength;
+
+    let content = html.slice(contentStart, close.contentEnd).trim();
     content = content.replace(/^<!--\s*/, '').replace(/\s*-->$/, '').trim();
     if (!content) continue;
     let parsed: unknown;

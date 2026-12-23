@@ -216,9 +216,29 @@ export function parseQuery(input: string): QueryNode {
   return ast;
 }
 
+function stripHtmlTags(value: string): string {
+  const parts: string[] = [];
+  let position = 0;
+  for (;;) {
+    const open = value.indexOf('<', position);
+    if (open === -1) {
+      parts.push(value.slice(position));
+      break;
+    }
+    const close = value.indexOf('>', open + 1);
+    if (close === -1) {
+      parts.push(value.slice(position));
+      break;
+    }
+    parts.push(value.slice(position, open), ' ');
+    position = close + 1;
+  }
+  return parts.join('');
+}
+
 /** Strips HTML tags, decodes entities, lowercases, and collapses whitespace. */
 export function normalizeSearchText(value: string): string {
-  return decodeHtmlEntitiesOnce(value.replace(/<[^>]*>/g, ' '))
+  return decodeHtmlEntitiesOnce(stripHtmlTags(value))
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
@@ -228,18 +248,54 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const termPatternCache = new Map<string, RegExp>();
+export interface TermPatternCache {
+  get(term: string): RegExp;
+  readonly size: number;
+}
+
+/**
+ * Bounded LRU cache for compiled term regexes so user-supplied queries cannot
+ * grow a process-wide cache without limit. Overlong terms are compiled uncached.
+ */
+export function createTermPatternCache(
+  maxEntries = 256,
+  maxTermLength = 256,
+): TermPatternCache {
+  const cache = new Map<string, RegExp>();
+  const build = (term: string): RegExp => {
+    const startsWord = /^[a-z0-9]/.test(term);
+    const endsWord = /[a-z0-9]$/.test(term);
+    const prefix = startsWord ? '(?<![a-z0-9])' : '';
+    const suffix = endsWord ? '(?![a-z0-9])' : '';
+    return new RegExp(`${prefix}${escapeRegExp(term)}${suffix}`);
+  };
+  return {
+    get(term: string): RegExp {
+      if (term.length > maxTermLength) return build(term);
+      const cached = cache.get(term);
+      if (cached) {
+        cache.delete(term);
+        cache.set(term, cached);
+        return cached;
+      }
+      const pattern = build(term);
+      if (cache.size >= maxEntries) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      cache.set(term, pattern);
+      return pattern;
+    },
+    get size(): number {
+      return cache.size;
+    },
+  };
+}
+
+const termPatternCache = createTermPatternCache();
 
 function termPattern(term: string): RegExp {
-  const cached = termPatternCache.get(term);
-  if (cached) return cached;
-  const startsWord = /^[a-z0-9]/.test(term);
-  const endsWord = /[a-z0-9]$/.test(term);
-  const prefix = startsWord ? '(?<![a-z0-9])' : '';
-  const suffix = endsWord ? '(?![a-z0-9])' : '';
-  const pattern = new RegExp(`${prefix}${escapeRegExp(term)}${suffix}`);
-  termPatternCache.set(term, pattern);
-  return pattern;
+  return termPatternCache.get(term);
 }
 
 function evaluate(node: QueryNode, normalizedText: string): boolean {

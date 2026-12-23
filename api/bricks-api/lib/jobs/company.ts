@@ -10,19 +10,24 @@ import {
 import { parseJsonBody, jsonResponse } from '../provider-tools/http';
 import {
   boardUrlFor,
+  deriveCompanyFromAtsUrl,
   fetchAtsBoard,
   parseAtsUrl,
+  type AtsBoardFetchResult,
   type ParsedAtsUrl,
 } from './ats-api';
 import { extractAtsBoardName, mapAtsBoardJobs } from './ats-map';
 import { dedupeJobs } from './dedupe';
-import { deriveCompanyFromAtsUrl } from './sources/ats';
 
 type Env = Record<string, string | undefined>;
 
 const DEFAULT_PROBE_TIMEOUT_MS = 4_000;
+/** Overall probe budget, kept well below the route's 60s maxDuration. */
+const DEFAULT_PROBE_DEADLINE_MS = 20_000;
+const PROBE_CONCURRENCY = 6;
 const DEFAULT_BOARD_TIMEOUT_MS = 15_000;
 const SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+const PROBE_SUPERSEDED = Symbol('probe-superseded');
 
 const COMPANY_SUFFIXES = new Set([
   'inc',
@@ -262,6 +267,8 @@ export interface CompanyJobsDeps {
   boardTimeoutMs?: number;
   /** Timeout for each probe attempt. */
   probeTimeoutMs?: number;
+  /** Overall deadline for all probe attempts. */
+  probeDeadlineMs?: number;
 }
 
 interface ResolvedBoard {
@@ -315,28 +322,177 @@ interface ProbeOutcome {
   upstreamError: string | null;
 }
 
+interface ProbeTask {
+  order: number;
+  slug: string;
+  type: AtsType;
+}
+
+type ProbeTaskOutcome =
+  | { kind: 'board'; board: ResolvedBoard; hasJobs: boolean }
+  | { kind: 'error'; error: string };
+
+type ProbeFetchOutcome =
+  | { status: 'settled'; result: AtsBoardFetchResult }
+  | { status: 'cancelled' }
+  | { status: 'timedOut'; error: string };
+
+function createProbeTasks(candidates: readonly string[]): ProbeTask[] {
+  const tasks: ProbeTask[] = [];
+  for (const slug of candidates) {
+    for (const type of ATS_TYPES) {
+      tasks.push({ order: tasks.length, slug, type });
+    }
+  }
+  return tasks;
+}
+
+function raceProbeFetch(
+  fetchPromise: Promise<AtsBoardFetchResult>,
+  timeoutMs: number,
+  controller: AbortController,
+  label: string,
+): Promise<ProbeFetchOutcome> {
+  return new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    function finish(outcome: ProbeFetchOutcome): void {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      controller.signal.removeEventListener('abort', onAbort);
+      resolve(outcome);
+    }
+    function onAbort(): void {
+      finish({ status: 'cancelled' });
+    }
+    if (controller.signal.aborted) {
+      finish({ status: 'cancelled' });
+      return;
+    }
+    timer = setTimeout(() => {
+      const error = `${label} timed out after ${timeoutMs}ms`;
+      finish({ status: 'timedOut', error });
+      controller.abort(new Error(error));
+    }, timeoutMs);
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+    fetchPromise.then(
+      (result) => finish({ status: 'settled', result }),
+      (error) =>
+        finish({
+          status: 'settled',
+          result: { ok: false, notFound: false, status: null, error: errorMessage(error) },
+        }),
+    );
+  });
+}
+
 async function probeBoard(
   candidates: readonly string[],
   deps: CompanyJobsDeps,
   fetchFn: FetchLike,
 ): Promise<ProbeOutcome> {
-  const types: readonly AtsType[] = ['greenhouse', 'lever', 'ashby', 'workable'];
   const timeoutMs = deps.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-  let emptyBoard: ResolvedBoard | null = null;
-  let upstreamError: string | null = null;
-  for (const slug of candidates) {
-    for (const type of types) {
-      const result = await fetchAtsBoard(type, slug, { fetchFn, timeoutMs });
-      if (result.ok) {
-        const board: ResolvedBoard = { type, slug, eu: result.eu, payload: result.payload };
-        if (boardPayloadHasJobs(type, result.payload)) return { board, upstreamError: null };
-        if (!emptyBoard) emptyBoard = board;
-      } else if (!result.notFound && !upstreamError) {
-        upstreamError = result.error;
+  const deadlineMs = Math.max(1, deps.probeDeadlineMs ?? DEFAULT_PROBE_DEADLINE_MS);
+  const deadlineAt = Date.now() + deadlineMs;
+  const tasks = createProbeTasks(candidates);
+  const outcomes: Array<ProbeTaskOutcome | null> = tasks.map(() => null);
+  const active = new Map<number, AbortController>();
+  let nextIndex = 0;
+  let bestNonEmptyOrder: number | null = null;
+  let deadlineHit = false;
+
+  const supersedeAfter = (order: number): void => {
+    for (const [taskOrder, controller] of active) {
+      if (taskOrder > order) {
+        active.delete(taskOrder);
+        controller.abort(PROBE_SUPERSEDED);
       }
     }
+  };
+
+  const runTask = async (task: ProbeTask): Promise<void> => {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) {
+      deadlineHit = true;
+      return;
+    }
+    const controller = new AbortController();
+    active.set(task.order, controller);
+    const requestTimeoutMs = Math.max(1, Math.min(timeoutMs, remainingMs));
+    const fetchOutcome = await raceProbeFetch(
+      fetchAtsBoard(task.type, task.slug, {
+        fetchFn,
+        timeoutMs: requestTimeoutMs,
+        signal: controller.signal,
+      }),
+      requestTimeoutMs,
+      controller,
+      ATS_LABELS[task.type],
+    );
+    if (active.get(task.order) === controller) active.delete(task.order);
+    if (fetchOutcome.status === 'cancelled') return;
+
+    let outcome: ProbeTaskOutcome;
+    if (fetchOutcome.status === 'timedOut') {
+      outcome = { kind: 'error', error: fetchOutcome.error };
+    } else if (fetchOutcome.result.ok) {
+      const board: ResolvedBoard = {
+        type: task.type,
+        slug: task.slug,
+        eu: fetchOutcome.result.eu,
+        payload: fetchOutcome.result.payload,
+      };
+      const hasJobs = boardPayloadHasJobs(task.type, fetchOutcome.result.payload);
+      outcome = { kind: 'board', board, hasJobs };
+      if (hasJobs && (bestNonEmptyOrder === null || task.order < bestNonEmptyOrder)) {
+        bestNonEmptyOrder = task.order;
+        supersedeAfter(task.order);
+      }
+    } else if (fetchOutcome.result.notFound) {
+      return;
+    } else {
+      outcome = { kind: 'error', error: fetchOutcome.result.error };
+    }
+    outcomes[task.order] = outcome;
+  };
+
+  const worker = async (): Promise<void> => {
+    while (bestNonEmptyOrder === null && nextIndex < tasks.length) {
+      if (Date.now() >= deadlineAt) {
+        deadlineHit = true;
+        return;
+      }
+      const task = tasks[nextIndex];
+      nextIndex += 1;
+      await runTask(task);
+    }
+  };
+
+  const workerCount = Math.min(PROBE_CONCURRENCY, tasks.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  let nonEmptyBoard: ResolvedBoard | null = null;
+  let emptyBoard: ResolvedBoard | null = null;
+  let upstreamError: string | null = null;
+  for (const outcome of outcomes) {
+    if (!outcome) continue;
+    if (outcome.kind === 'board') {
+      if (outcome.hasJobs) {
+        if (!nonEmptyBoard) nonEmptyBoard = outcome.board;
+      } else if (!emptyBoard) {
+        emptyBoard = outcome.board;
+      }
+    } else if (!upstreamError) {
+      upstreamError = outcome.error;
+    }
   }
-  return { board: emptyBoard, upstreamError: emptyBoard ? null : upstreamError };
+  if (nonEmptyBoard) return { board: nonEmptyBoard, upstreamError: null };
+  if (emptyBoard) return { board: emptyBoard, upstreamError: null };
+  if (!upstreamError && deadlineHit) {
+    upstreamError = `ATS board probe timed out after ${deadlineMs}ms`;
+  }
+  return { board: null, upstreamError };
 }
 
 function buildCompanyResponse(

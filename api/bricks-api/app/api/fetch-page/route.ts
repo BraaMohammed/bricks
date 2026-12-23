@@ -7,7 +7,7 @@ import {
     plainFetchHtml,
     validatePublicUrl,
     type PlainFetchOutcome,
-} from '@/lib/jobs/public-url';
+} from '@/lib/public-url';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;

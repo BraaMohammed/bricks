@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { JobPostingResponse } from '../lib/jobs/types';
+import { findJsonLdJobPosting } from '../lib/jobs/json-ld';
 import { postJson } from './provider-test-helpers';
 import { NOW, expectJsonCors, htmlResponse, makeHandler, routedFetch } from './jobs-job-route-helpers';
 
@@ -167,5 +168,54 @@ describe('POST /api/jobs/job public page JSON-LD', () => {
       });
     }
     assert.equal(requests.length, 2);
+  });
+});
+
+describe('JSON-LD scanner hardening', () => {
+  it('scans many unclosed script tags in linear time and returns null', () => {
+    const hostile = '<script>'.repeat(60_000);
+    const started = Date.now();
+    const result = findJsonLdJobPosting(hostile);
+    const elapsed = Date.now() - started;
+    assert.equal(result, null);
+    assert.ok(elapsed < 500, `expected linear script scan, took ${elapsed}ms`);
+  });
+
+  it('preserves JSON-LD extraction for uppercase attributes and spaced closing tags', () => {
+    const html =
+      '<SCRIPT TYPE="application/ld+json; charset=utf-8">' +
+      JSON.stringify({ '@type': 'JobPosting', title: 'Case Role' }) +
+      '</SCRIPT >';
+    const posting = findJsonLdJobPosting(html);
+    assert.equal(posting?.title, 'Case Role');
+  });
+
+  it('keeps string indices aligned after Unicode characters that change on lowercasing', () => {
+    const html =
+      '<p>İstanbul</p><script type="application/ld+json">' +
+      JSON.stringify({ '@type': 'JobPosting', title: 'Unicode Role' }) +
+      '</script>';
+    const posting = findJsonLdJobPosting(html);
+    assert.equal(posting?.title, 'Unicode Role');
+  });
+
+  it('caps the number of JSON-LD script blocks it parses', () => {
+    const filler = Array.from(
+      { length: 64 },
+      () => '<script type="application/ld+json">{"@type":"Thing"}</script>',
+    ).join('');
+    const latePosting =
+      '<script type="application/ld+json">{"@type":"JobPosting","title":"Too Late"}</script>';
+    assert.equal(findJsonLdJobPosting(`${filler}${latePosting}`), null);
+  });
+
+  it('caps total extracted JSON-LD characters', () => {
+    const oversized = JSON.stringify({
+      '@type': 'JobPosting',
+      title: 'Giant',
+      description: 'x'.repeat(1_000_001),
+    });
+    const html = `<script type="application/ld+json">${oversized}</script>`;
+    assert.equal(findJsonLdJobPosting(html), null);
   });
 });
