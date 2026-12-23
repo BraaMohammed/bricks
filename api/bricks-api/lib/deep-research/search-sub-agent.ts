@@ -18,6 +18,7 @@ import {
   type OpenAiToolCall,
   type OpenAiToolDefinition,
 } from './llm';
+import { selfRequestHeaders } from '../selfUrl';
 import { getSelfBaseUrl } from './env';
 import { emitRunEvent } from './event-bus';
 import {
@@ -94,7 +95,7 @@ async function callSelf(
   const baseUrl = getSelfBaseUrl();
   const res = await fetch(`${baseUrl}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...selfRequestHeaders() },
     body: JSON.stringify(body),
     signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
   });

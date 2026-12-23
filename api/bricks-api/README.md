@@ -107,8 +107,10 @@ GROQ_API_KEY=                      # https://console.groq.com — very fast
 ### 3. Run the Dev Server
 ```bash
 npm run dev
-# Binds to http://localhost:3000
+# Binds to http://localhost:3000 (127.0.0.1 only)
 ```
+
+Requests must carry an allowed `Origin` header. The local UI on port 8080 is allowed by default; list any other site or port in `BRICKS_ALLOWED_ORIGINS` (see `.env.example`). Every listed origin can run code on your computer.
 
 ---
 
@@ -200,6 +202,7 @@ Usage with any OpenAI SDK:
 const openai = new OpenAI({
   baseURL: 'http://localhost:3000/api/ai/v1',
   apiKey: 'not-needed',           // gateway keys live server-side
+  defaultHeaders: { Origin: 'http://localhost:8080' }, // required by the origin allowlist
 });
 await openai.chat.completions.create({
   model: 'gpt-oss-120b',

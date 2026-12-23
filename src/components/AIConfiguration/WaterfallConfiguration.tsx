@@ -14,6 +14,7 @@ interface WaterfallConfigurationProps {
   latency: number | null;
   configuredProviders: string[];
   modelsCount: number;
+  error: string | null;
   onRefresh: () => void;
 }
 
@@ -23,6 +24,7 @@ export const WaterfallConfiguration: React.FC<WaterfallConfigurationProps> = ({
   backendUrl,
   setBackendUrl,
   latency,
+  error,
   configuredProviders,
   modelsCount,
   onRefresh,
@@ -111,6 +113,7 @@ export const WaterfallConfiguration: React.FC<WaterfallConfigurationProps> = ({
                 <p className="mt-0.5 text-muted-foreground text-[11px] leading-relaxed font-sans">
                   The backend Next.js service is needed to execute the free multi-provider waterfall cascade. Start it in a terminal to enable zero-key AI enrichment.
                 </p>
+                {error && <p className="mt-1.5 text-[11px] break-words">{error}</p>}
               </div>
             </div>
 

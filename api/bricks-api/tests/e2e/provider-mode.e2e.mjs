@@ -42,7 +42,7 @@ async function waitForHttp(url, timeoutMs = 90_000) {
   let lastError;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { headers: { Origin: UI_URL } });
       if (res.ok || res.status < 500) return;
       lastError = new Error(`HTTP ${res.status}`);
     } catch (err) {
@@ -211,7 +211,7 @@ async function main() {
   await waitForHttp(`${API_URL}/api/provider-tools`);
   await waitForHttp(UI_URL);
 
-  const capabilities = await fetch(`${API_URL}/api/provider-tools`).then((res) => res.json());
+  const capabilities = await fetch(`${API_URL}/api/provider-tools`, { headers: { Origin: UI_URL } }).then((res) => res.json());
   const browser = await puppeteer.launch({
     headless: true,
     ...(process.env.PUPPETEER_EXECUTABLE_PATH

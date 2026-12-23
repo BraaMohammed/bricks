@@ -2,7 +2,7 @@
  * OpenCode Go adapter (via the backend's own proxy route).
  */
 
-import { getSelfBaseUrl } from '../../selfUrl';
+import { getSelfBaseUrl, selfRequestHeaders } from '../../selfUrl';
 import {
   CHAT_TIMEOUT_MS,
   ENV_VARS,
@@ -26,6 +26,7 @@ export async function listOpenCodeGoModels(
     method: 'GET',
     headers: {
       'x-bricks-session': OPENCODE_GO_SESSION_ID,
+      ...selfRequestHeaders(),
     },
     timeoutMs: MODELS_TIMEOUT_MS,
     signal,
@@ -52,6 +53,7 @@ export async function openCodeGoChatCompletion(
     headers: {
       'Content-Type': 'application/json',
       'x-bricks-session': OPENCODE_GO_SESSION_ID,
+      ...selfRequestHeaders(),
     },
     body: buildOpenAiCompatibleBody(options, options.model),
     timeoutMs: CHAT_TIMEOUT_MS,

@@ -19,8 +19,7 @@ sourcing source boundaries, costs, and rejected alternatives are recorded in
 ## Assets and principals
 
 - **User / local browser**: the operator on the same machine, plus any web page
-  open in that browser (the backend sends `Access-Control-Allow-Origin: *` and
-  has no local authentication).
+  open in that browser (refused unless its origin is allowed, see §7).
 - **Bricks API process** (`api/bricks-api`, local Next.js server): holds
   provider keys from `.env.local` / environment, exposes AI proxy routes,
   search/reader routes, Deep Research routes, Puppeteer routes, and serves the
@@ -223,18 +222,19 @@ Invariant:
 
 ### 7. Auth and network boundaries
 
-Current boundary: a local-first, single-user tool. The backend binds localhost
-and intentionally sends CORS `*` so the local Vite UI/hosted UI can call it;
-there is no user authentication, no CSRF token, and the OpenCode Go proxy has
-no auth. Any local web page or local process can reach these endpoints while
-the API is running. `/api/reader`, `/api/search`, `/api/fetch-page` and tool
-calls can fetch operator/model-supplied URLs (intentional SSRF surface for a
-local research agent; loopback-only deployment is the control).
+Invariant: `api/bricks-api/middleware.ts` refuses every `/api/*` request, before
+any route runs, unless its `Origin` is the local UI (`localhost`/`127.0.0.1`
+port 8080), the API's own `SELF_BASE_URL` (server self-calls) or an exact entry
+in `BRICKS_ALLOWED_ORIGINS`. No website is trusted by default. `dev` and `start`
+bind `127.0.0.1`, because a non-browser client can forge `Origin`. An allowed
+origin is fully trusted: `/api/puppeteer` runs its code on this computer.
 
-- **Coverage:** documented risk; not changed in this PR. **Deferred:** adding
-  auth/origin allowlists/bind restrictions belongs to deployment hardening, not
-  this local-first PR. Do not expose the API port beyond loopback without
-  adding authentication and network policy.
+- **Coverage:** `tests/origin-allowlist.test.ts`. Residual risk: no user
+  authentication, so a compromised allowed site, another app served on port
+  8080, or any local process has full access. Routes still send CORS `*`, which
+  only matters after the origin check passes. `/api/reader`, `/api/search`,
+  `/api/fetch-page` and tool calls can fetch caller-supplied URLs (intentional
+  SSRF surface). Do not expose the API beyond loopback without authentication.
 - `SELF_BASE_URL` server-side self-calls must target the running backend port;
   verification uses isolated ports and env.
 - Verification secrets: `.env.local`/env values are only checked for presence;

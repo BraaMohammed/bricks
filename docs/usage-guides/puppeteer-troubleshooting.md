@@ -166,7 +166,7 @@ In the API server terminal, look for:
 
 Check queue status:
 ```bash
-curl http://localhost:3000/api/puppeteer/queue-status
+curl -H "Origin: http://localhost:8080" http://localhost:3000/api/puppeteer/queue-status
 ```
 
 ### Browser Pool Status

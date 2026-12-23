@@ -29,7 +29,7 @@ Run two processes from the repo root (or current worktree):
 Read-only checks before driving:
 
 ```powershell
-curl.exe -s http://localhost:3000/api/provider-tools
+curl.exe -s -H "Origin: http://localhost:8080" http://localhost:3000/api/provider-tools
 curl.exe -s http://127.0.0.1:8080/app
 ```
 

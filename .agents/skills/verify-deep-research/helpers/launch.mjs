@@ -104,6 +104,7 @@ export async function cmdLaunch(flags) {
       NEXT_TELEMETRY_DISABLED: '1',
       PGLITE_SOCKET_PORT: String(dataPort),
       SELF_BASE_URL: apiUrl,
+      BRICKS_ALLOWED_ORIGINS: uiUrl,
       ...(mockProvider ? { OLLAMA_BASE_URL: instance.mockUrl } : {}),
     };
     const api = spawnLogged(

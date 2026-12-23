@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Readability } from '@mozilla/readability';
 import { JSDOM } from 'jsdom';
 import TurndownService from 'turndown';
+import { selfRequestHeaders } from '../../../lib/selfUrl';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -288,7 +289,7 @@ export async function POST(request: NextRequest) {
         const body = await request.json();
         const forwardRes = await fetch(`${baseUrl}/api/fetch-page`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...selfRequestHeaders() },
             body: JSON.stringify(body),
         });
 
