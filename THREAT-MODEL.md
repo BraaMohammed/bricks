@@ -222,8 +222,8 @@ Invariant:
 
 ### 7. Auth and network boundaries
 
-Invariant: `api/bricks-api/middleware.ts` refuses every `/api/*` request, before
-any route runs, unless its `Origin` is the local UI (`localhost`/`127.0.0.1`
+Invariant: `api/bricks-api/middleware.ts` refuses every request, before any
+route or page runs, unless its `Origin` is the local UI (`localhost`/`127.0.0.1`
 port 8080), the API's own `SELF_BASE_URL` (server self-calls) or an exact entry
 in `BRICKS_ALLOWED_ORIGINS`. No website is trusted by default. `dev` and `start`
 bind `127.0.0.1`, because a non-browser client can forge `Origin`. An allowed

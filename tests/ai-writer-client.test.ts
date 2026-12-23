@@ -821,6 +821,16 @@ async function testFetchProviderStatusPaths(): Promise<void> {
       error: 'Failed to load provider status (HTTP 503)',
     });
 
+    setFetch(async () => ({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: 'Add http://x to BRICKS_ALLOWED_ORIGINS' }),
+    } as unknown as Response));
+    assert.equal(
+      (await fetchProviderStatus()).error,
+      'Add http://x to BRICKS_ALLOWED_ORIGINS',
+    );
+
     setFetch(async () => jsonResponse({ providers: {} }));
     assert.deepEqual(await fetchProviderStatus(), {
       providers: {},

@@ -108,7 +108,7 @@ export const WaterfallConfiguration: React.FC<WaterfallConfigurationProps> = ({
               <WarningTriangle className="h-4 w-4 shrink-0 mt-0.5" />
               <div>
                 <p className="font-semibold font-display uppercase tracking-tight">
-                  Backend Dev Server Not Detected
+                  Backend Not Connected
                 </p>
                 <p className="mt-0.5 text-muted-foreground text-[11px] leading-relaxed font-sans">
                   The backend Next.js service is needed to execute the free multi-provider waterfall cascade. Start it in a terminal to enable zero-key AI enrichment.

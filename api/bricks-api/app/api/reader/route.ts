@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Readability } from '@mozilla/readability';
 import { JSDOM } from 'jsdom';
 import TurndownService from 'turndown';
-import { selfRequestHeaders } from '../../../lib/selfUrl';
+import { getSelfBaseUrl, selfRequestHeaders } from '../../../lib/selfUrl';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -284,7 +284,7 @@ export async function POST(request: NextRequest) {
         const baseUrl = process.env.VERCEL_URL
             ? `https://${process.env.VERCEL_URL}`
             : process.env.NEXT_PUBLIC_API_URL
-            ?? 'http://localhost:3000';
+            ?? getSelfBaseUrl();
 
         const body = await request.json();
         const forwardRes = await fetch(`${baseUrl}/api/fetch-page`, {

@@ -2,7 +2,7 @@ import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { NextRequest } from 'next/server';
 
-import { middleware } from '../middleware';
+import { config, middleware } from '../middleware';
 import { selfRequestHeaders } from '../lib/selfUrl';
 
 const originalEnv = {
@@ -76,7 +76,19 @@ describe('API origin allowlist', () => {
       'https://usebricks.xyz',
     );
     const body = await response.json();
-    assert.match(body.error, /BRICKS_ALLOWED_ORIGINS=https:\/\/usebricks\.xyz/);
+    assert.match(body.error, /Add https:\/\/usebricks\.xyz to BRICKS_ALLOWED_ORIGINS/i);
+  });
+
+  it('never trusts Origin: null, even with a SELF_BASE_URL lacking a scheme', () => {
+    for (const selfUrl of ['localhost:3000', '127.0.0.1:3000']) {
+      process.env.SELF_BASE_URL = selfUrl;
+      assert.equal(call({ Origin: 'null' }).status, 403, selfUrl);
+      assert.equal(passes('http://localhost:8080'), true, selfUrl);
+    }
+  });
+
+  it('guards every path, not only /api', () => {
+    assert.equal(config.matcher, '/:path*');
   });
 
   it('lets the server call its own routes', () => {

@@ -58,10 +58,14 @@ export async function fetchProviderStatus(): Promise<ProviderStatusCache> {
     });
 
     if (!response.ok) {
+      // A 403 explains how to allow this site, so show the server's message.
+      const refusal = response.status === 403
+        ? (await response.json()).error
+        : undefined;
       return {
         providers: {},
         loaded: false,
-        error: `Failed to load provider status (HTTP ${response.status})`,
+        error: refusal ?? `Failed to load provider status (HTTP ${response.status})`,
       };
     }
 

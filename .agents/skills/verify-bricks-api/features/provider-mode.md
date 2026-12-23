@@ -36,7 +36,7 @@ Preconditions: backend + frontend running, `GET /api/provider-tools` returns the
 
 ## Gotchas
 
-- `npm run dev` (Turbopack) panics when `node_modules` is linked from another checkout; use `npx next dev -p 3000`.
+- `npm run dev` (Turbopack) panics when `node_modules` is linked from another checkout; use `npx next dev -H 127.0.0.1 -p 3000`.
 - Wait for the sheet slide-in animation or Puppeteer throws "Node is either not clickable or not an Element" on far-right tabs.
 - Radix tabs activate on mousedown, so use a real Puppeteer click after animation; hidden inactive tab panels can still contain text in the DOM.
 - Live runs spend credits: the e2e helper's default one-row CSV uses Icypeas email-search (≤1), phone-search (≤20 if found), find-people with size 1 (≤0.02), and validate-email. Tomba is an optional last-resort fallback when both `TOMBA_API_KEY` and `TOMBA_SECRET_KEY` are configured and can spend Tomba credits if Icypeas is unconfigured or fails. Use `SKIP_ACTIONS=Phone Result` to skip the 20-credit phone call when needed; never rerun fresh live tests without approval.

@@ -42,16 +42,16 @@ record fresh evidence for each run instead of assuming any result passed.
 2. Start the backend from `api/bricks-api` on port 3000:
    ```powershell
    cd api/bricks-api
-   cmd /c npx next dev -p 3000
+   cmd /c npx next dev -H 127.0.0.1 -p 3000
    ```
    `npm run dev` may fail under Turbopack when `node_modules` is symlinked from
    another checkout ("Symlink api/bricks-api/node_modules is invalid, it points
-   out of the filesystem root"); use `npx next dev -p 3000` (webpack) instead.
+   out of the filesystem root"); use `npx next dev -H 127.0.0.1 -p 3000` (webpack) instead.
 3. Confirm the process you started owns port 3000 before calling it.
 4. Doctor checks (read-only, no secrets echoed):
    ```powershell
-   curl.exe -s -o NUL -w "%{http_code}" http://localhost:3000/api/provider-tools
-   curl.exe -s -X POST http://localhost:3000/api/jobs/discover -H "Content-Type: application/json" -d "{}"
+   curl.exe -s -H "Origin: http://localhost:8080" -o NUL -w "%{http_code}" http://localhost:3000/api/provider-tools
+   curl.exe -s -H "Origin: http://localhost:8080" -X POST http://localhost:3000/api/jobs/discover -H "Content-Type: application/json" -d "{}"
    ```
    Expected: `/api/provider-tools` returns `200`; empty discover body returns
    `400` with a validation error. Check key presence only via a boolean probe
@@ -66,7 +66,7 @@ save each response (including HTTP status) as a named file there.
 
 ```powershell
 $body = '{"query":"full stack remote","postedWithin":"7d"}'
-curl.exe -s -w "`nHTTP_STATUS:%{http_code}`n" -X POST http://localhost:3000/api/jobs/discover -H "Content-Type: application/json" -d $body | Tee-Object "$env:EVIDENCE_DIR\discover-free.json"
+curl.exe -s -H "Origin: http://localhost:8080" -w "`nHTTP_STATUS:%{http_code}`n" -X POST http://localhost:3000/api/jobs/discover -H "Content-Type: application/json" -d $body | Tee-Object "$env:EVIDENCE_DIR\discover-free.json"
 ```
 
 Checks to record in evidence (e.g. `discover-free.checks.json`):
@@ -117,7 +117,7 @@ Send `POST /api/jobs/company` for these cases and save one response file each:
   non-empty board over an empty Lever board). Record fresh evidence for each
   run; if the slug goes stale, pick another live Workable board from the
   discover `workable` source.
-- Use `curl.exe -s -w "`nHTTP_STATUS:%{http_code}`n" ... | Tee-Object "$env:EVIDENCE_DIR\company-<case>.json"`.
+- Use `curl.exe -s -H "Origin: http://localhost:8080" -w "`nHTTP_STATUS:%{http_code}`n" ... | Tee-Object "$env:EVIDENCE_DIR\company-<case>.json"`.
 - Confirm keys are absent from every response and error body.
 
 ## Scenario 3 — Job detail
@@ -165,7 +165,7 @@ failure does not re-spend other sources:
 
 ```powershell
 $body = '{"query":"software engineer","postedWithin":"7d","sources":["ats"],"limitPerSource":5}'
-curl.exe -s -w "`nHTTP_STATUS:%{http_code}`n" -X POST http://localhost:3000/api/jobs/discover -H "Content-Type: application/json" -d $body | Tee-Object "$env:EVIDENCE_DIR\paid-ats.json"
+curl.exe -s -H "Origin: http://localhost:8080" -w "`nHTTP_STATUS:%{http_code}`n" -X POST http://localhost:3000/api/jobs/discover -H "Content-Type: application/json" -d $body | Tee-Object "$env:EVIDENCE_DIR\paid-ats.json"
 ```
 
 Repeat with `sources: ["social"]`, `["linkedin"]`, `["wellfound"]`,
@@ -195,7 +195,7 @@ Repeat with `sources: ["social"]`, `["linkedin"]`, `["wellfound"]`,
 ## Gotchas
 
 - `npm run dev` (Turbopack) can panic on a linked `node_modules`; use
-  `npx next dev -p 3000`.
+  `npx next dev -H 127.0.0.1 -p 3000`.
 - Env changes require restarting the dev server process.
 - Free sources can rate-limit or change markup; report partial `error` statuses
   as findings rather than retrying in a loop that masks them.

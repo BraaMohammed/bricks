@@ -1,4 +1,4 @@
-import { getSelfOrigin } from './selfUrl';
+import { getSelfBaseUrl } from './selfUrl';
 
 const LOCAL_UI_ORIGINS = ['http://localhost:8080', 'http://127.0.0.1:8080'];
 
@@ -20,5 +20,8 @@ export function isAllowedOrigin(origin: string): boolean {
   const configured = (process.env.BRICKS_ALLOWED_ORIGINS ?? '')
     .split(',')
     .map(parseOrigin);
-  return [...LOCAL_UI_ORIGINS, getSelfOrigin(), ...configured].includes(origin);
+  // Parsed like a configured entry: a scheme-less SELF_BASE_URL would
+  // otherwise yield "null", which any sandboxed page can send.
+  const self = parseOrigin(getSelfBaseUrl());
+  return [...LOCAL_UI_ORIGINS, self, ...configured].includes(origin);
 }
