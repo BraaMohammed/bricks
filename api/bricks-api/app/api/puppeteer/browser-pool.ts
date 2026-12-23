@@ -278,11 +278,12 @@ class BrowserPool {
       // ── Universal request interception ─────────────────────────────────────
       // Applied once at page creation — covers every URL this page ever loads.
       //
-      // Two goals:
+      // Three goals:
       //  1. Block tracker/analytics domains so they can't keep the network busy
       //     and prevent networkidle2 from settling (the PostHog problem).
       //  2. Block resource types useless for text extraction (images, fonts,
       //     media) to speed up every page load.
+      //  3. On public-only pages, refuse file and private-network requests.
       //
       // The tracker list covers the entire internet — no per-site configuration needed.
       await page.setRequestInterception(true);

@@ -482,3 +482,17 @@ export async function plainFetchHtml(
     }
   }
 }
+
+/** Plain fetch of a public page, retried once with another user agent when blocked. */
+export async function fetchPublicPage(startUrl: URL): Promise<PlainFetchOutcome> {
+  const options = {
+    fetchFn: (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
+    dnsLookup: defaultDnsLookup,
+  };
+  const first = await plainFetchHtml(startUrl, options);
+  if (first.kind === 'failed' && /HTTP (403|429)\b/.test(first.error)) {
+    console.warn(`  ⚠️ fetch got a block — retrying with different UA...`);
+    return plainFetchHtml(startUrl, options);
+  }
+  return first;
+}

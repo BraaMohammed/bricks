@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Readability } from '@mozilla/readability';
 import { JSDOM } from 'jsdom';
 import TurndownService from 'turndown';
-import { defaultDnsLookup, plainFetchHtml, validatePublicUrl } from '../../../lib/public-url';
+import { defaultDnsLookup, fetchPublicPage, validatePublicUrl } from '../../../lib/public-url';
 import { getSelfBaseUrl, selfRequestHeaders } from '../../../lib/selfUrl';
 
 export const runtime = 'nodejs';
@@ -86,52 +86,24 @@ function isCaptchaOrChallenge(html: string, textContent: string): boolean {
 
 // ── Provider 1: Plain fetch + Readability (fastest, no cost) ─────────────────
 // Works well for static/SSR pages. Fails for JS-heavy SPAs.
-//
-// Hardening strategy:
-//  - Rotate UA across real Chrome versions/platforms so repeated requests look different
-//  - Send full Sec-CH-UA + Sec-Fetch-* headers (Cloudflare/WAFs flag their absence)
-//  - Add a Google Referer to simulate organic search traffic
-//  - Retry once with a fresh UA on 403 (many soft-blocks are per-UA, not per-IP)
+// Every redirect is re-validated, so a public URL cannot lead to a private one.
 
 async function readWithFetch(url: string): Promise<{ content: string; title: string }> {
-    async function attemptFetch(): Promise<{ content: string; title: string }> {
-        // Re-validates every redirect so a public URL cannot lead to a private one.
-        const outcome = await plainFetchHtml(new URL(url), {
-            fetchFn: fetch,
-            dnsLookup: defaultDnsLookup,
-        });
+    const outcome = await fetchPublicPage(new URL(url));
 
-        if (outcome.kind === 'notFound') {
-            throw new Error(`fetch failed: ${outcome.status}`);
-        }
-        if (outcome.kind !== 'ok') {
-            throw new Error(outcome.error);
-        }
+    if (outcome.kind === 'notFound') throw new Error(`fetch failed: ${outcome.status}`);
+    if (outcome.kind !== 'ok') throw new Error(outcome.error);
 
-        const extracted = extractReadableContent(outcome.html, outcome.finalUrl);
+    const extracted = extractReadableContent(outcome.html, outcome.finalUrl);
 
-        // If Readability couldn't parse, the page is a JS shell (React SPA etc.).
-        // The raw textContent will be JavaScript source — not useful at all.
-        // Throw so the fallback chain moves on to ScraperAPI / Puppeteer.
-        if (!extracted.readabilityParsed) {
-            throw new Error('fetch got a JS-rendered SPA — Readability could not parse readable content');
-        }
-
-        return extracted;
+    // If Readability couldn't parse, the page is a JS shell (React SPA etc.).
+    // The raw textContent will be JavaScript source — not useful at all.
+    // Throw so the fallback chain moves on to ScraperAPI / Puppeteer.
+    if (!extracted.readabilityParsed) {
+        throw new Error('fetch got a JS-rendered SPA — Readability could not parse readable content');
     }
 
-    // First attempt
-    try {
-        return await attemptFetch();
-    } catch (err) {
-        const msg = String(err);
-        // Only retry on soft HTTP blocks — not on the SPA detection above
-        if (msg.includes('403') || msg.includes('429')) {
-            console.warn(`  ⚠️ fetch got a block — retrying with different UA...`);
-            return await attemptFetch();
-        }
-        throw err;
-    }
+    return extracted;
 }
 
 // ── Provider 2: ScraperAPI (renders JS, bypasses blocks) ─────────────────────
@@ -199,7 +171,7 @@ async function readWithTinyFish(url: string, apiKey: string): Promise<{ content:
 // ── Provider 4: Puppeteer pool (full browser, most reliable) ─────────────────
 // Slowest but handles anything a real browser can.
 
-async function readWithPuppeteer(url: string): Promise<{ content: string; title: string; release: () => Promise<void>; browserRelease: () => void }> {
+async function readWithPuppeteer(url: string): Promise<{ content: string; title: string }> {
     const { browserPool } = await import('../puppeteer/browser-pool');
     const browserInfo = await browserPool.getBrowser();
     let releasePage: (() => Promise<void>) | null = null;
@@ -220,16 +192,14 @@ async function readWithPuppeteer(url: string): Promise<{ content: string; title:
             throw new Error('Puppeteer hit a CAPTCHA/Challenge page (Cloudflare/Datadome)');
         }
 
-        return {
-            ...extracted,
-            release: pageInfo.release,
-            browserRelease: browserInfo.release,
-        };
-    } catch (error) {
-        // The caller only gets release handles on success.
-        if (releasePage) await releasePage();
+        return extracted;
+    } finally {
+        try {
+            if (releasePage) await releasePage();
+        } catch (e) {
+            console.warn('Page release error:', e);
+        }
         browserInfo.release();
-        throw error;
     }
 }
 
@@ -256,10 +226,6 @@ export async function POST(request: NextRequest) {
         const data = await forwardRes.json();
         return NextResponse.json(data, { status: forwardRes.status, headers: corsHeaders });
     }
-
-    // Puppeteer release handles — kept here so finally block can always clean up.
-    let puppeteerRelease: (() => Promise<void>) | null = null;
-    let puppeteerBrowserRelease: (() => void) | null = null;
 
     try {
         const body = await request.json();
@@ -317,9 +283,6 @@ export async function POST(request: NextRequest) {
         try {
             console.log(`  ↳ [2/4] Trying Puppeteer...`);
             const puppeteerResult = await readWithPuppeteer(url);
-            puppeteerRelease = puppeteerResult.release;
-            puppeteerBrowserRelease = puppeteerResult.browserRelease;
-
             const { content, title } = puppeteerResult;
 
             if (content.length >= MIN_USEFUL_CHARS) {
@@ -391,18 +354,6 @@ export async function POST(request: NextRequest) {
             { url: '', content: '', title: '', provider: 'error', error: String(err) } satisfies ReaderResponse,
             { status: 500, headers: corsHeaders }
         );
-    } finally {
-        // Always release Puppeteer resources if they were acquired
-        try {
-            if (puppeteerRelease) await puppeteerRelease();
-        } catch (e) {
-            console.warn('Page release error:', e);
-        }
-        try {
-            if (puppeteerBrowserRelease) puppeteerBrowserRelease();
-        } catch (e) {
-            console.warn('Browser release error:', e);
-        }
     }
 }
 

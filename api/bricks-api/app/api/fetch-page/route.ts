@@ -4,9 +4,8 @@ import {
     FETCH_PAGE_DEFAULT_MAX_CONTENT_LENGTH,
     FETCH_PAGE_MAX_CONTENT_LENGTH,
     defaultDnsLookup,
-    plainFetchHtml,
+    fetchPublicPage,
     validatePublicUrl,
-    type PlainFetchOutcome,
 } from '@/lib/public-url';
 
 export const runtime = 'nodejs';
@@ -39,19 +38,6 @@ type FetchReadOutcome =
     | { kind: 'ok'; content: string; title: string }
     | { kind: 'blocked'; error: string }
     | { kind: 'failed'; error: string };
-
-async function fetchPublicPage(startUrl: URL): Promise<PlainFetchOutcome> {
-    const options = {
-        fetchFn: (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
-        dnsLookup: defaultDnsLookup,
-    };
-    const first = await plainFetchHtml(startUrl, options);
-    if (first.kind === 'failed' && /HTTP (403|429)\b/.test(first.error)) {
-        console.warn(`  ⚠️ fetch got a block — retrying with different UA...`);
-        return plainFetchHtml(startUrl, options);
-    }
-    return first;
-}
 
 async function readWithFetch(startUrl: URL): Promise<FetchReadOutcome> {
     const outcome = await fetchPublicPage(startUrl);
