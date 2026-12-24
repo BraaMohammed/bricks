@@ -153,7 +153,8 @@ describe('POST /api/jobs/discover orchestration', () => {
       ['himalayas.app', 'jobs.workable.com'],
     );
     const himalayasUrl = new URL(requests.find((r) => r.url.includes('himalayas.app'))!.url);
-    assert.equal(himalayasUrl.searchParams.get('worldwide'), 'true');
+    // Remote does not mean worldwide: no location is added on the client's behalf.
+    assert.equal(himalayasUrl.searchParams.has('worldwide'), false);
     const workableUrl = new URL(requests.find((r) => r.url.includes('workable.com'))!.url);
     assert.equal(workableUrl.searchParams.get('workplace'), 'remote');
 
@@ -523,7 +524,7 @@ describe('POST /api/jobs/discover orchestration', () => {
     const linkedinRequest = normalized.find((request) => request.url.includes('linkedin-jobs-scraper'))!;
     assert.deepEqual(linkedinRequest.body, {
       keywords: 'react node',
-      location: 'EG',
+      location: 'Egypt',
       maxItems: 20,
       includeDescription: true,
       datePosted: 'anyTime',

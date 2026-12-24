@@ -718,12 +718,40 @@ Invariant:
   when explicitly named or when `sources` includes `all`. Missing keys produce
   per-source `not_configured` without calling the provider. Per-source failures
   are isolated (HTTP `200` with `status: 'error'`) and bounded by per-source
-  concurrency/timeout (90s), `limitPerSource` (default 20, clamp 1..50), fixed
-  actor inputs, one Exa `/search` per ATS domain group with
-  `JOBS_ATS_RESULTS_PER_GROUP` (default 5, clamp 1..10), and `contents.highlights`
-  only (no full page fetch/scrape for ATS hits). `JOBS_ATS_DOMAINS` overrides
+  concurrency/timeout (90s), `limitPerSource` (default 20, clamp 1..50),
+  server-fixed actor IDs and input shapes, one Exa `/search` per ATS domain group
+  per search with `JOBS_ATS_RESULTS_PER_GROUP` (default 5, clamp 1..10), and
+  `contents.highlights` only (no full page fetch/scrape for ATS hits). `JOBS_ATS_DOMAINS` overrides
   are validated (non-empty array of `{name, domains}`); malformed config fails
   the source request with a redacted error rather than an unhandled crash.
+- **Client-set search fan-out.** `/api/jobs/discover` splits a query's `OR`
+  alternatives and requested locations into separate searches, at most
+  `maxQueries` per source (default 4, clamp 1..20); searches over the cap are
+  listed in the source status (`skippedQueries`), and a query with more than 100
+  `OR` combinations is noted there, not dropped silently. `query` is at most
+  2,000 characters (`400` above), expansion is bounded to 100 combinations of 32
+  terms each, and a status lists at most 20 skipped searches. One request can
+  therefore cost `maxQueries` times one search: up to 20 actor runs each on
+  `linkedin`, `indeed`, `yc`, and up to 20 ATS rounds (200 Exa searches with the
+  default 10 groups). `wellfound` (at most `maxQueries` roles) and `social` run
+  once per request. On sources billed per job the runs split `limitPerSource`
+  exactly and never outnumber it, so a request asks for no more than
+  `limitPerSource` jobs from each, but per-run fees multiply. ATS searches run
+  one at a time and start 1.1s apart, which keeps one request with the default
+  ten groups inside Exa's 10 searches per second (more groups, or other callers of
+  the same key, can still be rate-limited); other sources' searches run
+  concurrently. When
+  the request's abort signal fires, in-flight fetches are aborted and no queued
+  search starts (test-covered, and seen on a live `ats` request under Next.js).
+- **Client location strings.** `locations` and the older `country` field (at most
+  10 names of 100 characters together, whitespace collapsed and control
+  characters removed) come from the same caller that supplies `query`. Source
+  `error` text and log lines are also redacted and bounded.
+  They reach providers only as URL query parameters, JSON actor input fields,
+  search words, or a line of the `social` prompt; they never select a host,
+  path, actor, or credential, and are never added to the local boolean filter.
+  Each source reports whether it filtered on a name, searched it as words,
+  skipped it, or could not use it.
 - **Untrusted external job content.** Job HTML, descriptions, snippets, salary
   and location strings, Exa records/highlights, and Apify dataset items are
   untrusted data: they are length/shape-normalized into `NormalizedJob`, never
@@ -775,7 +803,8 @@ Invariant:
   handling (undated dropped when active), dedupe, source adapters (mocked
   provider HTTP boundaries), social URL filtering, company ATS mapping/probing,
   job detail ATS/JSON-LD/scraper paths, SSRF/private/redirect rejection, route
-  validation (400/422/partial `error`/`not_configured`), and secret redaction.
+  validation (400/422/partial `error`/`not_configured`), secret redaction,
+  search fan-out caps, and per-source location handling.
   Project-local verification instructions and scenarios live in
   `.agents/skills/verify-bricks-api/features/job-sourcing-routes.md`.
   - **Live-verified 2026-12-22** (evidence captured outside the repo under
@@ -793,6 +822,15 @@ Invariant:
     over an earlier empty valid board (RemoFirst resolves to Workable). Total
     paid live smoke spend was about **$0.12** (within the approved
     ~$0.12-0.15 cap); experimental source probing added ~$0.13 earlier.
+  - **Live-verified 2026-12-24:** `himalayas` and `workable` with `OR` queries and
+    country, region, and city `locations`, plus the new `400` cases; one capped
+    run each of the paid sources with `locations` (Apify $0.054 measured, total
+    about $0.30 at most, inside the approved $0.35). `linkedin` split
+    `limitPerSource` over two runs and was charged for exactly that many jobs.
+    The first `ats` two-search run hit Exa's `429` (10 requests per second),
+    which led to the 1.1s spacing; the rerun with six domain groups was clean.
+    `wellfound` accepts region names but its pages are loose (`EMEA` returned
+    some jobs elsewhere).
   - **Residual/needs-validation:** the `/api/fetch-page` scraper fallback was
     **not run live** (its configured paid providers sit outside the approved
     smoke cap) — covered by mocked-boundary route tests only. YC uses
@@ -803,7 +841,10 @@ Invariant:
     terms are the operator's responsibility.
   - **Residual risk:** the routes are unauthenticated behind the §7 origin check, so any local
     web page or process can spend configured Exa/Apify credits when it names
-    paid sources or `all`; bounded by the caps above but not by rate limiting.
+    paid sources or `all`, and `maxQueries` lets one request spend up to 20
+    searches per source; bounded by the caps above but not by rate limiting.
+    Concurrent searches can also trip a provider's own rate or memory limit,
+    which surfaces as per-search warnings.
     `/api/fetch-page` fallback inherits the existing §7 public-fetch SSRF surface.
   - **Deferred/out-of-scope:** auth/origin allowlists/rate limits (deployment
     hardening), caching/ledger, AI qualification, auto-apply/outreach,

@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 
 import type { DiscoverJobsRequest, NormalizedJob } from '../lib/jobs/types';
 import type { JobSearchContext } from '../lib/jobs/source';
-import { parseQuery, positiveQueryTerms, simplifiedQuery } from '../lib/jobs/query';
+import {
+  nativeRecallQueries,
+  parseQuery,
+  simplifiedQuery,
+} from '../lib/jobs/query';
 import { recorded, type RecordedRequest } from './provider-test-helpers';
 
 export const NOW = new Date('2026-12-22T12:00:00.000Z');
@@ -31,6 +35,8 @@ export function makeContext(
     sources: ['himalayas'],
     limitPerSource: 20,
     remote: false,
+    locations: [],
+    maxQueries: 4,
     ...requestOverrides,
   };
   const ast = parseQuery(request.query);
@@ -38,7 +44,8 @@ export function makeContext(
     request,
     ast,
     simplifiedQuery: simplifiedQuery(ast),
-    positiveTerms: positiveQueryTerms(ast),
+    queries: [nativeRecallQueries(ast)[0]],
+    locationFilters: [],
     now: NOW,
     fetchFn,
     env,

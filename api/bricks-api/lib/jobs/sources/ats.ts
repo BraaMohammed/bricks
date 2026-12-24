@@ -1,7 +1,7 @@
 import type { NormalizedJob } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asRecord, asString, errorMessage, fetchJsonOrThrow } from '../http';
-import { nativeRecallQuery } from '../query';
+import { keywordTerms } from '../source';
 import { postedWithinStartIso, toIsoDate } from '../date';
 import { cleanAtsApplyUrl } from '../url';
 import { resolveAtsDomainGroups, resolveAtsResultsPerGroup } from '../ats-domains';
@@ -64,6 +64,11 @@ function mapAtsResult(raw: Record<string, unknown>, now: Date): NormalizedJob | 
 
 export const atsSource: JobSourceAdapter = {
   id: 'ats',
+  terms: keywordTerms(4),
+  remoteAsWord: true,
+  locate: () => 'keyword',
+  // Ten domain groups per run, and Exa's starter plan allows ten searches a second.
+  runSpacingMs: 1_100,
   missingConfig: (env) => (asString(env.EXA_API_KEY) ? null : 'EXA_API_KEY is not configured'),
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     const apiKey = asString(ctx.env.EXA_API_KEY);
@@ -71,13 +76,7 @@ export const atsSource: JobSourceAdapter = {
     const groups = resolveAtsDomainGroups(ctx.env);
     const numResults = resolveAtsResultsPerGroup(ctx.env);
     const startPublishedDate = postedWithinStartIso(ctx.request.postedWithin, ctx.now);
-    const query = [
-      nativeRecallQuery(ctx.ast, 4) || 'jobs',
-      ctx.request.remote ? 'remote' : null,
-      ctx.request.country ?? null,
-    ]
-      .filter(Boolean)
-      .join(' ');
+    const [query] = ctx.queries;
 
     const settled = await Promise.allSettled(
       groups.map(async (group) => {

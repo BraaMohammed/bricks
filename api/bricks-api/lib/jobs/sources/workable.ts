@@ -2,7 +2,7 @@ import type { NormalizedJob } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asRecord, asString, fetchJsonOrThrow } from '../http';
 import { toIsoDate } from '../date';
-import { nativeRecallQuery } from '../query';
+import { filterByName, keywordTerms } from '../source';
 
 const WORKABLE_SEARCH_URL = 'https://jobs.workable.com/api/v1/jobs';
 /** Workable search API caps limit at 20 per request. */
@@ -45,6 +45,9 @@ function mapWorkableJob(raw: Record<string, unknown>, ctx: JobSearchContext): No
 
 export const workableSource: JobSourceAdapter = {
   id: 'workable',
+  terms: keywordTerms(3),
+  // The lookup takes countries and cities; it ignores or misreads region names.
+  locate: (location) => (location.kind === 'region' ? 'keyword' : filterByName(location)),
   missingConfig: () => null,
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     // Each page holds at most 20 jobs; discover applies canonical query/date
@@ -59,10 +62,13 @@ export const workableSource: JobSourceAdapter = {
 
     for (let page = 0; page < maxPages; page += 1) {
       const url = new URL(WORKABLE_SEARCH_URL);
-      url.searchParams.set('query', nativeRecallQuery(ctx.ast) || 'jobs');
+      url.searchParams.set('query', ctx.queries[0]);
       url.searchParams.set('limit', String(Math.min(ctx.request.limitPerSource, WORKABLE_MAX_RESULTS)));
       if (ctx.request.remote) {
         url.searchParams.set('workplace', 'remote');
+      }
+      if (ctx.locationFilters[0]) {
+        url.searchParams.set('location', ctx.locationFilters[0]);
       }
       if (nextPageToken) {
         url.searchParams.set('pageToken', nextPageToken);

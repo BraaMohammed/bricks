@@ -146,7 +146,7 @@ describe('social source adapter (Exa Agent)', () => {
     let outcome: JobSourceOutcome;
     try {
       outcome = await socialSource.run(
-        socialContext({ query: 'react', remote: true, country: 'EG' }, fetchFn),
+        socialContext({ query: 'react', remote: true, locations: ['EG'] }, fetchFn),
       );
     } finally {
       restoreKey();
@@ -179,7 +179,7 @@ describe('social source adapter (Exa Agent)', () => {
     assert.match(prompt, /last 7 days/i);
     assert.match(prompt, /2026-12-15T12:00:00\.000Z/);
     assert.match(prompt, /Remote only/i);
-    assert.match(prompt, /country: EG/i);
+    assert.match(prompt, /Location: EG/);
 
     // Only matching, dated, unique LinkedIn post URLs reach liveness; others are prefiltered.
     assert.deepEqual(

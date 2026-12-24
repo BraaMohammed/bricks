@@ -45,6 +45,15 @@ export const DEFAULT_POSTED_WITHIN: PostedWithin = '7d';
 export const DEFAULT_LIMIT_PER_SOURCE = 20;
 export const MIN_LIMIT_PER_SOURCE = 1;
 export const MAX_LIMIT_PER_SOURCE = 50;
+/** Searches per source; each one can be a paid provider call. */
+export const DEFAULT_MAX_QUERIES = 4;
+export const MAX_MAX_QUERIES = 20;
+export const MAX_LOCATIONS = 10;
+export const MAX_LOCATION_LENGTH = 100;
+/** Bounds what query expansion, search labels and responses can grow to. */
+export const MAX_QUERY_LENGTH = 2_000;
+/** Skipped searches listed in a source status; the status message counts them all. */
+export const MAX_LISTED_SKIPPED = 20;
 
 /** Slim normalized job shape shared by every jobs route. */
 export interface NormalizedJob {
@@ -68,10 +77,25 @@ export interface NormalizedJob {
   fetched_at: string;
 }
 
+/** What a source did with one requested location. */
+export interface SourceLocation {
+  /** The client's wording; absent when the source had to assume a location. */
+  requested?: string;
+  /** `filter`: the source's own location field. `keyword`: added to the search words. */
+  how: 'filter' | 'keyword' | 'ignored' | 'skipped' | 'default';
+  /** Value put in the source's location field. */
+  sent?: string;
+}
+
 export interface SourceStatus {
   source: JobSourceId;
   count: number;
-  status: 'ok' | 'error' | 'not_configured';
+  status: 'ok' | 'error' | 'not_configured' | 'skipped';
+  /** Keyword searches sent to the source; absent when it takes the whole query. */
+  queries?: string[];
+  /** Searches the query or locations needed that the client's limits left out. */
+  skippedQueries?: string[];
+  locations?: SourceLocation[];
   error?: string;
   duration_ms?: number;
 }
@@ -83,7 +107,9 @@ export interface DiscoverJobsRequest {
   sources: JobSourceId[];
   limitPerSource: number;
   remote: boolean;
-  country?: string;
+  /** Countries, regions or cities in the client's words; empty means none requested. */
+  locations: string[];
+  maxQueries: number;
 }
 
 export interface DiscoverJobsResponse {

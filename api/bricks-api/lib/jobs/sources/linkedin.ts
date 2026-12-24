@@ -1,8 +1,8 @@
 import type { NormalizedJob, PostedWithin } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asNumber, asRecord, asString } from '../http';
-import { nativeRecallQuery } from '../query';
 import { toIsoDate } from '../date';
+import { filterByName, keywordTerms } from '../source';
 import { APIFY_MISSING_CONFIG_MESSAGE, resolveApifyToken, runApifyActor } from './apify';
 
 const LINKEDIN_ACTOR = 'crabwalker~linkedin-jobs-scraper';
@@ -59,11 +59,14 @@ function mapLinkedInItem(raw: Record<string, unknown>, ctx: JobSearchContext): N
 
 export const linkedinSource: JobSourceAdapter = {
   id: 'linkedin',
+  terms: keywordTerms(3),
+  locate: filterByName,
+  billsPerJob: true,
   missingConfig: (env) => (resolveApifyToken(env) ? null : APIFY_MISSING_CONFIG_MESSAGE),
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     const input: Record<string, unknown> = {
-      keywords: nativeRecallQuery(ctx.ast) || 'jobs',
-      location: ctx.request.country ?? '',
+      keywords: ctx.queries[0],
+      location: ctx.locationFilters[0] ?? '',
       maxItems: ctx.request.limitPerSource,
       includeDescription: true,
       datePosted: LINKEDIN_DATE_POSTED[ctx.request.postedWithin],

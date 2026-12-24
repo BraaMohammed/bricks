@@ -1,8 +1,8 @@
 import type { NormalizedJob, PostedWithin } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asNumber, asRecord, asString } from '../http';
-import { nativeRecallQuery } from '../query';
 import { toIsoDate } from '../date';
+import { filterByName, keywordTerms } from '../source';
 import { APIFY_MISSING_CONFIG_MESSAGE, resolveApifyToken, runApifyActor } from './apify';
 
 const YC_ACTOR = 'hyperbach~workatastartup-jobs-scraper';
@@ -50,13 +50,18 @@ function mapYcItem(raw: Record<string, unknown>, ctx: JobSearchContext): Normali
 
 export const ycSource: JobSourceAdapter = {
   id: 'yc',
+  terms: keywordTerms(3),
+  batchesLocations: true,
+  locate: filterByName,
+  billsPerJob: true,
   missingConfig: (env) => (resolveApifyToken(env) ? null : APIFY_MISSING_CONFIG_MESSAGE),
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     const input: Record<string, unknown> = {
-      queries: [nativeRecallQuery(ctx.ast) || 'jobs'],
+      queries: ctx.queries,
       locationTypes: ctx.request.remote ? ['remote'] : [],
       postedWithin: YC_POSTED_WITHIN[ctx.request.postedWithin],
       maxItems: ctx.request.limitPerSource,
+      ...(ctx.locationFilters.length > 0 ? { locations: ctx.locationFilters } : {}),
     };
     const items = await runApifyActor(ctx, YC_ACTOR, input, 'YC jobs actor');
     const mapped: NormalizedJob[] = [];

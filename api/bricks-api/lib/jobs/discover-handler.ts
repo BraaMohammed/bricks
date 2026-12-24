@@ -6,13 +6,19 @@ import type {
 import {
   DEFAULT_JOB_SOURCES,
   DEFAULT_LIMIT_PER_SOURCE,
+  DEFAULT_MAX_QUERIES,
   DEFAULT_POSTED_WITHIN,
   JOB_SOURCE_IDS,
   MAX_LIMIT_PER_SOURCE,
+  MAX_LOCATION_LENGTH,
+  MAX_LOCATIONS,
+  MAX_MAX_QUERIES,
+  MAX_QUERY_LENGTH,
   MIN_LIMIT_PER_SOURCE,
   POSTED_WITHIN_VALUES,
 } from './types';
 import { asRecord, errorMessage, redactJobErrorText } from './http';
+import { stripControlChars } from '../redact';
 import { QuerySyntaxError, parseQuery } from './query';
 import { discoverJobs, type JobDiscoveryDeps } from './discover';
 import { jsonResponse, parseJsonBody } from '../provider-tools/http';
@@ -33,6 +39,9 @@ export function validateDiscoverRequest(body: unknown): DiscoverValidationResult
     return { ok: false, error: 'query is required and must be a non-empty string' };
   }
   const query = queryRaw.trim();
+  if (query.length > MAX_QUERY_LENGTH) {
+    return { ok: false, error: `query must be at most ${MAX_QUERY_LENGTH} characters` };
+  }
   try {
     parseQuery(query);
   } catch (error) {
@@ -105,13 +114,43 @@ export function validateDiscoverRequest(body: unknown): DiscoverValidationResult
     remote = record.remote;
   }
 
-  let country: string | undefined;
-  if (record.country !== undefined) {
-    if (typeof record.country !== 'string') {
-      return { ok: false, error: 'country must be a string' };
+  let maxQueries = DEFAULT_MAX_QUERIES;
+  if (record.maxQueries !== undefined) {
+    const rawMax = record.maxQueries;
+    if (typeof rawMax !== 'number' || !Number.isFinite(rawMax)) {
+      return { ok: false, error: 'maxQueries must be a number' };
     }
-    const trimmed = record.country.trim();
-    if (trimmed) country = trimmed;
+    maxQueries = Math.min(MAX_MAX_QUERIES, Math.max(1, Math.floor(rawMax)));
+  }
+
+  const rawLocations = record.locations ?? [];
+  if (!Array.isArray(rawLocations)) {
+    return { ok: false, error: 'locations must be an array of names' };
+  }
+  if (record.country !== undefined && typeof record.country !== 'string') {
+    return { ok: false, error: 'country must be a string' };
+  }
+  // `country` is the older single-value form of `locations`, with the same limits.
+  const country = record.country?.trim();
+  const names: unknown[] = country ? [...rawLocations, country] : rawLocations;
+  if (names.length > MAX_LOCATIONS) {
+    return { ok: false, error: `locations and country take at most ${MAX_LOCATIONS} names` };
+  }
+  const locations = new Map<string, string>();
+  for (const entry of names) {
+    // Line breaks become spaces before the other control characters are dropped.
+    const name =
+      typeof entry === 'string'
+        ? stripControlChars(entry.replace(/\s+/g, ' ')).replace(/ +/g, ' ').trim()
+        : '';
+    if (!name || name.length > MAX_LOCATION_LENGTH) {
+      return {
+        ok: false,
+        error: `locations must be non-empty names of at most ${MAX_LOCATION_LENGTH} characters`,
+      };
+    }
+    const key = name.toLowerCase();
+    if (!locations.has(key)) locations.set(key, name);
   }
 
   return {
@@ -122,7 +161,8 @@ export function validateDiscoverRequest(body: unknown): DiscoverValidationResult
       sources,
       limitPerSource,
       remote,
-      ...(country !== undefined ? { country } : {}),
+      locations: [...locations.values()],
+      maxQueries,
     },
   };
 }
@@ -141,7 +181,7 @@ export function createDiscoverJobsHandler(
       return jsonResponse({ error: validated.error }, 400);
     }
     try {
-      const result = await discoverJobs(validated.value, deps);
+      const result = await discoverJobs(validated.value, { ...deps, signal: request.signal });
       return jsonResponse(result, 200);
     } catch (error) {
       const env = deps.env ?? process.env;

@@ -115,7 +115,7 @@ export function buildSocialPrompt(ctx: JobSearchContext): string {
   const startIso = postedWithinStartIso(ctx.request.postedWithin, ctx.now);
   const windowLabel = POSTED_WITHIN_PROMPT[ctx.request.postedWithin];
   const windowLine = startIso ? `${windowLabel} (since ${startIso})` : windowLabel;
-  const focus = ctx.simplifiedQuery || ctx.positiveTerms.join(' ');
+  const focus = ctx.simplifiedQuery;
   const lines = [
     'Find individual job postings that were shared as public LinkedIn posts (linkedin.com/posts/ URLs) for this search:',
     '',
@@ -123,7 +123,9 @@ export function buildSocialPrompt(ctx: JobSearchContext): string {
     `Posted within: ${windowLine}`,
     `Remote only: ${ctx.request.remote ? 'yes' : 'no'}`,
   ];
-  if (ctx.request.country) lines.push(`Country: ${ctx.request.country}`);
+  if (ctx.request.locations.length > 0) {
+    lines.push(`Location: ${ctx.request.locations.join(' or ')}`);
+  }
   lines.push(
     '',
     'Rules:',
@@ -223,6 +225,8 @@ async function mapWithConcurrency<T, R>(
 
 export const socialSource: JobSourceAdapter = {
   id: 'social',
+  batchesLocations: true,
+  locate: () => 'keyword',
   missingConfig: (env) => (asString(env.EXA_API_KEY) ? null : 'EXA_API_KEY is not configured'),
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     if (!asString(ctx.env.EXA_API_KEY)) throw new Error('EXA_API_KEY is not configured');

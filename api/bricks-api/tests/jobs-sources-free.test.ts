@@ -76,7 +76,8 @@ describe('himalayas source adapter', () => {
     assert.equal(url.origin + url.pathname, 'https://himalayas.app/jobs/api/search');
     assert.equal(url.searchParams.get('q'), 'react');
     assert.equal(url.searchParams.get('ai_training'), 'hide');
-    assert.equal(url.searchParams.get('worldwide'), 'true');
+    // Remote does not mean worldwide: the adapter adds no location of its own.
+    assert.equal(url.searchParams.has('worldwide'), false);
     assert.equal(url.searchParams.has('country'), false);
 
     assert.equal(outcome.jobs.length, 5);
@@ -105,9 +106,9 @@ describe('himalayas source adapter', () => {
     );
   });
 
-  it('uses country instead of worldwide when country is provided and keeps undated jobs mapped', async () => {
+  it('applies the location it is given and keeps undated jobs mapped', async () => {
     const { fetchFn, requests } = routedFetch(() => json(payload));
-    const countryCtx = makeContext({ query: 'react', remote: true, country: 'EG' }, fetchFn);
+    const countryCtx = makeContext({ query: 'react', remote: true }, fetchFn, {}, { locationFilters: ['EG'] });
     const countryOutcome = await himalayasSource.run(countryCtx);
     const url = new URL(requests[0].url);
     assert.equal(url.searchParams.get('country'), 'EG');
@@ -263,7 +264,7 @@ describe('workable source adapter', () => {
     const firstUrl = new URL(requests[0].url);
     const secondUrl = new URL(requests[1].url);
     const thirdUrl = new URL(requests[2].url);
-    assert.equal(firstUrl.searchParams.get('query'), 'full stack typescript');
+    assert.equal(firstUrl.searchParams.get('query'), 'full stack typescript remote');
     assert.equal(firstUrl.searchParams.get('workplace'), 'remote');
     assert.equal(firstUrl.searchParams.has('pageToken'), false);
     assert.equal(secondUrl.searchParams.get('pageToken'), 'page-2');
