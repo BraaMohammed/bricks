@@ -3,7 +3,7 @@ import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../so
 import { asNumber, asRecord, asString } from '../http';
 import { toIsoDate } from '../date';
 import { recallLanes } from '../query';
-import { placeName } from '../location';
+import { filterByName } from '../source';
 import { APIFY_MISSING_CONFIG_MESSAGE, resolveApifyToken, runApifyActor } from './apify';
 
 const WELLFOUND_ACTOR = 'tortuga~wellfound-jobs-scraper';
@@ -93,22 +93,26 @@ function mapWellfoundItem(raw: Record<string, unknown>, ctx: JobSearchContext): 
 
 export const wellfoundSource: JobSourceAdapter = {
   id: 'wellfound',
+  batchesTerms: true,
   batchesLocations: true,
-  locate: (location) => ({ filter: placeName(location) }),
+  locate: filterByName,
+  // The actor requires at least one role (or location/start URL) and its
+  // title-keyword filter narrows recall too aggressively for boolean queries;
+  // infer a role from each query lane and let local filtering be exact.
+  terms: (ast) => {
+    const lanes = recallLanes(ast).filter((lane) => lane.length > 0);
+    const roles = (lanes.length > 0 ? lanes : [[]]).flatMap((lane) => inferWellfoundRoles(lane));
+    return [...new Set(roles)];
+  },
   missingConfig: (env) => (resolveApifyToken(env) ? null : APIFY_MISSING_CONFIG_MESSAGE),
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
-    // The actor requires at least one role (or location/start URL) and its
-    // title-keyword filter narrows recall too aggressively for boolean queries;
-    // use an inferred role for native recall and let local filtering be exact.
-    // One run takes several roles, so each query lane contributes its own.
-    const roles = [...new Set(recallLanes(ctx.ast).flatMap((lane) => inferWellfoundRoles(lane)))];
     const input: Record<string, unknown> = {
-      roles: roles.length > 0 ? roles : inferWellfoundRoles([]),
+      roles: ctx.queries,
       remoteOnly: ctx.request.remote,
       maxItems: ctx.request.limitPerSource,
       includeDetails: true,
       maxPagesPerSearch: 1,
-      ...(ctx.locations.length > 0 ? { locations: ctx.locations } : {}),
+      ...(ctx.locationFilters.length > 0 ? { locations: ctx.locationFilters } : {}),
     };
     const items = await runApifyActor(ctx, WELLFOUND_ACTOR, input, 'Wellfound jobs actor');
     const mapped: NormalizedJob[] = [];

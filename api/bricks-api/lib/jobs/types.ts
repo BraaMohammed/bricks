@@ -89,6 +89,8 @@ export interface SourceStatus {
   status: 'ok' | 'error' | 'not_configured' | 'skipped';
   /** Keyword searches sent to the source; absent when it takes the whole query. */
   queries?: string[];
+  /** Searches the query or locations needed that the client's limits left out. */
+  skippedQueries?: string[];
   locations?: SourceLocation[];
   error?: string;
   duration_ms?: number;

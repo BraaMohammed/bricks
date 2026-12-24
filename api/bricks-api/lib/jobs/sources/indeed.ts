@@ -2,6 +2,7 @@ import type { NormalizedJob, PostedWithin } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asNumber, asRecord, asString } from '../http';
 import { toIsoDate } from '../date';
+import { keywordTerms } from '../source';
 import { APIFY_MISSING_CONFIG_MESSAGE, resolveApifyToken, runApifyActor } from './apify';
 
 const INDEED_ACTOR = 'valig~indeed-jobs-scraper';
@@ -78,7 +79,7 @@ function mapIndeedItem(raw: Record<string, unknown>, ctx: JobSearchContext): Nor
 
 export const indeedSource: JobSourceAdapter = {
   id: 'indeed',
-  recallWords: 3,
+  terms: keywordTerms(3),
   billsPerJob: true,
   defaultLocation: INDEED_DEFAULT_COUNTRY,
   locate: ({ countryCode }) => {
@@ -88,8 +89,8 @@ export const indeedSource: JobSourceAdapter = {
   missingConfig: (env) => (resolveApifyToken(env) ? null : APIFY_MISSING_CONFIG_MESSAGE),
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     const input: Record<string, unknown> = {
-      country: ctx.locations[0] ?? INDEED_DEFAULT_COUNTRY,
-      title: ctx.recallQuery,
+      country: ctx.locationFilters[0] ?? INDEED_DEFAULT_COUNTRY,
+      title: ctx.queries[0],
       location: ctx.request.remote ? 'remote' : '',
       limit: ctx.request.limitPerSource,
     };

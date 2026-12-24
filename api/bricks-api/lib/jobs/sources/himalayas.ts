@@ -3,6 +3,7 @@ import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../so
 import { asRecord, asString, fetchJsonOrThrow } from '../http';
 import { toIsoDate } from '../date';
 import { isWorldwide } from '../location';
+import { keywordTerms } from '../source';
 
 const HIMALAYAS_SEARCH_URL = 'https://himalayas.app/jobs/api/search';
 /** Himalayas search API returns at most 20 jobs per request. */
@@ -43,7 +44,7 @@ function mapHimalayasJob(raw: Record<string, unknown>, ctx: JobSearchContext): N
 
 export const himalayasSource: JobSourceAdapter = {
   id: 'himalayas',
-  recallWords: 3,
+  terms: keywordTerms(3),
   locate: (location) => {
     if (location.countryCode) return { filter: location.countryCode };
     // The search API answers 400 to anything else in `country`.
@@ -52,9 +53,9 @@ export const himalayasSource: JobSourceAdapter = {
   missingConfig: () => null,
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     const url = new URL(HIMALAYAS_SEARCH_URL);
-    url.searchParams.set('q', ctx.recallQuery);
+    url.searchParams.set('q', ctx.queries[0]);
     url.searchParams.set('ai_training', 'hide');
-    const [location] = ctx.locations;
+    const [location] = ctx.locationFilters;
     if (location === 'worldwide') {
       url.searchParams.set('worldwide', 'true');
     } else if (location) {

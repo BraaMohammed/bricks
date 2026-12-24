@@ -3,25 +3,13 @@ import type {
   DiscoverJobsResponse,
   JobSourceId,
   NormalizedJob,
-  SourceLocation,
   SourceStatus,
 } from './types';
 import { JOB_SOURCE_IDS } from './types';
-import type {
-  JobSearchContext,
-  JobSourceAdapter,
-  JobSourceOutcome,
-  LocationUse,
-} from './source';
-import {
-  diagonalProduct,
-  nativeRecallQueries,
-  parseQuery,
-  positiveQueryTerms,
-  simplifiedQuery,
-  type QueryNode,
-} from './query';
-import { parseLocation, type JobLocation } from './location';
+import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from './source';
+import { parseQuery, positiveQueryTerms, simplifiedQuery } from './query';
+import { parseLocation } from './location';
+import { planSearches, searchLabel, type Search } from './plan';
 import { selectJobsForRequest } from './filter';
 import { dedupeJobs } from './dedupe';
 import {
@@ -33,8 +21,6 @@ import {
 import { JOB_SOURCE_ADAPTERS } from './sources';
 
 export const DEFAULT_SOURCE_TIMEOUT_MS = 90_000;
-
-const MAX_LABELS_IN_WARNING = 5;
 
 /** Parses per-source timeout from env; invalid or non-positive values fall back. */
 export function resolveSourceTimeoutMs(env: Record<string, string | undefined>): number {
@@ -65,93 +51,31 @@ function interleave<T>(lists: readonly T[][]): T[] {
   return merged;
 }
 
-interface PlacedLocation {
-  location: JobLocation;
-  use: LocationUse;
-}
-
-/** One provider run: its search words, its location field and the locations it covers. */
-interface Search {
-  recallQuery: string;
-  locations: string[];
-  requested: string[];
-}
-
-const searchLabel = ({ recallQuery, locations }: Search): string =>
-  locations.length > 0 ? `${recallQuery} [${locations.join(', ')}]` : recallQuery;
-
-/** Every search this source would need, ordered to cover each role and location early. */
-function planSearches(
-  adapter: JobSourceAdapter,
-  ast: QueryNode,
-  simplified: string,
-  locations: readonly JobLocation[],
-): { placed: PlacedLocation[]; searches: Search[] } {
-  const texts = adapter.recallWords ? nativeRecallQueries(ast, adapter.recallWords) : [simplified];
-  if (texts.length === 0) texts.push('jobs');
-  const placed = locations.map((location) => ({ location, use: adapter.locate(location) }));
-  const usable = placed.filter(({ use }) => use !== null);
-  // Each run gets every location at once, exactly one, or none.
-  const groups =
-    adapter.batchesLocations || usable.length === 0 ? [usable] : usable.map((entry) => [entry]);
-
-  const searches = new Map<string, Search>();
-  for (const [text, group] of diagonalProduct(texts, groups)) {
-    const words = group.flatMap(({ location, use }) =>
-      use === 'keyword' ? [location.requested] : [],
-    );
-    const filters = group.flatMap(({ use }) => (use && use !== 'keyword' ? [use.filter] : []));
-    const recallQuery = [text, ...words].join(' ');
-    const key = JSON.stringify([recallQuery, filters]);
-    const search = searches.get(key) ?? { recallQuery, locations: filters, requested: [] };
-    search.requested.push(...group.map(({ location }) => location.requested));
-    searches.set(key, search);
-  }
-  return { placed, searches: [...searches.values()] };
-}
-
-function reportLocations(
-  adapter: JobSourceAdapter,
-  placed: readonly PlacedLocation[],
-  ran: readonly Search[],
-): SourceLocation[] | undefined {
-  if (placed.length === 0) {
-    return adapter.defaultLocation
-      ? [{ how: 'default', sent: adapter.defaultLocation }]
-      : undefined;
-  }
-  const covered = new Set(ran.flatMap((search) => search.requested));
-  return placed.map(({ location: { requested }, use }) => {
-    if (use === null) return { requested, how: 'ignored' };
-    if (!covered.has(requested)) return { requested, how: 'skipped' };
-    return use === 'keyword'
-      ? { requested, how: 'keyword' }
-      : { requested, how: 'filter', sent: use.filter };
-  });
-}
-
 /**
  * Runs one source once per search. Returns each successful run's jobs separately
  * and throws only when every run failed.
  */
 async function runSearches(
   adapter: JobSourceAdapter,
-  ctx: Omit<JobSearchContext, 'recallQuery' | 'locations'>,
+  ctx: Omit<JobSearchContext, 'queries' | 'locationFilters'>,
   searches: readonly Search[],
 ): Promise<{ batches: JobSourceOutcome['jobs'][]; warnings: string[] }> {
-  const perSearchLimit = adapter.billsPerJob
-    ? Math.ceil(ctx.request.limitPerSource / searches.length)
-    : ctx.request.limitPerSource;
-  const request = { ...ctx.request, limitPerSource: perSearchLimit };
-  const run = ({ recallQuery, locations }: Search) =>
-    adapter.run({ ...ctx, request, recallQuery, locations });
+  const limit = ctx.request.limitPerSource;
+  const run = ({ queries, locationFilters }: Search, index: number) => {
+    // Per-job-billed runs share the limit exactly, so together they never exceed it.
+    const limitPerSource = adapter.billsPerJob
+      ? Math.floor(limit / searches.length) + (index < limit % searches.length ? 1 : 0)
+      : limit;
+    const request = { ...ctx.request, limitPerSource };
+    return adapter.run({ ...ctx, request, queries, locationFilters });
+  };
   let previous: Promise<unknown> = Promise.resolve();
   const settled = await Promise.allSettled(
-    searches.map((search) => {
-      if (!adapter.sequentialQueries) return run(search);
+    searches.map((search, index) => {
+      if (!adapter.sequentialQueries) return run(search, index);
       const next = previous.then(
-        () => run(search),
-        () => run(search),
+        () => run(search, index),
+        () => run(search, index),
       );
       previous = next;
       return next;
@@ -180,7 +104,7 @@ async function runSearches(
 
 /**
  * Runs requested sources concurrently (per-source timeout, partial results),
- * applies the local boolean/date/limit contract once, and dedupes across sources.
+ * applies the local boolean/date/limit contract, and dedupes across sources.
  */
 export async function discoverJobs(
   request: DiscoverJobsRequest,
@@ -198,7 +122,7 @@ export async function discoverJobs(
 
   const runSource = async (
     id: JobSourceId,
-  ): Promise<{ status: SourceStatus; jobs: NormalizedJob[] }> => {
+  ): Promise<{ status: SourceStatus; jobs: NormalizedJob[]; runs: number }> => {
     const startedAt = Date.now();
     const adapter = JOB_SOURCE_ADAPTERS[id];
     const missing = adapter.missingConfig(env);
@@ -206,20 +130,17 @@ export async function discoverJobs(
       return {
         status: { source: id, count: 0, status: 'not_configured', error: missing },
         jobs: [],
+        runs: 0,
       };
     }
 
-    const { placed, searches: planned } = planSearches(adapter, ast, simplified, locations);
-    if (placed.length > 0 && placed.every(({ use }) => use === null)) {
+    const { searches, report, notes } = planSearches(adapter, request, ast, locations);
+    const message = (lines: readonly string[]) => redactJobErrorText(lines.join('; '), env);
+    if (searches.length === 0) {
       return {
-        status: {
-          source: id,
-          count: 0,
-          status: 'skipped',
-          error: `This source cannot search: ${request.locations.join(', ')}`,
-          locations: reportLocations(adapter, placed, []),
-        },
+        status: { source: id, count: 0, status: 'skipped', error: message(notes), ...report },
         jobs: [],
+        runs: 0,
       };
     }
     const controller = new AbortController();
@@ -239,9 +160,6 @@ export async function discoverJobs(
       signal: controller.signal,
     };
 
-    const searches = planned.slice(0, request.maxQueries);
-    const skipped = planned.slice(request.maxQueries);
-
     try {
       const { batches, warnings } = await runSearches(adapter, ctx, searches);
       // Filter each search on its own, then take turns, so no single search uses up the limit.
@@ -253,40 +171,30 @@ export async function discoverJobs(
       };
       const matches = batches.map((batch) => selectJobsForRequest(batch, filter));
       const jobs = dedupeJobs(interleave(matches)).slice(0, request.limitPerSource);
-      if (skipped.length > 0) {
-        const named = skipped.slice(0, MAX_LABELS_IN_WARNING).map(searchLabel).join(', ');
-        const rest = skipped.length - MAX_LABELS_IN_WARNING;
-        warnings.push(
-          `maxQueries ${request.maxQueries} reached; skipped: ${named}${rest > 0 ? ` and ${rest} more` : ''}`,
-        );
-      }
-      const queries = adapter.recallWords
-        ? [...new Set(searches.map((search) => search.recallQuery))]
-        : undefined;
-      const used = reportLocations(adapter, placed, searches);
       const status: SourceStatus = {
         source: id,
         count: jobs.length,
         status: 'ok',
         duration_ms: Date.now() - startedAt,
-        ...(queries ? { queries } : {}),
-        ...(used ? { locations: used } : {}),
+        ...report,
       };
-      if (warnings.length > 0) status.error = redactJobErrorText(warnings.join('; '), env);
-      return { status, jobs };
+      // Notes first: the message is length-bounded.
+      const lines = [...notes, ...warnings];
+      if (lines.length > 0) status.error = message(lines);
+      return { status, jobs, runs: searches.length };
     } catch (error) {
-      const rawMessage = timedOut
-        ? `Source timed out after ${timeoutMs}ms`
-        : errorMessage(error);
+      const failure = timedOut ? `Source timed out after ${timeoutMs}ms` : errorMessage(error);
       return {
         status: {
           source: id,
           count: 0,
           status: 'error',
-          error: redactJobErrorText(rawMessage, env),
+          error: message([...notes, failure]),
           duration_ms: Date.now() - startedAt,
+          ...report,
         },
         jobs: [],
+        runs: searches.length,
       };
     } finally {
       clearTimeout(timer);
@@ -296,8 +204,9 @@ export async function discoverJobs(
   const results = await Promise.all(selected.map(runSource));
   const deduped = dedupeJobs(results.flatMap((result) => result.jobs));
   const sources = results.map((result) => result.status);
-  for (const status of sources) {
-    const line = `[jobs/discover] source=${status.source} status=${status.status} count=${status.count} duration_ms=${status.duration_ms ?? 0}${status.error ? ` error=${status.error}` : ''}`;
+  for (const { status, runs } of results) {
+    const skipped = status.skippedQueries?.length ?? 0;
+    const line = `[jobs/discover] source=${status.source} status=${status.status} count=${status.count} runs=${runs} skipped=${skipped} duration_ms=${status.duration_ms ?? 0}${status.error ? ` error=${status.error}` : ''}`;
     if (status.status === 'ok') console.log(line);
     else console.warn(line);
   }

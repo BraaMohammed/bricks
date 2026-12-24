@@ -50,10 +50,18 @@ describe('discover sends every role in the query to the sources', () => {
   it('searches OR alternatives wherever they appear in the query', async () => {
     const cases: Array<[string, string[]]> = [
       ['typescript AND ("ai engineer" OR "gtm engineer")', ['typescript ai engineer', 'typescript gtm engineer']],
-      ['"ai engineer" AND (agents OR llm) AND (emea OR mena)', ['ai engineer agents', 'ai engineer llm']],
+      [
+        '"ai engineer" AND (agents OR llm) AND (emea OR mena)',
+        ['ai engineer agents emea', 'ai engineer llm emea', 'ai engineer agents mena', 'ai engineer llm mena'],
+      ],
       [
         '("full stack" OR fullstack) AND (typescript OR node) AND (remote OR emea)',
-        ['full stack typescript', 'fullstack typescript remote', 'full stack node', 'fullstack typescript emea'],
+        [
+          'full stack typescript remote',
+          'fullstack typescript remote',
+          'full stack typescript emea',
+          'full stack node remote',
+        ],
       ],
     ];
     for (const [query, expected] of cases) {
@@ -119,7 +127,8 @@ describe('discover keeps lane searches bounded and fair', () => {
     );
     assert.deepEqual(requests.map(sentQuery), ['one', 'two', 'three', 'four']);
     assert.equal(result.sources[0].status, 'ok');
-    assert.match(result.sources[0].error ?? '', /skipped: five, six/);
+    assert.deepEqual(result.sources[0].skippedQueries, ['five', 'six']);
+    assert.match(result.sources[0].error ?? '', /maxQueries 4/);
   });
 
   it('splits a per-job-billed limit across lanes and keeps the lanes that worked', async () => {
@@ -133,7 +142,7 @@ describe('discover keeps lane searches bounded and fair', () => {
     );
     assert.deepEqual(
       requests.map((request) => (request.body as { maxItems: number }).maxItems),
-      [4, 4, 4],
+      [4, 3, 3],
     );
     assert.deepEqual(
       result.jobs.map((job) => job.title),
@@ -164,7 +173,11 @@ describe('discover keeps lane searches bounded and fair', () => {
       'machine-learning-engineer',
       'operations-manager',
     ]);
-    assert.equal(result.sources[0].queries, undefined);
+    assert.deepEqual(result.sources[0].queries, [
+      'full-stack-engineer',
+      'machine-learning-engineer',
+      'operations-manager',
+    ]);
   });
 });
 
@@ -185,5 +198,54 @@ describe('discover respects the Exa rate limit', () => {
     );
     assert.equal(requests.length, 30);
     assert.equal(peak, 10);
+  });
+});
+
+describe('discover never loses part of a query without saying so', () => {
+  const six = 'one OR two OR three OR four OR five OR six';
+
+  it('still lists what was sent and skipped when every search fails', async () => {
+    const { result } = await discover({ query: six, sources: ['himalayas'] }, () => json({}, 500));
+    const [status] = result.sources;
+    assert.equal(status.status, 'error');
+    assert.deepEqual(status.queries, ['one', 'two', 'three', 'four']);
+    assert.deepEqual(status.skippedQueries, ['five', 'six']);
+    assert.match(status.error ?? '', /^maxQueries 4/);
+  });
+
+  it('says when a query has more OR combinations than it can expand', async () => {
+    const query = Array.from({ length: 101 }, (_, index) => `role${index}`).join(' OR ');
+    const { result } = await discover({ query, sources: ['himalayas'] }, () => json({ jobs: [] }));
+    assert.match(result.sources[0].error ?? '', /more than 100 OR combinations/);
+  });
+
+  it('never asks a per-job-billed source for more jobs than limitPerSource', async () => {
+    const { result, requests } = await discover(
+      { query: 'alpha OR beta OR gamma', sources: ['linkedin'], limitPerSource: 1 },
+      () => json([]),
+      { APIFY_API_KEY: 'apify-token' },
+    );
+    assert.deepEqual(requests.map((request) => (request.body as { maxItems: number }).maxItems), [1]);
+    assert.deepEqual(result.sources[0].skippedQueries, ['beta', 'gamma']);
+    assert.match(result.sources[0].error ?? '', /limitPerSource 1/);
+  });
+
+  it('holds Wellfound roles to maxQueries', async () => {
+    const { result, requests } = await discover(
+      { query: '"full stack" OR "ai agent" OR revops', sources: ['wellfound'], maxQueries: 1 },
+      () => json([]),
+      { APIFY_API_KEY: 'apify-token' },
+    );
+    assert.deepEqual((requests[0].body as { roles: string[] }).roles, ['full-stack-engineer']);
+    assert.deepEqual(result.sources[0].skippedQueries, ['machine-learning-engineer', 'operations-manager']);
+  });
+
+  it('reports the words ATS was really sent', async () => {
+    const { result } = await discover(
+      { query: 'react', sources: ['ats'], remote: true },
+      () => json({ results: [] }),
+      { EXA_API_KEY: 'exa-key' },
+    );
+    assert.deepEqual(result.sources[0].queries, ['react remote']);
   });
 });

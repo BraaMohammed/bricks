@@ -19,21 +19,47 @@ const WORLDWIDE = new Set(['anywhere', 'global', 'worldwide']);
 /** Multi-country areas that country and city lookups ignore or misread. */
 const REGIONS = new Set([
   ...WORLDWIDE,
-  'africa', 'amer', 'americas', 'anz', 'apac', 'asia', 'benelux', 'dach', 'emea', 'eu', 'europe',
-  'european union', 'gcc', 'latam', 'latin america', 'mena', 'middle east', 'nordics',
-  'north america', 'oceania', 'remote', 'south america',
+  'africa', 'amer', 'americas', 'anz', 'apac', 'asia', 'balkans', 'baltics', 'benelux',
+  'caribbean', 'cee', 'central america', 'central asia', 'central europe', 'dach', 'east africa',
+  'east asia', 'eastern europe', 'eea', 'emea', 'eu', 'europe', 'european union', 'gcc', 'iberia',
+  'latam', 'latin america', 'mea', 'mena', 'middle east', 'nordics', 'north africa',
+  'north america', 'northern europe', 'oceania', 'remote', 'scandinavia', 'south america',
+  'south asia', 'south east asia', 'southeast asia', 'southern europe', 'west africa',
+  'western europe',
 ]);
 
 /** Intl region codes that are not countries. */
 const NOT_COUNTRIES = new Set(['EU', 'EZ', 'QO', 'UN', 'XA', 'XB', 'ZZ']);
 
-const NAME_ALIASES: Record<string, string> = {
-  'czech republic': 'CZ',
-  turkey: 'TR',
-  uae: 'AE',
-  'united states of america': 'US',
-  usa: 'US',
-};
+/** Spellings `Intl` does not use, keyed like `nameKey` output. */
+const NAME_ALIASES = new Map([
+  ['britain', 'GB'],
+  ['burma', 'MM'],
+  ['czech republic', 'CZ'],
+  ['great britain', 'GB'],
+  ['holland', 'NL'],
+  ['ivory coast', 'CI'],
+  ['palestine', 'PS'],
+  ['turkey', 'TR'],
+  ['uae', 'AE'],
+  ['uk', 'GB'],
+  ['united states of america', 'US'],
+  ['us', 'US'],
+  ['usa', 'US'],
+]);
+
+/** One spelling for names that differ only in punctuation or filler words. */
+function nameKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\./g, '')
+    .replace(/\([^)]*\)| sar china$/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^the /, '')
+    .replace(/\bsaint /g, 'st ')
+    .replace(/ and /g, ' & ');
+}
 
 const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
 
@@ -55,21 +81,22 @@ function codeForName(name: string): string | undefined {
       for (const second of letters) {
         const country = countryForCode(first + second);
         if (country?.code === first + second) {
-          codesByName.set(country.name.toLowerCase(), country.code);
+          codesByName.set(nameKey(country.name), country.code);
         }
       }
     }
   }
-  return NAME_ALIASES[name] ?? codesByName.get(name);
+  return NAME_ALIASES.get(name) ?? codesByName.get(name);
 }
 
 export function parseLocation(raw: string): JobLocation {
   const requested = raw.trim();
-  const key = requested.toLowerCase().replace(/\s+/g, ' ');
+  const key = nameKey(requested);
   if (REGIONS.has(key)) return { requested, kind: 'region' };
 
-  const isCode = /^[a-z]{2}$/.test(key);
-  const code = isCode ? key.toUpperCase() : codeForName(key);
+  // Only a bare two-letter entry is a code: "L.A." is not Laos.
+  const isCode = /^[a-z]{2}$/i.test(requested);
+  const code = isCode ? requested.toUpperCase() : codeForName(key);
   const country = code ? countryForCode(code) : null;
   if (!country) return { requested, kind: 'place' };
   return {

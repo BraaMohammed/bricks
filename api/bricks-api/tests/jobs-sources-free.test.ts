@@ -108,7 +108,7 @@ describe('himalayas source adapter', () => {
 
   it('applies the location it is given and keeps undated jobs mapped', async () => {
     const { fetchFn, requests } = routedFetch(() => json(payload));
-    const countryCtx = makeContext({ query: 'react', remote: true }, fetchFn, {}, { locations: ['EG'] });
+    const countryCtx = makeContext({ query: 'react', remote: true }, fetchFn, {}, { locationFilters: ['EG'] });
     const countryOutcome = await himalayasSource.run(countryCtx);
     const url = new URL(requests[0].url);
     assert.equal(url.searchParams.get('country'), 'EG');
@@ -264,7 +264,7 @@ describe('workable source adapter', () => {
     const firstUrl = new URL(requests[0].url);
     const secondUrl = new URL(requests[1].url);
     const thirdUrl = new URL(requests[2].url);
-    assert.equal(firstUrl.searchParams.get('query'), 'full stack typescript');
+    assert.equal(firstUrl.searchParams.get('query'), 'full stack typescript remote');
     assert.equal(firstUrl.searchParams.get('workplace'), 'remote');
     assert.equal(firstUrl.searchParams.has('pageToken'), false);
     assert.equal(secondUrl.searchParams.get('pageToken'), 'page-2');

@@ -5,10 +5,13 @@ import { parseLocation } from '../lib/jobs/location';
 import type { PostedWithin } from '../lib/jobs/types';
 import { linkedinSource } from '../lib/jobs/sources/linkedin';
 import { inferWellfoundRoles, wellfoundSource } from '../lib/jobs/sources/wellfound';
+import { parseQuery } from '../lib/jobs/query';
 import { indeedSource } from '../lib/jobs/sources/indeed';
 import { ycSource } from '../lib/jobs/sources/yc';
 import { json } from './provider-test-helpers';
 import { NOW, expectNoSnippet, makeContext, routedFetch } from './jobs-source-test-helpers';
+
+const rolesFor = (query: string): string[] => wellfoundSource.terms!(parseQuery(query));
 
 describe('linkedin source adapter (Apify)', () => {
   const items = [
@@ -65,7 +68,7 @@ describe('linkedin source adapter (Apify)', () => {
       { query: 'react node', postedWithin: '3d', remote: true, limitPerSource: 12 },
       fetchFn,
       { APIFY_API_TOKEN: 'apify-token' },
-      { locations: ['EG'] },
+      { locationFilters: ['EG'] },
     );
     const outcome = await linkedinSource.run(ctx);
     assert.equal(requests.length, 1);
@@ -219,6 +222,7 @@ describe('wellfound source adapter (Apify)', () => {
       { query: 'react "full stack" AND NOT java', remote: true, limitPerSource: 7 },
       fetchFn,
       { APIFY_API_TOKEN: 'apify-token' },
+      { queries: rolesFor('react "full stack" AND NOT java') },
     );
     const outcome = await wellfoundSource.run(ctx);
     assert.equal(requests.length, 1);
@@ -273,7 +277,12 @@ describe('wellfound source adapter (Apify)', () => {
     ];
     for (const [query, expectedRoles] of cases) {
       const { fetchFn, requests } = routedFetch(() => json([]));
-      const ctx = makeContext({ query }, fetchFn, { APIFY_API_KEY: 'apify-token' });
+      const ctx = makeContext(
+        { query },
+        fetchFn,
+        { APIFY_API_KEY: 'apify-token' },
+        { queries: rolesFor(query) },
+      );
       await wellfoundSource.run(ctx);
       assert.equal(requests.length, 1);
       const body = requests[0].body as Record<string, unknown>;
@@ -327,7 +336,7 @@ describe('indeed source adapter (Apify)', () => {
       { query: 'full stack', postedWithin: '7d', remote: true, limitPerSource: 5 },
       fetchFn,
       { APIFY_API_TOKEN: 'apify-token' },
-      { locations: ['eg'] },
+      { locationFilters: ['eg'] },
     );
     const outcome = await indeedSource.run(ctx);
     assert.equal(requests.length, 1);

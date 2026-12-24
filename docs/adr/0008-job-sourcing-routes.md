@@ -25,7 +25,7 @@ maxQueries? }`.
   boolean filter (over title, description, company, and location text with HTML
   stripped) is the source of truth for what is returned.
 - `maxQueries` caps the searches per source (default 4, clamped `1..20`); their
-  results are interleaved and skipped searches are named in the source status.
+  results are interleaved and skipped searches are listed in the source status.
 - `postedWithin` is `24h|3d|7d|2w|1m|any`, default `7d`. It is applied natively
   per source where the source supports it and enforced locally; undated results
   are dropped while an active window is set.
@@ -45,7 +45,7 @@ maxQueries? }`.
   ignored it. Not done: expanding region names into country lists; a caller can
   send the countries.
 - Response: `{ jobs: NormalizedJob[], count, sources: [{ source, count, status,
-  queries?, locations?, error?, duration_ms? }] }`. `status` is `ok`, `error`
+  queries?, skippedQueries?, locations?, error?, duration_ms? }] }`. `status` is `ok`, `error`
   (partial failure, still HTTP `200`), `not_configured` (missing key for a named
   source), or `skipped` (no requested location usable). Sources run
   concurrently with a per-source timeout (90s default), so one failing source

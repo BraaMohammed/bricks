@@ -118,28 +118,30 @@ export function validateDiscoverRequest(body: unknown): DiscoverValidationResult
     maxQueries = Math.min(MAX_MAX_QUERIES, Math.max(1, Math.floor(rawMax)));
   }
 
-  const locations: string[] = [];
-  if (record.locations !== undefined) {
-    const rawLocations = record.locations;
-    if (!Array.isArray(rawLocations) || rawLocations.length > MAX_LOCATIONS) {
-      return { ok: false, error: `locations must be an array of at most ${MAX_LOCATIONS} names` };
-    }
-    for (const entry of rawLocations) {
-      if (typeof entry !== 'string' || !entry.trim() || entry.length > MAX_LOCATION_LENGTH) {
-        return { ok: false, error: 'locations must contain only non-empty names' };
-      }
-      locations.push(entry.trim());
-    }
+  const rawLocations = record.locations ?? [];
+  if (!Array.isArray(rawLocations)) {
+    return { ok: false, error: 'locations must be an array of names' };
   }
-  // `country` is the older single-value form of `locations`.
-  if (record.country !== undefined) {
-    if (typeof record.country !== 'string') {
-      return { ok: false, error: 'country must be a string' };
+  if (record.country !== undefined && typeof record.country !== 'string') {
+    return { ok: false, error: 'country must be a string' };
+  }
+  // `country` is the older single-value form of `locations`, with the same limits.
+  const country = record.country?.trim();
+  const names: unknown[] = country ? [...rawLocations, country] : rawLocations;
+  if (names.length > MAX_LOCATIONS) {
+    return { ok: false, error: `locations and country take at most ${MAX_LOCATIONS} names` };
+  }
+  const locations = new Map<string, string>();
+  for (const entry of names) {
+    const name = typeof entry === 'string' ? entry.replace(/\s+/g, ' ').trim() : '';
+    if (!name || name.length > MAX_LOCATION_LENGTH) {
+      return {
+        ok: false,
+        error: `locations must be non-empty names of at most ${MAX_LOCATION_LENGTH} characters`,
+      };
     }
-    const trimmed = record.country.trim();
-    if (trimmed && !locations.some((name) => name.toLowerCase() === trimmed.toLowerCase())) {
-      locations.push(trimmed);
-    }
+    const key = name.toLowerCase();
+    if (!locations.has(key)) locations.set(key, name);
   }
 
   return {
@@ -150,7 +152,7 @@ export function validateDiscoverRequest(body: unknown): DiscoverValidationResult
       sources,
       limitPerSource,
       remote,
-      locations,
+      locations: [...locations.values()],
       maxQueries,
     },
   };

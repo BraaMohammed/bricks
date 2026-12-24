@@ -143,7 +143,7 @@ describe('jobs boolean query parser', () => {
       ['(gtm OR ai) AND (ts OR py)', ['gtm ts', 'ai ts', 'gtm py', 'ai py']],
       ['-java AND ("gtm engineer" OR sales)', ['gtm engineer', 'sales']],
       ['full stack remote', ['full stack remote']],
-      ['-(java OR php)', []],
+      ['-(java OR php)', ['jobs']],
     ];
     for (const [query, expected] of cases) {
       assert.deepEqual(nativeRecallQueries(query), expected, query);
@@ -151,7 +151,7 @@ describe('jobs boolean query parser', () => {
   });
 
   it('fills the word budget in the client order and never cuts a phrase', () => {
-    assert.deepEqual(nativeRecallQueries('"full stack developer" AND (react OR vue)'), ['full stack developer']);
+    assert.deepEqual(nativeRecallQueries('"gtm engineer" AND typescript AND python'), ['gtm engineer typescript']);
     assert.deepEqual(nativeRecallQueries('"senior full stack developer"'), ['senior full stack developer']);
     assert.deepEqual(nativeRecallQueries('"gtm engineer" AND "ai agents" AND b2b'), ['gtm engineer b2b']);
     assert.deepEqual(nativeRecallQueries('"full stack"', 5), ['full stack']);
@@ -162,6 +162,33 @@ describe('jobs boolean query parser', () => {
     const lanes = recallLanes(`(${roles}) ${'remote '.repeat(2_000)}`);
     assert.equal(lanes.length, 100);
     assert.ok(lanes.every((lane) => lane.length <= 32), `longest lane: ${lanes[0].length}`);
+  });
+
+  it('keeps every OR alternative even when the other terms fill the word budget', () => {
+    assert.deepEqual(nativeRecallQueries('"senior software engineer" AND (python OR rust)'), [
+      'senior software engineer python',
+      'senior software engineer rust',
+    ]);
+    assert.deepEqual(nativeRecallQueries('nurse AND icu AND night AND (london OR manchester)'), [
+      'nurse icu london',
+      'nurse icu manchester',
+    ]);
+  });
+
+  it('searches the other side of an OR whose alternative is only a negation', () => {
+    assert.deepEqual(nativeRecallQueries('developer AND (python OR NOT java)'), ['developer python', 'developer']);
+    assert.deepEqual(nativeRecallQueries('-java'), ['jobs']);
+  });
+
+  it('counts a repeated word once', () => {
+    assert.deepEqual(nativeRecallQueries('"sales manager" AND (manager OR director)'), [
+      'sales manager',
+      'sales manager director',
+    ]);
+    assert.deepEqual(nativeRecallQueries('react AND (react OR vue) AND typescript'), [
+      'react typescript',
+      'react vue typescript',
+    ]);
   });
 
   it('throws a QuerySyntaxError from simplifiedQuery on invalid input', () => {

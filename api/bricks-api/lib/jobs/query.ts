@@ -363,7 +363,7 @@ export function simplifiedQuery(query: string | QueryNode): string {
 }
 
 /** Bound what a long query can expand into: OR combinations, and words kept in each. */
-const MAX_EXPANDED_LANES = 100;
+export const MAX_EXPANDED_LANES = 100;
 const MAX_LANE_TERMS = 32;
 
 /** Pairs ordered by combined position, so every item of both lists appears early. */
@@ -382,43 +382,80 @@ export function diagonalProduct<A, B>(
   return pairs;
 }
 
-function expandLanes(node: QueryNode): string[][] {
+/** One required term of a lane; `branch` marks the first word of an OR alternative. */
+interface LaneTerm {
+  value: string;
+  branch: boolean;
+}
+
+/** Cuts a long lane, keeping the words that set it apart from the other lanes. */
+function trimLane(lane: LaneTerm[]): LaneTerm[] {
+  if (lane.length <= MAX_LANE_TERMS) return lane;
+  const ranked = [...lane.filter((term) => term.branch), ...lane.filter((term) => !term.branch)];
+  const keep = new Set(ranked.slice(0, MAX_LANE_TERMS));
+  return lane.filter((term) => keep.has(term));
+}
+
+const markBranch = ([first, ...rest]: LaneTerm[]): LaneTerm[] =>
+  first ? [{ ...first, branch: true }, ...rest] : [];
+
+function expandLanes(node: QueryNode): LaneTerm[][] {
   switch (node.type) {
     case 'term':
     case 'phrase':
-      return [[node.value]];
+      return [[{ value: node.value, branch: false }]];
     case 'not':
-      return [];
+      // Nothing to search for, but still an alternative when it is one side of an OR.
+      return [[]];
     case 'or':
-      return [...expandLanes(node.left), ...expandLanes(node.right)].slice(0, MAX_EXPANDED_LANES);
-    case 'and': {
-      const left = expandLanes(node.left);
-      const right = expandLanes(node.right);
-      if (left.length === 0) return right;
-      if (right.length === 0) return left;
-      return diagonalProduct(left, right, MAX_EXPANDED_LANES).map(([a, b]) =>
-        [...a, ...b].slice(0, MAX_LANE_TERMS),
-      );
-    }
+      return [...expandLanes(node.left), ...expandLanes(node.right)]
+        .slice(0, MAX_EXPANDED_LANES)
+        .map(markBranch);
+    case 'and':
+      return diagonalProduct(
+        expandLanes(node.left),
+        expandLanes(node.right),
+        MAX_EXPANDED_LANES,
+      ).map(([a, b]) => trimLane([...a, ...b]));
   }
 }
 
 /** Every positive term of each search lane: one lane per combination of OR alternatives. */
 export function recallLanes(query: string | QueryNode): string[][] {
-  return expandLanes(ensureAst(query));
+  return expandLanes(ensureAst(query)).map((lane) => lane.map((term) => term.value));
 }
 
-/** Fills the word budget in the client's own order, never cutting a phrase. */
-function renderLane(lane: readonly string[], maxWords: number): string {
-  const kept: string[] = [];
-  let budget = maxWords;
-  for (const term of lane) {
-    const size = term.split(' ').length;
-    if (size > budget && kept.length > 0) continue;
-    kept.push(term);
-    budget -= size;
+function countLanes(node: QueryNode): number {
+  if (node.type === 'or') return countLanes(node.left) + countLanes(node.right);
+  if (node.type === 'and') return countLanes(node.left) * countLanes(node.right);
+  return 1;
+}
+
+/** True when some OR combinations of the query are left out of its lanes. */
+export function exceedsExpansionLimit(query: QueryNode): boolean {
+  return countLanes(query) > MAX_EXPANDED_LANES;
+}
+
+/**
+ * Renders a lane as search words. The first plain term and the first word of
+ * every OR alternative go in even past the budget (up to twice it); other terms
+ * fill what is left in the client's order. Repeated words count once and phrases
+ * are never cut. The local filter enforces whatever is left out.
+ */
+function renderLane(lane: readonly LaneTerm[], maxWords: number): string {
+  const anchor = lane.find((term) => !term.branch);
+  const essential = (term: LaneTerm): boolean => term.branch || term === anchor;
+  const kept = new Set<LaneTerm>();
+  const words = new Set<string>();
+  for (const term of [...lane.filter(essential), ...lane.filter((t) => !essential(t))]) {
+    const added = term.value.split(' ').filter((word) => !words.has(word));
+    const budget = essential(term) ? maxWords * 2 : maxWords;
+    if (words.size > 0 && words.size + added.length > budget) continue;
+    for (const word of added) words.add(word);
+    kept.add(term);
   }
-  return kept.join(' ');
+  const ordered = lane.filter((term) => kept.has(term)).flatMap((term) => term.value.split(' '));
+  return [...new Set(ordered)].join(' ');
 }
 
 /**
@@ -428,6 +465,8 @@ function renderLane(lane: readonly string[], maxWords: number): string {
  * boolean filter still runs locally after recall.
  */
 export function nativeRecallQueries(query: string | QueryNode, maxWords = 3): string[] {
-  const rendered = recallLanes(query).map((lane) => renderLane(lane, maxWords));
+  const rendered = expandLanes(ensureAst(query)).map(
+    (lane) => renderLane(lane, maxWords) || 'jobs',
+  );
   return [...new Set(rendered)];
 }

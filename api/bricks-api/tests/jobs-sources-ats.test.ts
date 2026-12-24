@@ -48,6 +48,7 @@ describe('ats source adapter (Exa Search)', () => {
       { query: 'react', remote: true, limitPerSource: 20 },
       fetchFn,
       { EXA_API_KEY: 'exa-secret-key' },
+      { queries: ['react remote'] },
     );
     const outcome = await atsSource.run(ctx);
 

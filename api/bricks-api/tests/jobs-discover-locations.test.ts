@@ -158,7 +158,7 @@ describe('discover follows the locations the client asks for', () => {
       { q: 'alpha', country: 'DE' },
       { q: 'gamma', country: 'EG' },
     ]);
-    assert.match(result.sources[0].error ?? '', /skipped: beta \[DE\], gamma \[DE\]/);
+    assert.deepEqual(result.sources[0].skippedQueries, ['beta [DE]', 'gamma [DE]']);
   });
 
   it('rejects malformed locations and maxQueries', async () => {
@@ -193,5 +193,68 @@ describe('parseLocation', () => {
       const location = parseLocation(input);
       assert.deepEqual([location.kind, location.countryCode], [kind, countryCode], input);
     }
+  });
+});
+
+describe('discover reads client locations safely', () => {
+  it('treats inherited object keys as ordinary places', async () => {
+    const { result } = await discover({
+      query: 'react',
+      sources: ['himalayas'],
+      locations: ['constructor', '__proto__'],
+    });
+    assert.equal(result.sources[0].status, 'ok');
+    assert.equal(parseLocation('toString').kind, 'place');
+  });
+
+  it('reads common country spellings and region names', () => {
+    const countries: Array<[string, string]> = [
+      ['Hong Kong', 'HK'],
+      ['The Netherlands', 'NL'],
+      ['Holland', 'NL'],
+      ['Great Britain', 'GB'],
+      ['U.S.', 'US'],
+      ['U.K.', 'GB'],
+      ['Bosnia and Herzegovina', 'BA'],
+      ['Saint Lucia', 'LC'],
+      ['Ivory Coast', 'CI'],
+      ['Myanmar', 'MM'],
+      ['South Africa', 'ZA'],
+    ];
+    for (const [input, code] of countries) {
+      assert.equal(parseLocation(input).countryCode, code, input);
+    }
+    for (const input of ['Western Europe', 'Scandinavia', 'Southeast Asia', 'EEA', 'the EU']) {
+      assert.equal(parseLocation(input).kind, 'region', input);
+    }
+  });
+
+  it('holds country to the same limits as locations', async () => {
+    const handler = createDiscoverJobsHandler({ env: KEYS, now: NOW });
+    for (const extra of [
+      { country: 'x'.repeat(101) },
+      { locations: Array.from({ length: 10 }, (_, index) => `place ${index}`), country: 'Peru' },
+    ]) {
+      const { response } = await postJson(handler, { query: 'react', ...extra });
+      assert.equal(response.status, 400, JSON.stringify(extra).slice(0, 80));
+    }
+  });
+
+  it('searches a location once however it is capitalised or spaced', async () => {
+    const { requests } = await discover(
+      { query: 'react', sources: ['linkedin'], locations: ['New  York', 'new york'], country: 'NEW YORK' },
+      () => json([]),
+    );
+    assert.deepEqual(requests.map((request) => sentBody(request).location), ['New York']);
+  });
+
+  it('keeps client line breaks out of status messages', async () => {
+    const { result } = await discover({
+      query: 'react',
+      sources: ['indeed'],
+      locations: ['x\n[jobs/discover] status=ok'],
+    });
+    assert.equal(result.sources[0].status, 'skipped');
+    assert.doesNotMatch(result.sources[0].error ?? '', /\n/);
   });
 });

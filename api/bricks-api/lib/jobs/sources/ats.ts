@@ -1,6 +1,7 @@
 import type { NormalizedJob } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asRecord, asString, errorMessage, fetchJsonOrThrow } from '../http';
+import { keywordTerms } from '../source';
 import { postedWithinStartIso, toIsoDate } from '../date';
 import { cleanAtsApplyUrl } from '../url';
 import { resolveAtsDomainGroups, resolveAtsResultsPerGroup } from '../ats-domains';
@@ -63,7 +64,8 @@ function mapAtsResult(raw: Record<string, unknown>, now: Date): NormalizedJob | 
 
 export const atsSource: JobSourceAdapter = {
   id: 'ats',
-  recallWords: 4,
+  terms: keywordTerms(4),
+  remoteAsWord: true,
   locate: () => 'keyword',
   // Ten domain groups per run; Exa allows 10 to 25 searches a second.
   sequentialQueries: true,
@@ -74,7 +76,7 @@ export const atsSource: JobSourceAdapter = {
     const groups = resolveAtsDomainGroups(ctx.env);
     const numResults = resolveAtsResultsPerGroup(ctx.env);
     const startPublishedDate = postedWithinStartIso(ctx.request.postedWithin, ctx.now);
-    const query = [ctx.recallQuery, ctx.request.remote ? 'remote' : null].filter(Boolean).join(' ');
+    const [query] = ctx.queries;
 
     const settled = await Promise.allSettled(
       groups.map(async (group) => {

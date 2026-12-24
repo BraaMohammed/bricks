@@ -239,18 +239,24 @@ Request body:
   is `NOT` > `AND` > `OR`. Invalid syntax returns `400`. The local boolean filter
   over job text (HTML stripped) is the source of truth for returned results.
 - Keyword sources take only a few words (3; `ats` 4), so each combination of
-  `OR` alternatives becomes its own search, varying the earlier groups first.
-  Words are taken left to right, so put what matters first:
-  `("gtm engineer" OR "ai agents") AND (typescript OR python)`.
+  `OR` alternatives becomes its own search, varying the earlier groups first (at
+  most 100 combinations). Every search carries the first word of each
+  alternative and the first required term, even a little past the budget; other
+  terms fill what is left, left to right, so put what matters first:
+  `("gtm engineer" OR "ai agents") AND (typescript OR python)`. Terms that do not
+  fit are still enforced by the local filter.
 - `maxQueries`: searches per source, default `4`, clamped `1..20`. Each search
-  can be a paid call (`ats` costs one full run per search; `linkedin`, `indeed`
-  and `yc` share `limitPerSource` between searches but pay a run fee for each;
-  `wellfound` and `social` always run once). Source status `queries` lists what
-  was sent and `error` names what was skipped or failed.
+  can be a paid call: `ats` costs one full run per search. `linkedin`, `indeed`
+  and `yc` share `limitPerSource` between their searches (never more searches
+  than jobs) but pay a run fee for each. `wellfound` runs once with at most
+  `maxQueries` roles inferred from the query, and `social` runs once. Source
+  status `queries` lists what was sent, `skippedQueries` what was left out, and
+  `error` says why.
 - `locations`: up to 10 countries, regions or cities in your own words. They
   shape the search only; results are never required to mention them. Nothing is
   added when you send none, and `remote` does not imply worldwide. `country` is
-  the older single-value form.
+  the older single-value form and counts toward the 10. Two bare letters are
+  read as an ISO country code (`CA` is Canada, `LA` is Laos).
 
   | Source | Country | Region (`EMEA`, `Europe`) | City or state |
   | --- | --- | --- | --- |

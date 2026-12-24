@@ -727,16 +727,21 @@ Invariant:
 - **Client-set search fan-out.** `/api/jobs/discover` splits a query's `OR`
   alternatives and requested locations into separate searches, at most
   `maxQueries` per source (default 4, clamp 1..20); searches over the cap are
-  named in the source's status, not dropped silently. Expansion is bounded to
-  100 `OR` combinations of 32 words each before any provider call. One request
-  can therefore cost `maxQueries` times one search: up to 20 actor runs each on
+  listed in the source status (`skippedQueries`), and a query with more than 100
+  `OR` combinations is noted there, not dropped silently. Expansion is bounded to
+  100 combinations of 32 terms each before any provider call. One request can
+  therefore cost `maxQueries` times one search: up to 20 actor runs each on
   `linkedin`, `indeed`, `yc`, and up to 20 ATS rounds (200 Exa searches with the
-  default 10 groups). `wellfound` and `social` run once per request. On sources
-  billed per job the runs split `limitPerSource` (rounded up), so billed jobs do
-  not multiply, but per-run fees do. ATS searches run one at a time to stay
-  within Exa's per-second rate limit; other sources' searches run concurrently.
-- **Client location strings.** `locations` (at most 10 names of 100 characters)
-  and the older `country` field come from the same caller that supplies `query`.
+  default 10 groups). `wellfound` (at most `maxQueries` roles) and `social` run
+  once per request. On sources billed per job the runs split `limitPerSource`
+  exactly and never outnumber it, so a request asks for no more than
+  `limitPerSource` jobs from each, but per-run fees multiply. ATS searches run
+  one at a time to stay within Exa's per-second rate limit; other sources'
+  searches run concurrently.
+- **Client location strings.** `locations` and the older `country` field (at most
+  10 names of 100 characters together, whitespace collapsed) come from the same
+  caller that supplies `query`. Status and log text built from them is stripped
+  of control characters, redacted and bounded like other source errors.
   They reach providers only as URL query parameters, JSON actor input fields,
   search words, or a line of the `social` prompt; they never select a host,
   path, actor, or credential, and are never added to the local boolean filter.

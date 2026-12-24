@@ -106,6 +106,21 @@ forget to restore them. If you must test a live `not_configured`, start a
 second dev server with env overrides for that process only (same port or an
 isolated port) and never write secret values to evidence.
 
+### Query lanes and locations (free)
+
+Save both responses, then check `sources[].queries`, `skippedQueries`, and
+`locations` in each:
+
+```powershell
+$lanes = '{"query":"\"data analyst\" OR \"product designer\"","postedWithin":"1m"}'
+curl.exe -s -H "Origin: http://localhost:8080" -X POST http://localhost:3000/api/jobs/discover -H "Content-Type: application/json" -d $lanes | Tee-Object "$env:EVIDENCE_DIR\discover-lanes.json"
+$places = '{"query":"developer","postedWithin":"1m","locations":["Germany","EMEA","Berlin"],"maxQueries":2}'
+curl.exe -s -H "Origin: http://localhost:8080" -X POST http://localhost:3000/api/jobs/discover -H "Content-Type: application/json" -d $places | Tee-Object "$env:EVIDENCE_DIR\discover-locations.json"
+```
+
+The second request must report one location as `skipped` and fill
+`skippedQueries`.
+
 ## Scenario 2 — Company resolution
 
 Send `POST /api/jobs/company` for these cases and save one response file each:
@@ -164,7 +179,9 @@ cost cap.** The budget for the post-implementation smoke is roughly
 `$0.12–0.15` total: Exa `ats` ~`$0.07` (10 domain groups), Exa Agent `social`
 ~`$0.012`, and one capped run each of Apify `linkedin`, `wellfound`, `indeed`,
 `yc` ~`$0.04`. Check `EXA_API_KEY` and `APIFY_API_TOKEN`/`APIFY_API_KEY`
-presence only; never log values.
+presence only; never log values. That budget assumes one search per source: keep
+the smoke query free of `OR` and use at most one location, or set
+`"maxQueries":1`. Budget any fan-out check separately.
 
 Run each source separately with `limitPerSource` small (for example `5`) so a
 failure does not re-spend other sources:
