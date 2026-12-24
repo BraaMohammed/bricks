@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type {
   DiscoverJobsRequest,
   DiscoverJobsResponse,
@@ -53,18 +54,23 @@ function interleave<T>(lists: readonly T[][]): T[] {
   return merged;
 }
 
-/** Runs the searches one after another, starting none once the source is aborted. */
-async function settleOneByOne(
+/** Runs the searches one at a time, starts spaced apart, none once the source is aborted. */
+async function settleSpaced(
   searches: readonly Search[],
   run: (search: Search) => Promise<JobSourceOutcome>,
   signal: AbortSignal,
+  spacingMs: number,
 ): Promise<PromiseSettledResult<JobSourceOutcome>[]> {
   const settled: PromiseSettledResult<JobSourceOutcome>[] = [];
+  let nextStart = 0;
   for (const search of searches) {
+    // An abort ends the wait early; the check below then records it.
+    await delay(Math.max(0, nextStart - Date.now()), undefined, { signal }).catch(() => {});
     if (signal.aborted) {
       settled.push({ status: 'rejected', reason: signal.reason });
       continue;
     }
+    nextStart = Date.now() + spacingMs;
     settled.push(...(await Promise.allSettled([run(search)])));
   }
   return settled;
@@ -83,8 +89,8 @@ async function runSearches(
     const request = { ...ctx.request, limitPerSource: limit };
     return adapter.run({ ...ctx, request, queries, locationFilters });
   };
-  const settled = adapter.sequentialQueries
-    ? await settleOneByOne(searches, run, ctx.signal)
+  const settled = adapter.runSpacingMs
+    ? await settleSpaced(searches, run, ctx.signal, adapter.runSpacingMs)
     : await Promise.allSettled(searches.map(run));
 
   const batches: JobSourceOutcome['jobs'][] = [];

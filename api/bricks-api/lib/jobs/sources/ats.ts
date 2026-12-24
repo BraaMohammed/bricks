@@ -67,8 +67,8 @@ export const atsSource: JobSourceAdapter = {
   terms: keywordTerms(4),
   remoteAsWord: true,
   locate: () => 'keyword',
-  // Ten domain groups per run; Exa allows 10 to 25 searches a second.
-  sequentialQueries: true,
+  // Ten domain groups per run, and Exa's starter plan allows ten searches a second.
+  runSpacingMs: 1_100,
   missingConfig: (env) => (asString(env.EXA_API_KEY) ? null : 'EXA_API_KEY is not configured'),
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     const apiKey = asString(ctx.env.EXA_API_KEY);

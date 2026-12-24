@@ -273,6 +273,8 @@ Request body:
   `skipped`, or `default` when `indeed` had to assume `us`). `filter` means the
   value was sent to the source's location field, not that the source understood
   it. A region as a search word narrows poorly; send its countries to filter.
+  Wellfound's region pages are loose too: a live `EMEA` search also returned
+  on-site jobs in San Francisco and India.
 - `postedWithin`: `24h | 3d | 7d | 2w | 1m | any`, default `7d`. Applied
   natively where supported and always enforced locally; undated results are
   dropped while a window is active.

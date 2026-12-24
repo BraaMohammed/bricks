@@ -737,10 +737,12 @@ Invariant:
   once per request. On sources billed per job the runs split `limitPerSource`
   exactly and never outnumber it, so a request asks for no more than
   `limitPerSource` jobs from each, but per-run fees multiply. ATS searches run
-  one at a time, so only one domain-group fan-out is in flight (this bounds
-  concurrency, not request rate); other sources' searches run concurrently. When
+  one at a time and start 1.1s apart, which keeps one request with the default
+  ten groups inside Exa's 10 searches per second (more groups, or other callers of
+  the same key, can still be rate-limited); other sources' searches run
+  concurrently. When
   the request's abort signal fires, in-flight fetches are aborted and no queued
-  search starts (test-covered; not verified against a real client disconnect).
+  search starts (test-covered, and seen on a live `ats` request under Next.js).
 - **Client location strings.** `locations` and the older `country` field (at most
   10 names of 100 characters together, whitespace collapsed and control
   characters removed) come from the same caller that supplies `query`. Source
@@ -820,12 +822,15 @@ Invariant:
     over an earlier empty valid board (RemoFirst resolves to Workable). Total
     paid live smoke spend was about **$0.12** (within the approved
     ~$0.12-0.15 cap); experimental source probing added ~$0.13 earlier.
-  - **Live-verified 2026-12-24** (free sources only): `himalayas` and `workable`
-    with `OR` queries and country, region, and city `locations`, plus the new
-    `400` cases. The new paid-source fan-out and location fields are covered by
-    mocked-boundary tests only and are **needs-validation** live; the `linkedin`,
-    `wellfound`, and `yc` location fields were checked against the actors' public
-    input schemas, not by running them.
+  - **Live-verified 2026-12-24:** `himalayas` and `workable` with `OR` queries and
+    country, region, and city `locations`, plus the new `400` cases; one capped
+    run each of the paid sources with `locations` (Apify $0.054 measured, total
+    about $0.30 at most, inside the approved $0.35). `linkedin` split
+    `limitPerSource` over two runs and was charged for exactly that many jobs.
+    The first `ats` two-search run hit Exa's `429` (10 requests per second),
+    which led to the 1.1s spacing; the rerun with six domain groups was clean.
+    `wellfound` accepts region names but its pages are loose (`EMEA` returned
+    some jobs elsewhere).
   - **Residual/needs-validation:** the `/api/fetch-page` scraper fallback was
     **not run live** (its configured paid providers sit outside the approved
     smoke cap) — covered by mocked-boundary route tests only. YC uses

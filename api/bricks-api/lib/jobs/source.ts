@@ -38,8 +38,11 @@ export interface JobSourceAdapter {
   readonly remoteAsWord?: boolean;
   /** Set when the provider charges per returned job, so lanes share limitPerSource. */
   readonly billsPerJob?: boolean;
-  /** Set when one run already uses the provider's rate limit, so lanes must not overlap. */
-  readonly sequentialQueries?: boolean;
+  /**
+   * Set when one run uses the provider's whole per-second allowance: runs then go
+   * one at a time, their starts this far apart.
+   */
+  readonly runSpacingMs?: number;
   /** Set when one run takes every requested location at once. */
   readonly batchesLocations?: boolean;
   /** Country the source searches when the client names none. */

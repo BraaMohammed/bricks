@@ -182,6 +182,21 @@ describe('discover keeps lane searches bounded and fair', () => {
 });
 
 describe('discover respects the Exa rate limit', () => {
+  it('starts each ATS round at least a second after the last, however fast Exa answers', async () => {
+    const started: number[] = [];
+    await discover(
+      { query: 'alpha OR beta', sources: ['ats'] },
+      () => {
+        started.push(Date.now());
+        return json({ results: [] });
+      },
+      { EXA_API_KEY: 'exa-key' },
+    );
+    assert.equal(started.length, 20);
+    const gap = started[10] - started[0];
+    assert.ok(gap >= 1_000, `second round started ${gap}ms after the first`);
+  });
+
   it('runs ATS lanes one after another so no more than ten searches are in flight', async () => {
     let inFlight = 0;
     let peak = 0;
