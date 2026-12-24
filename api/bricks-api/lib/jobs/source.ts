@@ -13,7 +13,6 @@ export interface JobSearchContext {
   queries: string[];
   /** Values for the source's own location field in this run. */
   locationFilters: string[];
-  positiveTerms: string[];
   now: Date;
   fetchFn: FetchLike;
   env: Env;

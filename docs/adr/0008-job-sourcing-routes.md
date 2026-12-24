@@ -18,14 +18,15 @@ fetches live from public sources and returns the result.
 Request: `{ query, postedWithin?, sources?, limitPerSource?, remote?, locations?,
 maxQueries? }`.
 
-- `query` is required. Grammar (case-insensitive, precedence `NOT` > `AND` >
+- `query` is required, at most 2,000 characters. Grammar (case-insensitive, precedence `NOT` > `AND` >
   `OR`): `AND`, `OR`, `NOT`, `-term`, quoted phrases, parentheses, and implicit
   AND. Invalid syntax returns `400`. Keyword sources receive one short positive
   query per combination of `OR` alternatives, for native recall only; the local
   boolean filter (over title, description, company, and location text with HTML
   stripped) is the source of truth for what is returned.
 - `maxQueries` caps the searches per source (default 4, clamped `1..20`); their
-  results are interleaved and skipped searches are listed in the source status.
+  results are interleaved; the source status lists the first 20 skipped searches
+  and counts them all.
 - `postedWithin` is `24h|3d|7d|2w|1m|any`, default `7d`. It is applied natively
   per source where the source supports it and enforced locally; undated results
   are dropped while an active window is set.

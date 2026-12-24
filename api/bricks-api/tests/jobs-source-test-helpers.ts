@@ -5,7 +5,6 @@ import type { JobSearchContext } from '../lib/jobs/source';
 import {
   nativeRecallQueries,
   parseQuery,
-  positiveQueryTerms,
   simplifiedQuery,
 } from '../lib/jobs/query';
 import { recorded, type RecordedRequest } from './provider-test-helpers';
@@ -47,7 +46,6 @@ export function makeContext(
     simplifiedQuery: simplifiedQuery(ast),
     queries: [nativeRecallQueries(ast)[0]],
     locationFilters: [],
-    positiveTerms: positiveQueryTerms(ast),
     now: NOW,
     fetchFn,
     env,

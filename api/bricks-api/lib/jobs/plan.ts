@@ -1,6 +1,6 @@
 /** Turns a parsed query and the client's locations into the runs one source needs. */
 
-import type { DiscoverJobsRequest, SourceLocation, SourceStatus } from './types';
+import { MAX_LISTED_SKIPPED, type DiscoverJobsRequest, type SourceLocation, type SourceStatus } from './types';
 import type { JobSourceAdapter, LocationUse } from './source';
 import {
   diagonalProduct,
@@ -16,7 +16,11 @@ export interface Search {
   queries: string[];
   locationFilters: string[];
   covers: string[];
+  /** Jobs to ask for in this run. */
+  limit: number;
 }
+
+type PlannedSearch = Omit<Search, 'limit'>;
 
 export interface SearchPlan {
   /** Empty when the source can use none of the requested locations. */
@@ -32,7 +36,7 @@ interface PlacedLocation {
   use: LocationUse;
 }
 
-export function searchLabel({ queries, locationFilters }: Search): string {
+export function searchLabel({ queries, locationFilters }: PlannedSearch): string {
   const words = queries.join(', ');
   return locationFilters.length > 0 ? `${words} [${locationFilters.join(', ')}]` : words;
 }
@@ -40,7 +44,7 @@ export function searchLabel({ queries, locationFilters }: Search): string {
 function reportLocations(
   adapter: JobSourceAdapter,
   placed: readonly PlacedLocation[],
-  searches: readonly Search[],
+  searches: readonly PlannedSearch[],
 ): SourceLocation[] | undefined {
   if (placed.length === 0) {
     return adapter.defaultLocation
@@ -57,26 +61,40 @@ function reportLocations(
   });
 }
 
+/** Keeps the first spelling of each value, ignoring case. */
+function distinct(values: readonly string[]): string[] {
+  const seen = new Map<string, string>();
+  for (const value of values) {
+    const key = value.toLowerCase();
+    if (!seen.has(key)) seen.set(key, value);
+  }
+  return [...seen.values()];
+}
+
 /** Every search the source would need, ordered to cover each role and location early. */
 function allSearches(
   adapter: JobSourceAdapter,
   request: DiscoverJobsRequest,
   batches: readonly string[][],
   usable: readonly PlacedLocation[],
-): Search[] {
+): PlannedSearch[] {
   // Each run gets every location at once, exactly one, or none.
   const groups =
     adapter.batchesLocations || usable.length === 0 ? [usable] : usable.map((entry) => [entry]);
   const remote = adapter.remoteAsWord && request.remote ? ['remote'] : [];
 
-  const searches = new Map<string, Search>();
+  const searches = new Map<string, PlannedSearch>();
   for (const [batch, group] of diagonalProduct(batches, groups)) {
     const keywords = group.flatMap(({ location, use }) =>
       use === 'keyword' ? [location.requested] : [],
     );
-    const queries = batch.map((term) => [term, ...keywords, ...remote].join(' '));
-    const locationFilters = group.flatMap(({ use }) =>
-      use && use !== 'keyword' ? [use.filter] : [],
+    const queries = batch.map((term) => {
+      const said = ` ${term.toLowerCase()} `;
+      const added = keywords.filter((word) => !said.includes(` ${word.toLowerCase()} `));
+      return [term, ...added, ...remote].join(' ');
+    });
+    const locationFilters = distinct(
+      group.flatMap(({ use }) => (use && use !== 'keyword' ? [use.filter] : [])),
     );
     const key = JSON.stringify([queries, locationFilters]);
     const search = searches.get(key) ?? { queries, locationFilters, covers: [] };
@@ -109,7 +127,15 @@ export function planSearches(
   const terms = adapter.terms?.(ast) ?? [simplifiedQuery(ast) || 'jobs'];
   const batches = adapter.batchesTerms ? [terms.slice(0, cap)] : terms.map((term) => [term]);
   const planned = allSearches(adapter, request, batches, usable);
-  const searches = planned.slice(0, cap);
+  const run = planned.slice(0, cap);
+  // Per-job-billed runs share the limit exactly, so together they never exceed it.
+  const searches = run.map((search, index) => ({
+    ...search,
+    limit: adapter.billsPerJob
+      ? Math.floor(request.limitPerSource / run.length) +
+        (index < request.limitPerSource % run.length ? 1 : 0)
+      : request.limitPerSource,
+  }));
   const skippedQueries = [
     ...(adapter.batchesTerms ? terms.slice(cap) : []),
     ...planned.slice(cap).map(searchLabel),
@@ -135,7 +161,9 @@ export function planSearches(
     searches,
     report: {
       ...(adapter.terms ? { queries } : {}),
-      ...(skippedQueries.length > 0 ? { skippedQueries } : {}),
+      ...(skippedQueries.length > 0
+        ? { skippedQueries: skippedQueries.slice(0, MAX_LISTED_SKIPPED) }
+        : {}),
       ...(used ? { locations: used } : {}),
     },
     notes,

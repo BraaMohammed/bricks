@@ -249,3 +249,36 @@ describe('discover never loses part of a query without saying so', () => {
     assert.deepEqual(result.sources[0].queries, ['react remote']);
   });
 });
+
+describe('discover bounds what one request can cost the server', () => {
+  it('rejects a query longer than the limit', async () => {
+    const handler = createDiscoverJobsHandler({ env: {}, now: NOW });
+    const { response } = await postJson(handler, { query: 'x'.repeat(2_001) });
+    assert.equal(response.status, 400);
+  });
+
+  it('lists the first skipped searches and counts them all', async () => {
+    const query = Array.from({ length: 30 }, (_, index) => `role${index}`).join(' OR ');
+    const { result } = await discover({ query, sources: ['himalayas'] }, () => json({ jobs: [] }));
+    assert.equal(result.sources[0].skippedQueries?.length, 20);
+    assert.match(result.sources[0].error ?? '', /skipped searches: 26/);
+  });
+
+  it('starts no queued search once the caller has gone', async () => {
+    const caller = new AbortController();
+    const { fetchFn, requests } = routedFetch(() => {
+      caller.abort();
+      return json({ results: [] });
+    });
+    const handler = createDiscoverJobsHandler({ env: { EXA_API_KEY: 'exa-key' }, now: NOW, fetchFn });
+    await handler(
+      new Request('http://localhost/api/jobs/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: 'alpha OR beta OR gamma', sources: ['ats'] }),
+        signal: caller.signal,
+      }),
+    );
+    assert.equal(requests.length, 10);
+  });
+});

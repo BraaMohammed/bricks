@@ -13,10 +13,12 @@ import {
   MAX_LOCATION_LENGTH,
   MAX_LOCATIONS,
   MAX_MAX_QUERIES,
+  MAX_QUERY_LENGTH,
   MIN_LIMIT_PER_SOURCE,
   POSTED_WITHIN_VALUES,
 } from './types';
 import { asRecord, errorMessage, redactJobErrorText } from './http';
+import { stripControlChars } from '../redact';
 import { QuerySyntaxError, parseQuery } from './query';
 import { discoverJobs, type JobDiscoveryDeps } from './discover';
 import { jsonResponse, parseJsonBody } from '../provider-tools/http';
@@ -37,6 +39,9 @@ export function validateDiscoverRequest(body: unknown): DiscoverValidationResult
     return { ok: false, error: 'query is required and must be a non-empty string' };
   }
   const query = queryRaw.trim();
+  if (query.length > MAX_QUERY_LENGTH) {
+    return { ok: false, error: `query must be at most ${MAX_QUERY_LENGTH} characters` };
+  }
   try {
     parseQuery(query);
   } catch (error) {
@@ -133,7 +138,8 @@ export function validateDiscoverRequest(body: unknown): DiscoverValidationResult
   }
   const locations = new Map<string, string>();
   for (const entry of names) {
-    const name = typeof entry === 'string' ? entry.replace(/\s+/g, ' ').trim() : '';
+    const name =
+      typeof entry === 'string' ? stripControlChars(entry.replace(/\s+/g, ' ')).trim() : '';
     if (!name || name.length > MAX_LOCATION_LENGTH) {
       return {
         ok: false,
@@ -172,7 +178,7 @@ export function createDiscoverJobsHandler(
       return jsonResponse({ error: validated.error }, 400);
     }
     try {
-      const result = await discoverJobs(validated.value, deps);
+      const result = await discoverJobs(validated.value, { ...deps, signal: request.signal });
       return jsonResponse(result, 200);
     } catch (error) {
       const env = deps.env ?? process.env;

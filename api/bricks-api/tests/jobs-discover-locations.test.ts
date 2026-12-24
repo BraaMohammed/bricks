@@ -144,7 +144,7 @@ describe('discover follows the locations the client asks for', () => {
     assert.equal(result.count, 1);
   });
 
-  it('covers every role and location before repeating one, within the client limit', async () => {
+  it('covers every role and location early, within the client limit', async () => {
     const { requests, result } = await discover({
       query: 'alpha OR beta OR gamma',
       sources: ['himalayas'],
@@ -256,5 +256,35 @@ describe('discover reads client locations safely', () => {
     });
     assert.equal(result.sources[0].status, 'skipped');
     assert.doesNotMatch(result.sources[0].error ?? '', /\n/);
+  });
+});
+
+describe('discover sends clean, distinct location values', () => {
+  it('keeps a parenthetical in the client name from turning a state into a country', () => {
+    for (const input of ['Georgia (US state)', 'Jordan (Minnesota)']) {
+      assert.equal(parseLocation(input).kind, 'place', input);
+    }
+    for (const [input, code] of [['Myanmar (Burma)', 'MM'], ['Guinea-Bissau', 'GW']]) {
+      assert.equal(parseLocation(input).countryCode, code, input);
+    }
+    assert.equal(parseLocation('Middle-East').kind, 'region');
+  });
+
+  it('treats punctuated "anywhere" as worldwide', async () => {
+    const { requests } = await discover({ query: 'react', sources: ['himalayas'], locations: ['Anywhere.'] });
+    assert.deepEqual(requests.map(searched), [{ q: 'react', worldwide: 'true' }]);
+  });
+
+  it('does not send the same location or word twice', async () => {
+    const yc = await discover({ query: 'react', sources: ['yc'], locations: ['eg', 'Egypt'] }, () => json([]));
+    assert.deepEqual(sentBody(yc.requests[0]).locations, ['Egypt']);
+    const himalayas = await discover({ query: 'react AND emea', sources: ['himalayas'], locations: ['EMEA'] });
+    assert.deepEqual(himalayas.requests.map(searched), [{ q: 'react emea' }]);
+  });
+
+  it('strips control characters from location names', async () => {
+    const { result } = await discover({ query: 'react', sources: ['himalayas'], locations: ['a\u0007b'] });
+    assert.deepEqual(result.sources[0].locations, [{ requested: 'ab', how: 'keyword' }]);
+    assert.deepEqual(result.sources[0].queries, ['react ab']);
   });
 });

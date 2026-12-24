@@ -2,8 +2,7 @@ import type { NormalizedJob } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asRecord, asString, fetchJsonOrThrow } from '../http';
 import { toIsoDate } from '../date';
-import { placeName } from '../location';
-import { keywordTerms } from '../source';
+import { filterByName, keywordTerms } from '../source';
 
 const WORKABLE_SEARCH_URL = 'https://jobs.workable.com/api/v1/jobs';
 /** Workable search API caps limit at 20 per request. */
@@ -48,8 +47,7 @@ export const workableSource: JobSourceAdapter = {
   id: 'workable',
   terms: keywordTerms(3),
   // The lookup takes countries and cities; it ignores or misreads region names.
-  locate: (location) =>
-    location.kind === 'region' ? 'keyword' : { filter: placeName(location) },
+  locate: (location) => (location.kind === 'region' ? 'keyword' : filterByName(location)),
   missingConfig: () => null,
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     // Each page holds at most 20 jobs; discover applies canonical query/date

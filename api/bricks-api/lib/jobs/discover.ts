@@ -7,7 +7,7 @@ import type {
 } from './types';
 import { JOB_SOURCE_IDS } from './types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from './source';
-import { parseQuery, positiveQueryTerms, simplifiedQuery } from './query';
+import { parseQuery, simplifiedQuery } from './query';
 import { parseLocation } from './location';
 import { planSearches, searchLabel, type Search } from './plan';
 import { selectJobsForRequest } from './filter';
@@ -41,6 +41,8 @@ export interface JobDiscoveryDeps {
   fetchFn?: FetchLike;
   /** Fixed date or clock injection for deterministic tests. */
   now?: Date | (() => Date);
+  /** Aborts the sources when the caller goes away. */
+  signal?: AbortSignal;
 }
 
 function interleave<T>(lists: readonly T[][]): T[] {
@@ -49,6 +51,23 @@ function interleave<T>(lists: readonly T[][]): T[] {
     for (const list of lists) if (index < list.length) merged.push(list[index]);
   }
   return merged;
+}
+
+/** Runs the searches one after another, starting none once the source is aborted. */
+async function settleOneByOne(
+  searches: readonly Search[],
+  run: (search: Search) => Promise<JobSourceOutcome>,
+  signal: AbortSignal,
+): Promise<PromiseSettledResult<JobSourceOutcome>[]> {
+  const settled: PromiseSettledResult<JobSourceOutcome>[] = [];
+  for (const search of searches) {
+    if (signal.aborted) {
+      settled.push({ status: 'rejected', reason: signal.reason });
+      continue;
+    }
+    settled.push(...(await Promise.allSettled([run(search)])));
+  }
+  return settled;
 }
 
 /**
@@ -60,27 +79,13 @@ async function runSearches(
   ctx: Omit<JobSearchContext, 'queries' | 'locationFilters'>,
   searches: readonly Search[],
 ): Promise<{ batches: JobSourceOutcome['jobs'][]; warnings: string[] }> {
-  const limit = ctx.request.limitPerSource;
-  const run = ({ queries, locationFilters }: Search, index: number) => {
-    // Per-job-billed runs share the limit exactly, so together they never exceed it.
-    const limitPerSource = adapter.billsPerJob
-      ? Math.floor(limit / searches.length) + (index < limit % searches.length ? 1 : 0)
-      : limit;
-    const request = { ...ctx.request, limitPerSource };
+  const run = ({ queries, locationFilters, limit }: Search) => {
+    const request = { ...ctx.request, limitPerSource: limit };
     return adapter.run({ ...ctx, request, queries, locationFilters });
   };
-  let previous: Promise<unknown> = Promise.resolve();
-  const settled = await Promise.allSettled(
-    searches.map((search, index) => {
-      if (!adapter.sequentialQueries) return run(search, index);
-      const next = previous.then(
-        () => run(search, index),
-        () => run(search, index),
-      );
-      previous = next;
-      return next;
-    }),
-  );
+  const settled = adapter.sequentialQueries
+    ? await settleOneByOne(searches, run, ctx.signal)
+    : await Promise.allSettled(searches.map(run));
 
   const batches: JobSourceOutcome['jobs'][] = [];
   const warnings: string[] = [];
@@ -91,11 +96,7 @@ async function runSearches(
       if (result.value.warning) warnings.push(result.value.warning);
     } else {
       failures.push(result.reason);
-      if (searches.length > 1) {
-        warnings.push(
-          `Query "${searchLabel(searches[index])}" failed: ${errorMessage(result.reason)}`,
-        );
-      }
+      warnings.push(`Query "${searchLabel(searches[index])}" failed: ${errorMessage(result.reason)}`);
     }
   });
   if (batches.length === 0) throw failures[0];
@@ -115,7 +116,6 @@ export async function discoverJobs(
   const fetchFn: FetchLike = deps.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
   const ast = parseQuery(request.query);
   const simplified = simplifiedQuery(ast);
-  const positiveTerms = positiveQueryTerms(ast);
   const locations = request.locations.map(parseLocation);
   const timeoutMs = resolveSourceTimeoutMs(env);
   const selected = JOB_SOURCE_IDS.filter((id) => request.sources.includes(id));
@@ -153,11 +153,10 @@ export async function discoverJobs(
       request,
       ast,
       simplifiedQuery: simplified,
-      positiveTerms,
       now,
       fetchFn,
       env,
-      signal: controller.signal,
+      signal: deps.signal ? AbortSignal.any([deps.signal, controller.signal]) : controller.signal,
     };
 
     try {

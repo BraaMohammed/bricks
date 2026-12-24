@@ -115,7 +115,7 @@ export function buildSocialPrompt(ctx: JobSearchContext): string {
   const startIso = postedWithinStartIso(ctx.request.postedWithin, ctx.now);
   const windowLabel = POSTED_WITHIN_PROMPT[ctx.request.postedWithin];
   const windowLine = startIso ? `${windowLabel} (since ${startIso})` : windowLabel;
-  const focus = ctx.simplifiedQuery || ctx.positiveTerms.join(' ');
+  const focus = ctx.simplifiedQuery;
   const lines = [
     'Find individual job postings that were shared as public LinkedIn posts (linkedin.com/posts/ URLs) for this search:',
     '',

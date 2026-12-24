@@ -53,8 +53,7 @@ function nameKey(name: string): string {
   return name
     .toLowerCase()
     .replace(/\./g, '')
-    .replace(/\([^)]*\)| sar china$/g, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/[-\s]+/g, ' ')
     .trim()
     .replace(/^the /, '')
     .replace(/\bsaint /g, 'st ')
@@ -81,7 +80,11 @@ function codeForName(name: string): string | undefined {
       for (const second of letters) {
         const country = countryForCode(first + second);
         if (country?.code === first + second) {
-          codesByName.set(nameKey(country.name), country.code);
+          // Also without the qualifier `Intl` adds: "Myanmar (Burma)", "Hong Kong SAR China".
+          const short = country.name.replace(/ \([^)]*\)| SAR China$/g, '');
+          for (const spelling of [country.name, short]) {
+            codesByName.set(nameKey(spelling), country.code);
+          }
         }
       }
     }
@@ -108,7 +111,7 @@ export function parseLocation(raw: string): JobLocation {
 }
 
 export function isWorldwide(location: JobLocation): boolean {
-  return WORLDWIDE.has(location.requested.toLowerCase());
+  return WORLDWIDE.has(nameKey(location.requested));
 }
 
 /** The value for a source whose location filter takes free text. */

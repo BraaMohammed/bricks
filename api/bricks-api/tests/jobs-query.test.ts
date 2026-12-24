@@ -175,6 +175,17 @@ describe('jobs boolean query parser', () => {
     ]);
   });
 
+  it('never drops an OR alternative, however long the other terms are', () => {
+    const role = '"senior full stack developer"';
+    assert.deepEqual(
+      nativeRecallQueries(`${role} AND ("amazon web services" OR "google cloud platform")`),
+      [
+        'senior full stack developer amazon web services',
+        'senior full stack developer google cloud platform',
+      ],
+    );
+  });
+
   it('searches the other side of an OR whose alternative is only a negation', () => {
     assert.deepEqual(nativeRecallQueries('developer AND (python OR NOT java)'), ['developer python', 'developer']);
     assert.deepEqual(nativeRecallQueries('-java'), ['jobs']);

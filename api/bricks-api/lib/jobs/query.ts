@@ -362,7 +362,7 @@ export function simplifiedQuery(query: string | QueryNode): string {
     .join(' ');
 }
 
-/** Bound what a long query can expand into: OR combinations, and words kept in each. */
+/** Bound what a long query can expand into: OR combinations, and terms kept in each. */
 export const MAX_EXPANDED_LANES = 100;
 const MAX_LANE_TERMS = 32;
 
@@ -382,13 +382,13 @@ export function diagonalProduct<A, B>(
   return pairs;
 }
 
-/** One required term of a lane; `branch` marks the first word of an OR alternative. */
+/** One required term of a lane; `branch` marks the first term of an OR alternative. */
 interface LaneTerm {
   value: string;
   branch: boolean;
 }
 
-/** Cuts a long lane, keeping the words that set it apart from the other lanes. */
+/** Cuts a long lane, keeping the terms that set it apart from the other lanes. */
 function trimLane(lane: LaneTerm[]): LaneTerm[] {
   if (lane.length <= MAX_LANE_TERMS) return lane;
   const ranked = [...lane.filter((term) => term.branch), ...lane.filter((term) => !term.branch)];
@@ -437,10 +437,10 @@ export function exceedsExpansionLimit(query: QueryNode): boolean {
 }
 
 /**
- * Renders a lane as search words. The first plain term and the first word of
- * every OR alternative go in even past the budget (up to twice it); other terms
- * fill what is left in the client's order. Repeated words count once and phrases
- * are never cut. The local filter enforces whatever is left out.
+ * Renders a lane as search words. The first plain term and the first term of
+ * every OR alternative always go in; other terms fill what is left of the budget
+ * in the client's order. Repeated words count once and phrases are never cut. The
+ * local filter enforces whatever is left out.
  */
 function renderLane(lane: readonly LaneTerm[], maxWords: number): string {
   const anchor = lane.find((term) => !term.branch);
@@ -449,8 +449,7 @@ function renderLane(lane: readonly LaneTerm[], maxWords: number): string {
   const words = new Set<string>();
   for (const term of [...lane.filter(essential), ...lane.filter((t) => !essential(t))]) {
     const added = term.value.split(' ').filter((word) => !words.has(word));
-    const budget = essential(term) ? maxWords * 2 : maxWords;
-    if (words.size > 0 && words.size + added.length > budget) continue;
+    if (!essential(term) && words.size + added.length > maxWords) continue;
     for (const word of added) words.add(word);
     kept.add(term);
   }

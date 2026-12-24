@@ -234,14 +234,14 @@ Request body:
 }
 ```
 
-- `query` (required) supports `AND`, `OR`, `NOT`, `-term`, quoted phrases,
+- `query` (required, at most 2,000 characters) supports `AND`, `OR`, `NOT`, `-term`, quoted phrases,
   parentheses, and implicit AND; operators are case-insensitive and precedence
   is `NOT` > `AND` > `OR`. Invalid syntax returns `400`. The local boolean filter
   over job text (HTML stripped) is the source of truth for returned results.
 - Keyword sources take only a few words (3; `ats` 4), so each combination of
   `OR` alternatives becomes its own search, varying the earlier groups first (at
-  most 100 combinations). Every search carries the first word of each
-  alternative and the first required term, even a little past the budget; other
+  most 100 combinations). Every search carries the first term of each
+  alternative and the first required term, even past the word budget; other
   terms fill what is left, left to right, so put what matters first:
   `("gtm engineer" OR "ai agents") AND (typescript OR python)`. Terms that do not
   fit are still enforced by the local filter.
@@ -250,8 +250,8 @@ Request body:
   and `yc` share `limitPerSource` between their searches (never more searches
   than jobs) but pay a run fee for each. `wellfound` runs once with at most
   `maxQueries` roles inferred from the query, and `social` runs once. Source
-  status `queries` lists what was sent, `skippedQueries` what was left out, and
-  `error` says why.
+  status `queries` lists what was sent, `skippedQueries` the first 20 left out,
+  and `error` says why and how many.
 - `locations`: up to 10 countries, regions or cities in your own words. They
   shape the search only; results are never required to mention them. Nothing is
   added when you send none, and `remote` does not imply worldwide. `country` is
@@ -262,7 +262,7 @@ Request body:
   | --- | --- | --- | --- |
   | `himalayas` | filter | search word (`worldwide` is a filter) | search word |
   | `workable` | filter | search word | filter |
-  | `linkedin`, `wellfound`, `yc` | filter, as written | filter, as written | filter, as written |
+  | `linkedin`, `wellfound`, `yc` | filter, by name | filter, as written | filter, as written |
   | `indeed` | filter (one run each) | ignored | ignored |
   | `ats` | search word | search word | search word |
   | `social` | prompt | prompt | prompt |

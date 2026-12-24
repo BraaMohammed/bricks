@@ -50,6 +50,10 @@ export const DEFAULT_MAX_QUERIES = 4;
 export const MAX_MAX_QUERIES = 20;
 export const MAX_LOCATIONS = 10;
 export const MAX_LOCATION_LENGTH = 100;
+/** Bounds what query expansion, search labels and responses can grow to. */
+export const MAX_QUERY_LENGTH = 2_000;
+/** Skipped searches listed in a source status; the status message counts them all. */
+export const MAX_LISTED_SKIPPED = 20;
 
 /** Slim normalized job shape shared by every jobs route. */
 export interface NormalizedJob {
