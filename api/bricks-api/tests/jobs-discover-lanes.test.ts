@@ -266,10 +266,12 @@ describe('discover bounds what one request can cost the server', () => {
 
   it('starts no queued search once the caller has gone', async () => {
     const caller = new AbortController();
-    const { fetchFn, requests } = routedFetch(() => {
+    const signals: AbortSignal[] = [];
+    const fetchFn = (async (_url: unknown, init?: RequestInit) => {
+      signals.push(init?.signal as AbortSignal);
       caller.abort();
       return json({ results: [] });
-    });
+    }) as typeof fetch;
     const handler = createDiscoverJobsHandler({ env: { EXA_API_KEY: 'exa-key' }, now: NOW, fetchFn });
     await handler(
       new Request('http://localhost/api/jobs/discover', {
@@ -279,6 +281,7 @@ describe('discover bounds what one request can cost the server', () => {
         signal: caller.signal,
       }),
     );
-    assert.equal(requests.length, 10);
+    assert.equal(signals.length, 10);
+    assert.ok(signals.every((signal) => signal.aborted), 'in-flight searches were not aborted');
   });
 });

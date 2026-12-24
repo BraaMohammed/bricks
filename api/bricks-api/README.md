@@ -241,8 +241,9 @@ Request body:
 - Keyword sources take only a few words (3; `ats` 4), so each combination of
   `OR` alternatives becomes its own search, varying the earlier groups first (at
   most 100 combinations). Every search carries the first term of each
-  alternative and the first required term, even past the word budget; other
-  terms fill what is left, left to right, so put what matters first:
+  alternative and the first required term, even past the word budget (up to 32
+  terms per combination); other terms fill what is left, left to right, so put
+  what matters first:
   `("gtm engineer" OR "ai agents") AND (typescript OR python)`. Terms that do not
   fit are still enforced by the local filter.
 - `maxQueries`: searches per source, default `4`, clamped `1..20`. Each search

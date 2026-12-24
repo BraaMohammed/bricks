@@ -92,21 +92,32 @@ function codeForName(name: string): string | undefined {
   return NAME_ALIASES.get(name) ?? codesByName.get(name);
 }
 
+/** "United States (US)" and "Egypt (remote)" still name just the country. */
+function withoutRedundantQualifier(name: string): string {
+  const [, base, qualifier] = /^([^(]+?) *\(([^)]*)\)$/.exec(name) ?? [];
+  const code = base ? codeForName(nameKey(base)) : undefined;
+  if (!code) return name;
+  const inner = nameKey(qualifier);
+  const redundant = inner === 'remote' || inner === code.toLowerCase() || codeForName(inner) === code;
+  return redundant ? base : name;
+}
+
 export function parseLocation(raw: string): JobLocation {
   const requested = raw.trim();
-  const key = nameKey(requested);
+  const name = withoutRedundantQualifier(requested);
+  const key = nameKey(name);
   if (REGIONS.has(key)) return { requested, kind: 'region' };
 
   // Only a bare two-letter entry is a code: "L.A." is not Laos.
-  const isCode = /^[a-z]{2}$/i.test(requested);
-  const code = isCode ? requested.toUpperCase() : codeForName(key);
+  const isCode = /^[a-z]{2}$/i.test(name);
+  const code = isCode ? name.toUpperCase() : codeForName(key);
   const country = code ? countryForCode(code) : null;
   if (!country) return { requested, kind: 'place' };
   return {
     requested,
     kind: 'country',
     countryCode: country.code,
-    countryName: isCode ? country.name : requested,
+    countryName: isCode ? country.name : name,
   };
 }
 

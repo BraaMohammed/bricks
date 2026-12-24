@@ -288,3 +288,26 @@ describe('discover sends clean, distinct location values', () => {
     assert.deepEqual(result.sources[0].queries, ['react ab']);
   });
 });
+
+describe('discover tidies client location names', () => {
+  it('reads a country that only repeats or says remote in brackets', () => {
+    for (const [input, code] of [['United States (US)', 'US'], ['United Kingdom (UK)', 'GB'], ['Egypt (remote)', 'EG']]) {
+      assert.equal(parseLocation(input).countryCode, code, input);
+    }
+    assert.equal(parseLocation('Egypt (remote)').countryName, 'Egypt');
+    assert.equal(parseLocation('Germany (Berlin)').kind, 'place');
+  });
+
+  it('leaves single spaces where control characters were removed', async () => {
+    const { result } = await discover({ query: 'react', sources: ['himalayas'], locations: ['New \u0001 York'] });
+    assert.equal(result.sources[0].locations?.[0].requested, 'New York');
+  });
+
+  it('does not add remote to a search that already says it', async () => {
+    const { result } = await discover(
+      { query: 'react AND remote', sources: ['ats'], remote: true },
+      () => json({ results: [] }),
+    );
+    assert.deepEqual(result.sources[0].queries, ['react remote']);
+  });
+});

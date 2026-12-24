@@ -90,8 +90,10 @@ function allSearches(
     );
     const queries = batch.map((term) => {
       const said = ` ${term.toLowerCase()} `;
-      const added = keywords.filter((word) => !said.includes(` ${word.toLowerCase()} `));
-      return [term, ...added, ...remote].join(' ');
+      const added = [...keywords, ...remote].filter(
+        (word) => !said.includes(` ${word.toLowerCase()} `),
+      );
+      return [term, ...added].join(' ');
     });
     const locationFilters = distinct(
       group.flatMap(({ use }) => (use && use !== 'keyword' ? [use.filter] : [])),

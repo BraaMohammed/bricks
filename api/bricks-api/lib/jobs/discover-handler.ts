@@ -138,8 +138,11 @@ export function validateDiscoverRequest(body: unknown): DiscoverValidationResult
   }
   const locations = new Map<string, string>();
   for (const entry of names) {
+    // Line breaks become spaces before the other control characters are dropped.
     const name =
-      typeof entry === 'string' ? stripControlChars(entry.replace(/\s+/g, ' ')).trim() : '';
+      typeof entry === 'string'
+        ? stripControlChars(entry.replace(/\s+/g, ' ')).replace(/ +/g, ' ').trim()
+        : '';
     if (!name || name.length > MAX_LOCATION_LENGTH) {
       return {
         ok: false,
