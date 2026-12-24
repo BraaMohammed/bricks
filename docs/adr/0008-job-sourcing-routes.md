@@ -15,14 +15,17 @@ fetches live from public sources and returns the result.
 
 ## Discover contract
 
-Request: `{ query, postedWithin?, sources?, limitPerSource?, remote?, country? }`.
+Request: `{ query, postedWithin?, sources?, limitPerSource?, remote?, locations?,
+maxQueries? }`.
 
 - `query` is required. Grammar (case-insensitive, precedence `NOT` > `AND` >
   `OR`): `AND`, `OR`, `NOT`, `-term`, quoted phrases, parentheses, and implicit
-  AND. Invalid syntax returns `400`. Sources receive a simplified positive query
-  for native recall only; the local boolean filter (over title, description,
-  company, and location text with HTML stripped) is the source of truth for what
-  is returned.
+  AND. Invalid syntax returns `400`. Keyword sources receive one short positive
+  query per combination of `OR` alternatives, for native recall only; the local
+  boolean filter (over title, description, company, and location text with HTML
+  stripped) is the source of truth for what is returned.
+- `maxQueries` caps the searches per source (default 4, clamped `1..20`); their
+  results are interleaved and skipped searches are named in the source status.
 - `postedWithin` is `24h|3d|7d|2w|1m|any`, default `7d`. It is applied natively
   per source where the source supports it and enforced locally; undated results
   are dropped while an active window is set.
@@ -30,12 +33,21 @@ Request: `{ query, postedWithin?, sources?, limitPerSource?, remote?, country? }
   `workable`). Explicit names select those sources; `all` selects all eight
   configured sources. Unknown names return `400`.
 - `limitPerSource` defaults to `20`, clamped to `1..50`.
-- `remote` (boolean) and `country` (string) are optional best-effort native
-  hints passed to sources that support them (not hard local filters); records
-  keep their upstream metadata and eligibility qualification stays downstream.
+- `remote` (boolean) is an optional best-effort native hint; it does not imply
+  any location.
+- `locations` (countries, regions, cities; `country` is the single-value alias)
+  apply to native recall only. Each source uses its own location filter where it
+  has one, otherwise adds the words to its search, otherwise ignores it, and
+  says which in its status. Nothing is substituted: a source that can use none
+  is `skipped`. Records keep upstream metadata and eligibility stays downstream.
+  This replaces one country string passed to every source, where Himalayas
+  answered 400 to regions, Indeed silently searched the US and three sources
+  ignored it. Not done: expanding region names into country lists; a caller can
+  send the countries.
 - Response: `{ jobs: NormalizedJob[], count, sources: [{ source, count, status,
-  error?, duration_ms? }] }`. `status` is `ok`, `error` (partial failure, still
-  HTTP `200`), or `not_configured` (missing key for a named source). Sources run
+  queries?, locations?, error?, duration_ms? }] }`. `status` is `ok`, `error`
+  (partial failure, still HTTP `200`), `not_configured` (missing key for a named
+  source), or `skipped` (no requested location usable). Sources run
   concurrently with a per-source timeout (90s default), so one failing source
   does not fail the response.
 
@@ -45,7 +57,7 @@ Request: `{ query, postedWithin?, sources?, limitPerSource?, remote?, country? }
 | --- | --- | --- | --- |
 | `himalayas` | Free public API | none | free |
 | `workable` | Free public API | none | free |
-| `ats` | Exa Search, one `/search` per ATS domain group (`includeDomains`, `startPublishedDate`, `contents.highlights` only) | `EXA_API_KEY`; `JOBS_ATS_DOMAINS`; `JOBS_ATS_RESULTS_PER_GROUP` (default 5, clamp 1..10) | ~$0.007/query; ~$0.07 for 10 groups |
+| `ats` | Exa Search, one `/search` per ATS domain group per search (`includeDomains`, `startPublishedDate`, `contents.highlights` only) | `EXA_API_KEY`; `JOBS_ATS_DOMAINS`; `JOBS_ATS_RESULTS_PER_GROUP` (default 5, clamp 1..10) | ~$0.007/query; ~$0.07 per search for 10 groups |
 | `linkedin` | Apify `crabwalker/linkedin-jobs-scraper` (public signed-out LinkedIn job pages only, no login/cookies) | `APIFY_API_TOKEN` (fallback `APIFY_API_KEY`) | ~$0.011 for 5 test jobs |
 | `wellfound` | Apify `tortuga/wellfound-jobs-scraper` ("No login") | Apify token | ~$0.015 for 5 test jobs |
 | `indeed` | Apify `valig/indeed-jobs-scraper` | Apify token | $0.001 start + $0.0001/item (~$0.0015 for 5) |

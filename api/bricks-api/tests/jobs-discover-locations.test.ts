@@ -1,0 +1,197 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createDiscoverJobsHandler } from '../lib/jobs/discover-handler';
+import { parseLocation } from '../lib/jobs/location';
+import type { DiscoverJobsResponse } from '../lib/jobs/types';
+import { json, postJson, type RecordedRequest } from './provider-test-helpers';
+import { NOW, routedFetch, type FetchHandler } from './jobs-source-test-helpers';
+
+const freshUnix = Date.parse('2026-12-20T12:00:00.000Z') / 1000;
+const KEYS = { APIFY_API_KEY: 'apify-token', EXA_API_KEY: 'exa-key' };
+
+async function discover(
+  body: Record<string, unknown>,
+  handlerFn: FetchHandler = () => json({ jobs: [] }),
+) {
+  const { fetchFn, requests } = routedFetch(handlerFn);
+  const handler = createDiscoverJobsHandler({ env: KEYS, now: NOW, fetchFn });
+  const { response, json: result } = await postJson<DiscoverJobsResponse>(handler, body);
+  assert.equal(response.status, 200);
+  return { result, requests };
+}
+
+/** The query-string parameters that decide what and where a keyword source searches. */
+function searched(request: RecordedRequest): Record<string, string> {
+  const params = new URL(request.url).searchParams;
+  return Object.fromEntries(
+    ['q', 'query', 'country', 'worldwide', 'location']
+      .filter((name) => params.has(name))
+      .map((name) => [name, params.get(name) as string]),
+  );
+}
+
+const sentBody = (request: RecordedRequest): Record<string, unknown> =>
+  request.body as Record<string, unknown>;
+
+describe('discover follows the locations the client asks for', () => {
+  it('uses the Himalayas filter for countries and search words for regions', async () => {
+    const { result, requests } = await discover({
+      query: 'react',
+      sources: ['himalayas'],
+      locations: ['Germany', 'eg', 'EMEA', 'worldwide'],
+    });
+
+    assert.deepEqual(requests.map(searched), [
+      { q: 'react', country: 'DE' },
+      { q: 'react', country: 'EG' },
+      { q: 'react EMEA' },
+      { q: 'react', worldwide: 'true' },
+    ]);
+    assert.deepEqual(result.sources[0].locations, [
+      { requested: 'Germany', how: 'filter', sent: 'DE' },
+      { requested: 'eg', how: 'filter', sent: 'EG' },
+      { requested: 'EMEA', how: 'keyword' },
+      { requested: 'worldwide', how: 'filter', sent: 'worldwide' },
+    ]);
+  });
+
+  it('adds no location of its own when the client sends none', async () => {
+    const { result, requests } = await discover({ query: 'react', sources: ['himalayas'], remote: true });
+
+    assert.deepEqual(requests.map(searched), [{ q: 'react' }]);
+    assert.equal(result.sources[0].locations, undefined);
+  });
+
+  it('gives Workable countries and cities as its filter and regions as search words', async () => {
+    const { requests } = await discover({
+      query: 'react',
+      sources: ['workable'],
+      locations: ['eg', 'Berlin', 'MENA'],
+    });
+
+    assert.deepEqual(requests.map(searched), [
+      { query: 'react', location: 'Egypt' },
+      { query: 'react', location: 'Berlin' },
+      { query: 'react MENA' },
+    ]);
+  });
+
+  it('runs Indeed once per requested country and reports what it could not use', async () => {
+    const { result, requests } = await discover(
+      { query: 'react', sources: ['indeed'], locations: ['Germany', 'UK', 'EMEA'] },
+      () => json([]),
+    );
+
+    assert.deepEqual(requests.map((request) => sentBody(request).country), ['de', 'uk']);
+    assert.deepEqual(result.sources[0].locations, [
+      { requested: 'Germany', how: 'filter', sent: 'de' },
+      { requested: 'UK', how: 'filter', sent: 'uk' },
+      { requested: 'EMEA', how: 'ignored' },
+    ]);
+  });
+
+  it('skips a source that cannot use any requested location instead of searching elsewhere', async () => {
+    const { result, requests } = await discover({
+      query: 'react',
+      sources: ['indeed'],
+      locations: ['EMEA'],
+    });
+
+    assert.equal(requests.length, 0);
+    assert.equal(result.sources[0].status, 'skipped');
+    assert.match(result.sources[0].error ?? '', /EMEA/);
+  });
+
+  it('reports the country Indeed had to assume when none was requested', async () => {
+    const { result, requests } = await discover({ query: 'react', sources: ['indeed'] }, () => json([]));
+
+    assert.equal(sentBody(requests[0]).country, 'us');
+    assert.deepEqual(result.sources[0].locations, [{ how: 'default', sent: 'us' }]);
+  });
+
+  it('passes every location to LinkedIn, Wellfound and YC as given', async () => {
+    const { requests } = await discover(
+      { query: 'react', sources: ['linkedin', 'wellfound', 'yc'], locations: ['Germany', 'EMEA'] },
+      () => json([]),
+    );
+    const bodies = (actor: string) =>
+      requests.filter((request) => request.url.includes(actor)).map(sentBody);
+
+    assert.deepEqual(bodies('linkedin').map((body) => body.location), ['Germany', 'EMEA']);
+    assert.deepEqual(bodies('wellfound').map((body) => body.locations), [['Germany', 'EMEA']]);
+    assert.deepEqual(bodies('workatastartup').map((body) => body.locations), [['Germany', 'EMEA']]);
+  });
+
+  it('adds the location words to ATS searches', async () => {
+    const { requests } = await discover(
+      { query: 'react', sources: ['ats'], locations: ['EMEA'], remote: true },
+      () => json({ results: [] }),
+    );
+
+    assert.equal(sentBody(requests[0]).query, 'react EMEA remote');
+  });
+
+  it('never requires a job to mention the requested location', async () => {
+    const { result } = await discover(
+      { query: 'react', sources: ['himalayas'], locations: ['EMEA'] },
+      () =>
+        json({
+          jobs: [{ guid: 'https://jobs.example/1', companyName: 'Acme', title: 'React', pubDate: freshUnix }],
+        }),
+    );
+
+    assert.equal(result.count, 1);
+  });
+
+  it('covers every role and location before repeating one, within the client limit', async () => {
+    const { requests, result } = await discover({
+      query: 'alpha OR beta OR gamma',
+      sources: ['himalayas'],
+      locations: ['EG', 'DE'],
+      maxQueries: 4,
+    });
+
+    assert.deepEqual(requests.map(searched), [
+      { q: 'alpha', country: 'EG' },
+      { q: 'beta', country: 'EG' },
+      { q: 'alpha', country: 'DE' },
+      { q: 'gamma', country: 'EG' },
+    ]);
+    assert.match(result.sources[0].error ?? '', /skipped: beta \[DE\], gamma \[DE\]/);
+  });
+
+  it('rejects malformed locations and maxQueries', async () => {
+    const handler = createDiscoverJobsHandler({ env: KEYS, now: NOW });
+    for (const extra of [
+      { locations: 'EG' },
+      { locations: [''] },
+      { locations: [5] },
+      { locations: Array.from({ length: 11 }, (_, index) => `place ${index}`) },
+      { maxQueries: '4' },
+    ]) {
+      const { response } = await postJson(handler, { query: 'react', ...extra });
+      assert.equal(response.status, 400, JSON.stringify(extra));
+    }
+  });
+});
+
+describe('parseLocation', () => {
+  it('reads countries from codes, names and aliases, and tells regions from places', () => {
+    const cases: Array<[string, string, string | undefined]> = [
+      ['eg', 'country', 'EG'],
+      ['United Kingdom', 'country', 'GB'],
+      ['UK', 'country', 'GB'],
+      ['usa', 'country', 'US'],
+      ['Turkey', 'country', 'TR'],
+      ['EU', 'region', undefined],
+      ['Middle East', 'region', undefined],
+      ['Berlin', 'place', undefined],
+      ['zz', 'place', undefined],
+    ];
+    for (const [input, kind, countryCode] of cases) {
+      const location = parseLocation(input);
+      assert.deepEqual([location.kind, location.countryCode], [kind, countryCode], input);
+    }
+  });
+});

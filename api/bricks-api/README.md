@@ -229,15 +229,43 @@ Request body:
   "sources": ["himalayas", "workable"],
   "limitPerSource": 20,
   "remote": true,
-  "country": "US"
+  "locations": ["Germany", "Europe"],
+  "maxQueries": 4
 }
 ```
 
 - `query` (required) supports `AND`, `OR`, `NOT`, `-term`, quoted phrases,
   parentheses, and implicit AND; operators are case-insensitive and precedence
-  is `NOT` > `AND` > `OR`. Invalid syntax returns `400`. Sources get a simplified
-  positive query for native recall only; the local boolean filter over job text
-  (HTML stripped) is the source of truth for returned results.
+  is `NOT` > `AND` > `OR`. Invalid syntax returns `400`. The local boolean filter
+  over job text (HTML stripped) is the source of truth for returned results.
+- Keyword sources take only a few words (3; `ats` 4), so each combination of
+  `OR` alternatives becomes its own search, varying the earlier groups first.
+  Words are taken left to right, so put what matters first:
+  `("gtm engineer" OR "ai agents") AND (typescript OR python)`.
+- `maxQueries`: searches per source, default `4`, clamped `1..20`. Each search
+  can be a paid call (`ats` costs one full run per search; `linkedin`, `indeed`
+  and `yc` share `limitPerSource` between searches but pay a run fee for each;
+  `wellfound` and `social` always run once). Source status `queries` lists what
+  was sent and `error` names what was skipped or failed.
+- `locations`: up to 10 countries, regions or cities in your own words. They
+  shape the search only; results are never required to mention them. Nothing is
+  added when you send none, and `remote` does not imply worldwide. `country` is
+  the older single-value form.
+
+  | Source | Country | Region (`EMEA`, `Europe`) | City or state |
+  | --- | --- | --- | --- |
+  | `himalayas` | filter | search word (`worldwide` is a filter) | search word |
+  | `workable` | filter | search word | filter |
+  | `linkedin`, `wellfound`, `yc` | filter, as written | filter, as written | filter, as written |
+  | `indeed` | filter (one run each) | ignored | ignored |
+  | `ats` | search word | search word | search word |
+  | `social` | prompt | prompt | prompt |
+
+  A source that can use none of them reports `status: "skipped"`. Each source
+  status lists `locations` with `how` (`filter`, `keyword`, `ignored`,
+  `skipped`, or `default` when `indeed` had to assume `us`). `filter` means the
+  value was sent to the source's location field, not that the source understood
+  it. A region as a search word narrows poorly; send its countries to filter.
 - `postedWithin`: `24h | 3d | 7d | 2w | 1m | any`, default `7d`. Applied
   natively where supported and always enforced locally; undated results are
   dropped while a window is active.
@@ -245,9 +273,9 @@ Request body:
   names select those sources; `all` selects all 8 configured sources. Unknown
   names return `400`; named sources missing keys report per-source
   `not_configured`.
-- `limitPerSource`: default `20`, clamped `1..50`. `remote` (boolean) and
-  `country` (string) are optional best-effort native hints passed to sources
-  that support them (not hard local filters; upstream metadata is preserved).
+- `limitPerSource`: default `20`, clamped `1..50`. `remote` (boolean) is a
+  best-effort native hint (not a hard local filter; upstream metadata is
+  preserved).
 - Partial source failures still return HTTP `200`, with that source's status set
   to `error` and a redacted, bounded message. Sources run concurrently with a
   per-source timeout.

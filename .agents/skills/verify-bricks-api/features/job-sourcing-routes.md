@@ -11,6 +11,12 @@ record fresh evidence for each run instead of assuming any result passed.
   only `himalayas` + `workable`, applies the boolean `query` and `postedWithin`
   (default `7d`; undated dropped), respects `limitPerSource`, and returns
   `{ jobs, count, sources }`.
+- `JS-discover-lanes`: a query such as `"gtm engineer" OR "ai agents"` reports
+  one entry per alternative in each keyword source's `queries`, and results from
+  more than one alternative appear.
+- `JS-discover-locations`: with `locations: ["Germany", "EMEA"]` the free
+  sources report `filter` for Germany and `keyword` for EMEA; with none they
+  report no `locations`.
 - `JS-discover-validation`: missing/blank `query`, bad `postedWithin`, unknown
   `sources`, and non-object bodies return `400`; `limitPerSource` clamps to
   `1..50`; `sources: ["all"]` selects all 8 sources.

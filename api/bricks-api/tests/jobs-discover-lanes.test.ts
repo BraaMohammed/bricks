@@ -1,0 +1,189 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createDiscoverJobsHandler } from '../lib/jobs/discover-handler';
+import type { DiscoverJobsResponse } from '../lib/jobs/types';
+import { json, postJson, type RecordedRequest } from './provider-test-helpers';
+import { NOW, routedFetch, type FetchHandler } from './jobs-source-test-helpers';
+
+const freshUnix = Date.parse('2026-12-20T12:00:00.000Z') / 1000;
+
+/** Himalayas rows whose title is the query that found them, so every row matches it. */
+function himalayasRows(query: string, count: number): Response {
+  const jobs = Array.from({ length: count }, (_, index) => ({
+    guid: `https://jobs.example/${encodeURIComponent(query)}/${index}`,
+    companyName: `Co ${index}`,
+    title: query,
+    pubDate: freshUnix,
+    description: 'typescript agents llm emea',
+  }));
+  return json({ jobs });
+}
+
+const sentQuery = (request: RecordedRequest): string => new URL(request.url).searchParams.get('q') ?? '';
+
+async function discover(
+  body: Record<string, unknown>,
+  handlerFn: FetchHandler,
+  env: Record<string, string> = {},
+) {
+  const { fetchFn, requests } = routedFetch(handlerFn);
+  const handler = createDiscoverJobsHandler({ env, now: NOW, fetchFn });
+  const { response, json: result } = await postJson<DiscoverJobsResponse>(handler, body);
+  assert.equal(response.status, 200);
+  return { result, requests };
+}
+
+describe('discover sends every role in the query to the sources', () => {
+  it('searches each top-level OR alternative and returns the jobs of all of them', async () => {
+    const { result, requests } = await discover(
+      { query: '"gtm engineer" OR "ai agents" OR "forward deployed"', sources: ['himalayas'] },
+      (request) => himalayasRows(sentQuery(request), 1),
+    );
+
+    const expected = ['gtm engineer', 'ai agents', 'forward deployed'];
+    assert.deepEqual(requests.map(sentQuery), expected);
+    assert.deepEqual(result.jobs.map((job) => job.title), expected);
+    assert.deepEqual(result.sources[0].queries, expected);
+  });
+
+  it('searches OR alternatives wherever they appear in the query', async () => {
+    const cases: Array<[string, string[]]> = [
+      ['typescript AND ("ai engineer" OR "gtm engineer")', ['typescript ai engineer', 'typescript gtm engineer']],
+      ['"ai engineer" AND (agents OR llm) AND (emea OR mena)', ['ai engineer agents', 'ai engineer llm']],
+      [
+        '("full stack" OR fullstack) AND (typescript OR node) AND (remote OR emea)',
+        ['full stack typescript', 'fullstack typescript remote', 'full stack node', 'fullstack typescript emea'],
+      ],
+    ];
+    for (const [query, expected] of cases) {
+      const { requests } = await discover({ query, sources: ['himalayas'] }, (request) =>
+        himalayasRows(sentQuery(request), 1),
+      );
+      assert.deepEqual(requests.map(sentQuery), expected, query);
+    }
+  });
+});
+
+describe('discover keeps lane searches bounded and fair', () => {
+  const linkedinRows = (keywords: string, count: number): Response =>
+    json(
+      Array.from({ length: count }, (_, index) => ({
+        id: `${keywords}-${index}`,
+        url: `https://linkedin.example/${encodeURIComponent(keywords)}/${index}`,
+        company: `Co ${index}`,
+        title: keywords,
+        publishedAt: '2026-12-20T12:00:00.000Z',
+        description: 'role',
+      })),
+    );
+  const keywordsOf = (request: RecordedRequest): string =>
+    (request.body as { keywords: string }).keywords;
+
+  it('shares limitPerSource between lanes instead of filling it from the first', async () => {
+    const { result } = await discover(
+      { query: 'alpha OR beta', sources: ['himalayas'], limitPerSource: 4 },
+      (request) => himalayasRows(sentQuery(request), 10),
+    );
+    assert.deepEqual(
+      result.jobs.map((job) => job.title),
+      ['alpha', 'beta', 'alpha', 'beta'],
+    );
+  });
+
+  it('splits every OR group, varying the first group before the later ones', async () => {
+    const { requests } = await discover(
+      { query: '(gtm OR ai) AND (typescript OR python)', sources: ['himalayas'] },
+      (request) => himalayasRows(sentQuery(request), 1),
+    );
+    assert.deepEqual(requests.map(sentQuery), [
+      'gtm typescript',
+      'ai typescript',
+      'gtm python',
+      'ai python',
+    ]);
+  });
+
+  it('runs as many searches as the client allows', async () => {
+    const { requests } = await discover(
+      { query: 'one OR two OR three OR four OR five OR six', sources: ['himalayas'], maxQueries: 6 },
+      (request) => himalayasRows(sentQuery(request), 1),
+    );
+    assert.equal(requests.length, 6);
+  });
+
+  it('sends at most four searches by default and names the ones it skipped', async () => {
+    const { result, requests } = await discover(
+      { query: 'one OR two OR three OR four OR five OR six', sources: ['himalayas'] },
+      (request) => himalayasRows(sentQuery(request), 1),
+    );
+    assert.deepEqual(requests.map(sentQuery), ['one', 'two', 'three', 'four']);
+    assert.equal(result.sources[0].status, 'ok');
+    assert.match(result.sources[0].error ?? '', /skipped: five, six/);
+  });
+
+  it('splits a per-job-billed limit across lanes and keeps the lanes that worked', async () => {
+    const { result, requests } = await discover(
+      { query: 'alpha OR beta OR gamma', sources: ['linkedin'], limitPerSource: 10 },
+      (request) =>
+        keywordsOf(request) === 'beta'
+          ? json({ error: 'actor-memory-limit-exceeded' }, 402)
+          : linkedinRows(keywordsOf(request), 1),
+      { APIFY_API_KEY: 'apify-token' },
+    );
+    assert.deepEqual(
+      requests.map((request) => (request.body as { maxItems: number }).maxItems),
+      [4, 4, 4],
+    );
+    assert.deepEqual(
+      result.jobs.map((job) => job.title),
+      ['alpha', 'gamma'],
+    );
+    assert.equal(result.sources[0].status, 'ok');
+    assert.match(result.sources[0].error ?? '', /Query "beta" failed/);
+  });
+
+  it('reports the source as failed when every lane fails', async () => {
+    const { result } = await discover(
+      { query: 'alpha OR beta', sources: ['himalayas'] },
+      () => json({}, 500),
+    );
+    assert.equal(result.sources[0].status, 'error');
+    assert.equal(result.count, 0);
+  });
+
+  it('asks Wellfound for one role per lane in a single run', async () => {
+    const { result, requests } = await discover(
+      { query: '"full stack" OR "ai agent" OR revops', sources: ['wellfound'] },
+      () => json([]),
+      { APIFY_API_KEY: 'apify-token' },
+    );
+    assert.equal(requests.length, 1);
+    assert.deepEqual((requests[0].body as { roles: string[] }).roles, [
+      'full-stack-engineer',
+      'machine-learning-engineer',
+      'operations-manager',
+    ]);
+    assert.equal(result.sources[0].queries, undefined);
+  });
+});
+
+describe('discover respects the Exa rate limit', () => {
+  it('runs ATS lanes one after another so no more than ten searches are in flight', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const { requests } = await discover(
+      { query: 'alpha OR beta OR gamma', sources: ['ats'] },
+      async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setImmediate(resolve));
+        inFlight -= 1;
+        return json({ results: [] });
+      },
+      { EXA_API_KEY: 'exa-key' },
+    );
+    assert.equal(requests.length, 30);
+    assert.equal(peak, 10);
+  });
+});

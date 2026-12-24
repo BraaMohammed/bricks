@@ -1,7 +1,6 @@
 import type { NormalizedJob, PostedWithin } from '../types';
 import type { JobSearchContext, JobSourceAdapter, JobSourceOutcome } from '../source';
 import { asNumber, asRecord, asString } from '../http';
-import { nativeRecallQuery } from '../query';
 import { toIsoDate } from '../date';
 import { APIFY_MISSING_CONFIG_MESSAGE, resolveApifyToken, runApifyActor } from './apify';
 
@@ -24,10 +23,8 @@ export const INDEED_DATE_POSTED: Partial<Record<PostedWithin, string>> = {
   '2w': '14',
 };
 
-function resolveIndeedCountry(country: string | undefined): string {
-  const lower = (country ?? 'US').trim().toLowerCase();
-  return INDEED_COUNTRIES.has(lower) ? lower : 'us';
-}
+/** The actor requires a country. */
+const INDEED_DEFAULT_COUNTRY = 'us';
 
 function composeIndeedLocation(raw: Record<string, unknown>): string | null {
   const location = raw.location;
@@ -81,11 +78,18 @@ function mapIndeedItem(raw: Record<string, unknown>, ctx: JobSearchContext): Nor
 
 export const indeedSource: JobSourceAdapter = {
   id: 'indeed',
+  recallWords: 3,
+  billsPerJob: true,
+  defaultLocation: INDEED_DEFAULT_COUNTRY,
+  locate: ({ countryCode }) => {
+    const code = countryCode === 'GB' ? 'uk' : countryCode?.toLowerCase();
+    return code && INDEED_COUNTRIES.has(code) ? { filter: code } : null;
+  },
   missingConfig: (env) => (resolveApifyToken(env) ? null : APIFY_MISSING_CONFIG_MESSAGE),
   async run(ctx: JobSearchContext): Promise<JobSourceOutcome> {
     const input: Record<string, unknown> = {
-      country: resolveIndeedCountry(ctx.request.country),
-      title: nativeRecallQuery(ctx.ast) || 'jobs',
+      country: ctx.locations[0] ?? INDEED_DEFAULT_COUNTRY,
+      title: ctx.recallQuery,
       location: ctx.request.remote ? 'remote' : '',
       limit: ctx.request.limitPerSource,
     };

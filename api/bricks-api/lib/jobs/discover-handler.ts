@@ -6,9 +6,13 @@ import type {
 import {
   DEFAULT_JOB_SOURCES,
   DEFAULT_LIMIT_PER_SOURCE,
+  DEFAULT_MAX_QUERIES,
   DEFAULT_POSTED_WITHIN,
   JOB_SOURCE_IDS,
   MAX_LIMIT_PER_SOURCE,
+  MAX_LOCATION_LENGTH,
+  MAX_LOCATIONS,
+  MAX_MAX_QUERIES,
   MIN_LIMIT_PER_SOURCE,
   POSTED_WITHIN_VALUES,
 } from './types';
@@ -105,13 +109,37 @@ export function validateDiscoverRequest(body: unknown): DiscoverValidationResult
     remote = record.remote;
   }
 
-  let country: string | undefined;
+  let maxQueries = DEFAULT_MAX_QUERIES;
+  if (record.maxQueries !== undefined) {
+    const rawMax = record.maxQueries;
+    if (typeof rawMax !== 'number' || !Number.isFinite(rawMax)) {
+      return { ok: false, error: 'maxQueries must be a number' };
+    }
+    maxQueries = Math.min(MAX_MAX_QUERIES, Math.max(1, Math.floor(rawMax)));
+  }
+
+  const locations: string[] = [];
+  if (record.locations !== undefined) {
+    const rawLocations = record.locations;
+    if (!Array.isArray(rawLocations) || rawLocations.length > MAX_LOCATIONS) {
+      return { ok: false, error: `locations must be an array of at most ${MAX_LOCATIONS} names` };
+    }
+    for (const entry of rawLocations) {
+      if (typeof entry !== 'string' || !entry.trim() || entry.length > MAX_LOCATION_LENGTH) {
+        return { ok: false, error: 'locations must contain only non-empty names' };
+      }
+      locations.push(entry.trim());
+    }
+  }
+  // `country` is the older single-value form of `locations`.
   if (record.country !== undefined) {
     if (typeof record.country !== 'string') {
       return { ok: false, error: 'country must be a string' };
     }
     const trimmed = record.country.trim();
-    if (trimmed) country = trimmed;
+    if (trimmed && !locations.some((name) => name.toLowerCase() === trimmed.toLowerCase())) {
+      locations.push(trimmed);
+    }
   }
 
   return {
@@ -122,7 +150,8 @@ export function validateDiscoverRequest(body: unknown): DiscoverValidationResult
       sources,
       limitPerSource,
       remote,
-      ...(country !== undefined ? { country } : {}),
+      locations,
+      maxQueries,
     },
   };
 }

@@ -718,12 +718,30 @@ Invariant:
   when explicitly named or when `sources` includes `all`. Missing keys produce
   per-source `not_configured` without calling the provider. Per-source failures
   are isolated (HTTP `200` with `status: 'error'`) and bounded by per-source
-  concurrency/timeout (90s), `limitPerSource` (default 20, clamp 1..50), fixed
-  actor inputs, one Exa `/search` per ATS domain group with
-  `JOBS_ATS_RESULTS_PER_GROUP` (default 5, clamp 1..10), and `contents.highlights`
-  only (no full page fetch/scrape for ATS hits). `JOBS_ATS_DOMAINS` overrides
+  concurrency/timeout (90s), `limitPerSource` (default 20, clamp 1..50),
+  server-fixed actor IDs and input shapes, one Exa `/search` per ATS domain group
+  per search with `JOBS_ATS_RESULTS_PER_GROUP` (default 5, clamp 1..10), and
+  `contents.highlights` only (no full page fetch/scrape for ATS hits). `JOBS_ATS_DOMAINS` overrides
   are validated (non-empty array of `{name, domains}`); malformed config fails
   the source request with a redacted error rather than an unhandled crash.
+- **Client-set search fan-out.** `/api/jobs/discover` splits a query's `OR`
+  alternatives and requested locations into separate searches, at most
+  `maxQueries` per source (default 4, clamp 1..20); searches over the cap are
+  named in the source's status, not dropped silently. Expansion is bounded to
+  100 `OR` combinations of 32 words each before any provider call. One request
+  can therefore cost `maxQueries` times one search: up to 20 actor runs each on
+  `linkedin`, `indeed`, `yc`, and up to 20 ATS rounds (200 Exa searches with the
+  default 10 groups). `wellfound` and `social` run once per request. On sources
+  billed per job the runs split `limitPerSource` (rounded up), so billed jobs do
+  not multiply, but per-run fees do. ATS searches run one at a time to stay
+  within Exa's per-second rate limit; other sources' searches run concurrently.
+- **Client location strings.** `locations` (at most 10 names of 100 characters)
+  and the older `country` field come from the same caller that supplies `query`.
+  They reach providers only as URL query parameters, JSON actor input fields,
+  search words, or a line of the `social` prompt; they never select a host,
+  path, actor, or credential, and are never added to the local boolean filter.
+  Each source reports whether it filtered on a name, searched it as words,
+  skipped it, or could not use it.
 - **Untrusted external job content.** Job HTML, descriptions, snippets, salary
   and location strings, Exa records/highlights, and Apify dataset items are
   untrusted data: they are length/shape-normalized into `NormalizedJob`, never
@@ -775,7 +793,8 @@ Invariant:
   handling (undated dropped when active), dedupe, source adapters (mocked
   provider HTTP boundaries), social URL filtering, company ATS mapping/probing,
   job detail ATS/JSON-LD/scraper paths, SSRF/private/redirect rejection, route
-  validation (400/422/partial `error`/`not_configured`), and secret redaction.
+  validation (400/422/partial `error`/`not_configured`), secret redaction,
+  search fan-out caps, and per-source location handling.
   Project-local verification instructions and scenarios live in
   `.agents/skills/verify-bricks-api/features/job-sourcing-routes.md`.
   - **Live-verified 2026-12-22** (evidence captured outside the repo under
@@ -793,6 +812,12 @@ Invariant:
     over an earlier empty valid board (RemoFirst resolves to Workable). Total
     paid live smoke spend was about **$0.12** (within the approved
     ~$0.12-0.15 cap); experimental source probing added ~$0.13 earlier.
+  - **Live-verified 2026-12-24** (free sources only): `himalayas` and `workable`
+    with `OR` queries and country, region, and city `locations`, plus the new
+    `400` cases. The new paid-source fan-out and location fields are covered by
+    mocked-boundary tests only and are **needs-validation** live; the `linkedin`,
+    `wellfound`, and `yc` location fields were checked against the actors' public
+    input schemas, not by running them.
   - **Residual/needs-validation:** the `/api/fetch-page` scraper fallback was
     **not run live** (its configured paid providers sit outside the approved
     smoke cap) — covered by mocked-boundary route tests only. YC uses
@@ -803,7 +828,10 @@ Invariant:
     terms are the operator's responsibility.
   - **Residual risk:** the routes are unauthenticated behind the §7 origin check, so any local
     web page or process can spend configured Exa/Apify credits when it names
-    paid sources or `all`; bounded by the caps above but not by rate limiting.
+    paid sources or `all`, and `maxQueries` lets one request spend up to 20
+    searches per source; bounded by the caps above but not by rate limiting.
+    Concurrent searches can also trip a provider's own rate or memory limit,
+    which surfaces as per-search warnings.
     `/api/fetch-page` fallback inherits the existing §7 public-fetch SSRF surface.
   - **Deferred/out-of-scope:** auth/origin allowlists/rate limits (deployment
     hardening), caching/ledger, AI qualification, auto-apply/outreach,

@@ -9,7 +9,8 @@ import {
   parseQuery,
   positiveQueryTerms,
   simplifiedQuery,
-  nativeRecallQuery,
+  nativeRecallQueries,
+  recallLanes,
 } from '../lib/jobs/query';
 
 function matches(query: string, text: string): boolean {
@@ -134,20 +135,33 @@ describe('jobs boolean query parser', () => {
     assert.deepEqual(positiveQueryTerms('-(java OR php)'), []);
   });
 
-  it('builds a compact native recall query including OR alternatives within the word budget', () => {
-    assert.equal(
-      nativeRecallQuery(
-        '("full stack" OR fullstack) AND (typescript OR javascript OR "next.js" OR node) AND (remote OR emea OR mena OR worldwide OR egypt)',
-      ),
-      'full stack typescript',
-    );
-    assert.equal(nativeRecallQuery('react OR vue'), 'react vue');
-    assert.equal(nativeRecallQuery('react OR vue OR angular'), 'react vue angular');
-    assert.equal(nativeRecallQuery('react OR vue', 1), 'react');
-    assert.equal(nativeRecallQuery('react AND (node OR vue) -java'), 'react node vue');
-    assert.equal(nativeRecallQuery('full stack remote'), 'full stack remote');
-    assert.equal(nativeRecallQuery('-(java OR php)'), '');
-    assert.equal(nativeRecallQuery('"full stack"', 5), 'full stack');
+  it('builds one compact recall query per combination of OR alternatives', () => {
+    const cases: Array<[string, string[]]> = [
+      ['react OR vue OR angular', ['react', 'vue', 'angular']],
+      ['react AND (node OR vue) -java', ['react node', 'react vue']],
+      ['(react OR vue) AND node', ['react node', 'vue node']],
+      ['(gtm OR ai) AND (ts OR py)', ['gtm ts', 'ai ts', 'gtm py', 'ai py']],
+      ['-java AND ("gtm engineer" OR sales)', ['gtm engineer', 'sales']],
+      ['full stack remote', ['full stack remote']],
+      ['-(java OR php)', []],
+    ];
+    for (const [query, expected] of cases) {
+      assert.deepEqual(nativeRecallQueries(query), expected, query);
+    }
+  });
+
+  it('fills the word budget in the client order and never cuts a phrase', () => {
+    assert.deepEqual(nativeRecallQueries('"full stack developer" AND (react OR vue)'), ['full stack developer']);
+    assert.deepEqual(nativeRecallQueries('"senior full stack developer"'), ['senior full stack developer']);
+    assert.deepEqual(nativeRecallQueries('"gtm engineer" AND "ai agents" AND b2b'), ['gtm engineer b2b']);
+    assert.deepEqual(nativeRecallQueries('"full stack"', 5), ['full stack']);
+  });
+
+  it('bounds the words kept per search so a long query stays cheap to expand', () => {
+    const roles = Array.from({ length: 100 }, (_, index) => `role${index}`).join(' OR ');
+    const lanes = recallLanes(`(${roles}) ${'remote '.repeat(2_000)}`);
+    assert.equal(lanes.length, 100);
+    assert.ok(lanes.every((lane) => lane.length <= 32), `longest lane: ${lanes[0].length}`);
   });
 
   it('throws a QuerySyntaxError from simplifiedQuery on invalid input', () => {

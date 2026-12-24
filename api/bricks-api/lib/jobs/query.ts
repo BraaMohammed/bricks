@@ -362,66 +362,72 @@ export function simplifiedQuery(query: string | QueryNode): string {
     .join(' ');
 }
 
-function collectNativeWords(node: QueryNode, words: string[], maxWords: number): void {
-  if (words.length >= maxWords) return;
+/** Bound what a long query can expand into: OR combinations, and words kept in each. */
+const MAX_EXPANDED_LANES = 100;
+const MAX_LANE_TERMS = 32;
+
+/** Pairs ordered by combined position, so every item of both lists appears early. */
+export function diagonalProduct<A, B>(
+  left: readonly A[],
+  right: readonly B[],
+  limit = Infinity,
+): Array<[A, B]> {
+  const pairs: Array<[A, B]> = [];
+  for (let sum = 0; sum < left.length + right.length - 1 && pairs.length < limit; sum += 1) {
+    const last = Math.min(sum, right.length - 1);
+    for (let j = Math.max(0, sum - left.length + 1); j <= last && pairs.length < limit; j += 1) {
+      pairs.push([left[sum - j], right[j]]);
+    }
+  }
+  return pairs;
+}
+
+function expandLanes(node: QueryNode): string[][] {
   switch (node.type) {
     case 'term':
     case 'phrase':
-      for (const word of node.value.split(/\s+/)) {
-        if (words.length >= maxWords) return;
-        if (word && !words.includes(word)) words.push(word);
-      }
-      return;
+      return [[node.value]];
     case 'not':
-      return;
-    case 'and':
-      collectNativeWords(node.left, words, maxWords);
-      collectNativeWords(node.right, words, maxWords);
-      return;
-    case 'or': {
-      const before = words.length;
-      collectNativeWords(node.left, words, maxWords);
-      if (words.length === before) collectNativeWords(node.right, words, maxWords);
-      return;
+      return [];
+    case 'or':
+      return [...expandLanes(node.left), ...expandLanes(node.right)].slice(0, MAX_EXPANDED_LANES);
+    case 'and': {
+      const left = expandLanes(node.left);
+      const right = expandLanes(node.right);
+      if (left.length === 0) return right;
+      if (right.length === 0) return left;
+      return diagonalProduct(left, right, MAX_EXPANDED_LANES).map(([a, b]) =>
+        [...a, ...b].slice(0, MAX_LANE_TERMS),
+      );
     }
   }
 }
 
-/** Adds remaining positive words (including every OR alternative) within the word budget. */
-function collectRemainingPositiveWords(node: QueryNode, words: string[], maxWords: number): void {
-  if (words.length >= maxWords) return;
-  switch (node.type) {
-    case 'term':
-    case 'phrase':
-      for (const word of node.value.split(/\s+/)) {
-        if (words.length >= maxWords) return;
-        if (word && !words.includes(word)) words.push(word);
-      }
-      return;
-    case 'not':
-      return;
-    case 'and':
-    case 'or':
-      collectRemainingPositiveWords(node.left, words, maxWords);
-      collectRemainingPositiveWords(node.right, words, maxWords);
-      return;
+/** Every positive term of each search lane: one lane per combination of OR alternatives. */
+export function recallLanes(query: string | QueryNode): string[][] {
+  return expandLanes(ensureAst(query));
+}
+
+/** Fills the word budget in the client's own order, never cutting a phrase. */
+function renderLane(lane: readonly string[], maxWords: number): string {
+  const kept: string[] = [];
+  let budget = maxWords;
+  for (const term of lane) {
+    const size = term.split(' ').length;
+    if (size > budget && kept.length > 0) continue;
+    kept.push(term);
+    budget -= size;
   }
+  return kept.join(' ');
 }
 
 /**
- * Compact plain-keyword query for source-native search APIs whose relevance or
- * query limits degrade with long boolean strings. Multi-word phrases are
- * flattened to plain words (quotes are not universally supported); the exact
+ * Compact plain-keyword queries for source-native search APIs, whose relevance
+ * degrades with long boolean strings: one per lane (see recallLanes). Quotes are
+ * not universally supported, so phrases are sent as plain words; the exact
  * boolean filter still runs locally after recall.
- *
- * Primary AND branches are filled first so compound queries stay compact; any
- * remaining word budget is spent on OR alternatives (e.g. `react OR vue`).
  */
-export function nativeRecallQuery(query: string | QueryNode, maxWords = 3): string {
-  const ast = ensureAst(query);
-  const limit = Math.max(1, Math.floor(maxWords));
-  const words: string[] = [];
-  collectNativeWords(ast, words, limit);
-  if (words.length < limit) collectRemainingPositiveWords(ast, words, limit);
-  return words.join(' ');
+export function nativeRecallQueries(query: string | QueryNode, maxWords = 3): string[] {
+  const rendered = recallLanes(query).map((lane) => renderLane(lane, maxWords));
+  return [...new Set(rendered)];
 }

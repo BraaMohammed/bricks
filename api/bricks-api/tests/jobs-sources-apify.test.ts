@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { parseLocation } from '../lib/jobs/location';
 import type { PostedWithin } from '../lib/jobs/types';
 import { linkedinSource } from '../lib/jobs/sources/linkedin';
 import { inferWellfoundRoles, wellfoundSource } from '../lib/jobs/sources/wellfound';
@@ -61,9 +62,10 @@ describe('linkedin source adapter (Apify)', () => {
   it('posts the documented input and maps LinkedIn items', async () => {
     const { fetchFn, requests } = routedFetch(() => json(items));
     const ctx = makeContext(
-      { query: 'react node', postedWithin: '3d', remote: true, country: 'EG', limitPerSource: 12 },
+      { query: 'react node', postedWithin: '3d', remote: true, limitPerSource: 12 },
       fetchFn,
       { APIFY_API_TOKEN: 'apify-token' },
+      { locations: ['EG'] },
     );
     const outcome = await linkedinSource.run(ctx);
     assert.equal(requests.length, 1);
@@ -322,9 +324,10 @@ describe('indeed source adapter (Apify)', () => {
   it('maps indeed items including salary, workplace, and description', async () => {
     const { fetchFn, requests } = routedFetch(() => json(items));
     const ctx = makeContext(
-      { query: 'full stack', postedWithin: '7d', remote: true, country: 'EG', limitPerSource: 5 },
+      { query: 'full stack', postedWithin: '7d', remote: true, limitPerSource: 5 },
       fetchFn,
       { APIFY_API_TOKEN: 'apify-token' },
+      { locations: ['eg'] },
     );
     const outcome = await indeedSource.run(ctx);
     assert.equal(requests.length, 1);
@@ -370,7 +373,7 @@ describe('indeed source adapter (Apify)', () => {
     assert.equal(outcome.jobs[2].company, 'OldCo');
   });
 
-  it('maps postedWithin datePosted values and country fallbacks', async () => {
+  it('maps postedWithin datePosted values and takes only countries it supports', async () => {
     const dateCases: Array<[PostedWithin, string | undefined]> = [
       ['24h', '1'],
       ['3d', '3'],
@@ -391,11 +394,11 @@ describe('indeed source adapter (Apify)', () => {
       if (datePosted === undefined) assert.equal('datePosted' in body, false);
     }
 
-    const unsupported = routedFetch(() => json([]));
-    await indeedSource.run(
-      makeContext({ country: 'ZZ', remote: false }, unsupported.fetchFn, { APIFY_API_TOKEN: 'token' }),
-    );
-    assert.equal((unsupported.requests[0].body as Record<string, unknown>).country, 'us');
+    assert.deepEqual(indeedSource.locate(parseLocation('United Kingdom')), { filter: 'uk' });
+    assert.deepEqual(indeedSource.locate(parseLocation('usa')), { filter: 'us' });
+    for (const unsupported of ['ZZ', 'EMEA', 'Berlin']) {
+      assert.equal(indeedSource.locate(parseLocation(unsupported)), null, unsupported);
+    }
   });
 });
 

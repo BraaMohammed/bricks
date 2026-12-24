@@ -45,7 +45,7 @@ describe('ats source adapter (Exa Search)', () => {
     });
 
     const ctx = makeContext(
-      { query: 'react', remote: true, country: 'EG', limitPerSource: 20 },
+      { query: 'react', remote: true, limitPerSource: 20 },
       fetchFn,
       { EXA_API_KEY: 'exa-secret-key' },
     );
@@ -57,7 +57,7 @@ describe('ats source adapter (Exa Search)', () => {
       assert.equal(request.method, 'POST');
       assert.equal(request.headers['x-api-key'], 'exa-secret-key');
       const body = request.body as Record<string, unknown>;
-      assert.equal(body.query, 'react remote EG');
+      assert.equal(body.query, 'react remote');
       assert.equal(body.numResults, 5);
       assert.equal(body.startPublishedDate, '2026-12-15T12:00:00.000Z');
       assert.deepEqual(body.contents, { highlights: true });
