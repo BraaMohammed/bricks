@@ -354,6 +354,7 @@ function raceProbeFetch(
   label: string,
 ): Promise<ProbeFetchOutcome> {
   return new Promise((resolve) => {
+    // eslint-disable-next-line prefer-const -- finish() may read it before assignment
     let timer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
     function finish(outcome: ProbeFetchOutcome): void {

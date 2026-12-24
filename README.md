@@ -104,12 +104,28 @@ npm install
 cp .env.example .env.local
 # Minimum needed: SERPER_API_KEY or TAVILY_API_KEY for web search
 # If neither is set, falls back to free DuckDuckGo scraping automatically
+# Using https://usebricks.xyz/? You must also allow it, see below
 
 npm run dev
 # API runs at http://localhost:3000
 ```
 
 > **Optional — run the frontend locally:** If you want to develop or self-host the UI, run `npm install && npm run dev` from the repo root. The UI will be at `http://localhost:8080`.
+
+### Allow the sites that may call your API
+
+The API can run code on your computer (`/api/puppeteer`), so it only answers callers it trusts. By default that is the local UI, `http://localhost:8080` and `http://127.0.0.1:8080`. No website is allowed until you add it to `api/bricks-api/.env.local`:
+
+```bash
+# Comma-separated, exact origins (scheme + host + port). No wildcards.
+BRICKS_ALLOWED_ORIGINS=https://usebricks.xyz,http://localhost:5173
+```
+
+Restart the API after changing it.
+
+> ⚠️ **You own this risk.** Every origin in this list can run any code on your computer. Anyone who controls or compromises that site can too.
+
+Scripts, `curl` and SDKs send no `Origin` header and are refused; send an allowed one, for example `Origin: http://localhost:8080`. The API also listens on `127.0.0.1` only, so other devices on your network cannot reach it.
 
 ### 3. Configure AI
 1. Open **[https://usebricks.xyz/](https://usebricks.xyz/)** (or `http://localhost:8080` if running locally)

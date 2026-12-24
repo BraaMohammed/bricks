@@ -1,4 +1,5 @@
 import type { Browser, Page } from 'puppeteer';
+import { defaultDnsLookup, isPublicPageRequest } from '../../../lib/public-url';
 
 // Note: Using regular Puppeteer for now to avoid stealth plugin compatibility issues
 // Stealth features are implemented manually in browser configuration
@@ -22,6 +23,7 @@ interface PageInstance {
   page: Page;
   browserId: string;
   inUse: boolean;
+  publicOnly: boolean;
 }
 
 class BrowserPool {
@@ -191,14 +193,18 @@ class BrowserPool {
     return { browser, browserId, release };
   }
 
-  async getPage(browserId: string): Promise<{ page: Page; release: () => Promise<void> }> {
+  /** `publicOnly` pages refuse file and private-network requests. */
+  async getPage(
+    browserId: string,
+    { publicOnly = false }: { publicOnly?: boolean } = {},
+  ): Promise<{ page: Page; release: () => Promise<void> }> {
     const browserInstance = this.browsers.get(browserId);
     if (!browserInstance) {
       throw new Error(`Browser ${browserId} not found`);
     }
 
     // Try to find an available page
-    let availablePage = this.pages.find(p => p.browserId === browserId && !p.inUse);
+    let availablePage = this.pages.find(p => p.browserId === browserId && !p.inUse && p.publicOnly === publicOnly);
 
     if (!availablePage) {
       // Create new page
@@ -272,11 +278,12 @@ class BrowserPool {
       // ── Universal request interception ─────────────────────────────────────
       // Applied once at page creation — covers every URL this page ever loads.
       //
-      // Two goals:
+      // Three goals:
       //  1. Block tracker/analytics domains so they can't keep the network busy
       //     and prevent networkidle2 from settling (the PostHog problem).
       //  2. Block resource types useless for text extraction (images, fonts,
       //     media) to speed up every page load.
+      //  3. On public-only pages, refuse file and private-network requests.
       //
       // The tracker list covers the entire internet — no per-site configuration needed.
       await page.setRequestInterception(true);
@@ -359,13 +366,24 @@ class BrowserPool {
           return;
         }
 
-        req.continue();
+        // Public-only pages are pooled apart from user scripts, whose listeners persist.
+        if (!publicOnly) {
+          req.continue();
+          return;
+        }
+        isPublicPageRequest(reqUrl, defaultDnsLookup)
+          .then((allowed) => (allowed ? req.continue() : req.abort('blockedbyclient')))
+          .catch((error) => {
+            console.warn('Request filtering failed, refusing the request:', error);
+            return req.abort('blockedbyclient').catch(() => {});
+          });
       });
 
       availablePage = {
         page,
         browserId,
-        inUse: false
+        inUse: false,
+        publicOnly
       };
 
       this.pages.push(availablePage);

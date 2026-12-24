@@ -216,6 +216,7 @@ export async function validatePublicUrl(
   dnsLookup: DnsLookupFn,
 ): Promise<PublicUrlResult> {
   const trimmed = rawUrl.trim();
+  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
   if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
     return { ok: false, error: 'url must be a valid absolute http(s) URL' };
   }
@@ -277,6 +278,20 @@ export async function validatePublicUrl(
     pinned.push(pinnedAddress);
   }
   return { ok: true, url, addresses: pinned };
+}
+
+/**
+ * Whether a browser page restricted to public content may load this request.
+ * Only the host is validated, so long resource URLs are not refused for length.
+ */
+export async function isPublicPageRequest(
+  rawUrl: string,
+  dnsLookup: DnsLookupFn,
+): Promise<boolean> {
+  if (/^(data|blob|about):/i.test(rawUrl)) return true;
+  if (!/^https?:\/\//i.test(rawUrl)) return false;
+  const { protocol, host } = new URL(rawUrl);
+  return (await validatePublicUrl(`${protocol}//${host}/`, dnsLookup)).ok;
 }
 
 export type PlainFetchOutcome =
@@ -466,4 +481,18 @@ export async function plainFetchHtml(
       if (dispatcher) await dispatcher.destroy().catch(() => undefined);
     }
   }
+}
+
+/** Plain fetch of a public page, retried once with another user agent when blocked. */
+export async function fetchPublicPage(startUrl: URL): Promise<PlainFetchOutcome> {
+  const options = {
+    fetchFn: (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
+    dnsLookup: defaultDnsLookup,
+  };
+  const first = await plainFetchHtml(startUrl, options);
+  if (first.kind === 'failed' && /HTTP (403|429)\b/.test(first.error)) {
+    console.warn(`  ⚠️ fetch got a block — retrying with different UA...`);
+    return plainFetchHtml(startUrl, options);
+  }
+  return first;
 }

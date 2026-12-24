@@ -170,6 +170,7 @@ export const AIConfiguration = () => {
               latency={backend.latency}
               configuredProviders={backend.configuredProviders}
               modelsCount={backend.models.length}
+              error={backend.error}
               onRefresh={backend.checkConnection}
             />
           )}

@@ -89,8 +89,13 @@ npm run dev
 Leave it running. From a second shell:
 
 ```bash
-curl -s http://localhost:3000/api/ai/v1/models
+curl -s -H 'Origin: http://localhost:8080' http://localhost:3000/api/ai/v1/models
 ```
+
+The API refuses callers without an allowed `Origin`. If they use the hosted UI,
+it needs `BRICKS_ALLOWED_ORIGINS=https://usebricks.xyz` in `.env.local` and a
+restart. Tell them that site will then be able to run code on their computer,
+and add it only if they agree.
 
 JSON with a `data` array means up, even if empty — that just means no AI
 provider keys yet. Connection refused means it isn't running; read its output.
@@ -108,8 +113,7 @@ Ask which browser they use.
 
 Firefox and Safari skip this.
 
-**Local UI** → nothing to do. The API already sends
-`Access-Control-Allow-Origin: *`, so 8080 can call 3000 as-is.
+**Local UI** → nothing to do. Port 8080 on this computer is allowed by default.
 
 Then open the UI. It uses `http://localhost:3000` by default, remembers the
 URL under the `backend_api_url` key, and probes 3001 if 3000 is silent.

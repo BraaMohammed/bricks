@@ -15,6 +15,7 @@ import {
   getDeepResearchModelCandidates,
   getSelfBaseUrl,
 } from './env';
+import { selfRequestHeaders } from '../selfUrl';
 import { abortReason, throwIfAborted } from './signals';
 import { readResponseErrorSnippet } from '../../lib/http/abortable';
 import { extractSseData } from '../../app/api/ai/sse';
@@ -116,6 +117,7 @@ export async function streamChat(
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'text/event-stream',
+    ...selfRequestHeaders(),
   };
   if (isOpenCodeGo) {
     headers['x-bricks-session'] =
@@ -378,6 +380,7 @@ async function openCodeGoJson(
         'Content-Type': 'application/json',
         Accept: 'application/json',
         'x-bricks-session': OPENCODE_GO_SESSION_ID,
+        ...selfRequestHeaders(),
       },
       body: JSON.stringify({
         model,

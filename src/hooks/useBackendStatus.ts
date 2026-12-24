@@ -68,6 +68,8 @@ export function useBackendStatus(): BackendStatusState {
       urlsToTry.push('http://localhost:3000');
     }
 
+    let refusal: string | null = null;
+
     for (const testUrl of urlsToTry) {
       try {
         const controller = new AbortController();
@@ -79,6 +81,11 @@ export function useBackendStatus(): BackendStatusState {
         });
 
         clearTimeout(timeoutId);
+
+        // The API is up but does not trust this site; its message says what to add.
+        if (res.status === 403) {
+          refusal = (await res.json()).error ?? refusal;
+        }
 
         if (res.ok) {
           const json = await res.json();
@@ -131,7 +138,7 @@ export function useBackendStatus(): BackendStatusState {
     setLatency(null);
     setChecking(false);
     setLastChecked(new Date());
-    setError('Backend dev server is offline (no response on localhost:3000 / 3001)');
+    setError(refusal ?? 'Backend dev server is offline (no response on localhost:3000 / 3001)');
     return false;
   }, [backendUrl, setBackendUrl]);
 

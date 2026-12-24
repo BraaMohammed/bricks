@@ -255,7 +255,10 @@ export async function waitFor(check, timeoutMs, intervalMs, label) {
 }
 
 export async function fetchText(url, timeoutMs = 10_000) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  const response = await fetch(url, {
+    headers: { Origin: 'http://localhost:8080' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
   const text = await response.text();
   return { status: response.status, text };
 }

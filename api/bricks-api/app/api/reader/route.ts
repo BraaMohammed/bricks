@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Readability } from '@mozilla/readability';
 import { JSDOM } from 'jsdom';
 import TurndownService from 'turndown';
+import { defaultDnsLookup, fetchPublicPage, validatePublicUrl } from '../../../lib/public-url';
+import { getSelfBaseUrl, selfRequestHeaders } from '../../../lib/selfUrl';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -84,102 +86,24 @@ function isCaptchaOrChallenge(html: string, textContent: string): boolean {
 
 // ── Provider 1: Plain fetch + Readability (fastest, no cost) ─────────────────
 // Works well for static/SSR pages. Fails for JS-heavy SPAs.
-//
-// Hardening strategy:
-//  - Rotate UA across real Chrome versions/platforms so repeated requests look different
-//  - Send full Sec-CH-UA + Sec-Fetch-* headers (Cloudflare/WAFs flag their absence)
-//  - Add a Google Referer to simulate organic search traffic
-//  - Retry once with a fresh UA on 403 (many soft-blocks are per-UA, not per-IP)
-
-const FETCH_USER_AGENTS = [
-    // Windows Chrome
-    {
-        ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        secChUa: '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
-        platform: '"Windows"',
-    },
-    {
-        ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-        secChUa: '"Chromium";v="122", "Google Chrome";v="122", "Not-A.Brand";v="24"',
-        platform: '"Windows"',
-    },
-    // macOS Chrome
-    {
-        ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        secChUa: '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
-        platform: '"macOS"',
-    },
-    // macOS Safari
-    {
-        ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4.1 Safari/605.1.15',
-        secChUa: '"Safari";v="17"',
-        platform: '"macOS"',
-    },
-];
-
-function pickRandomUA() {
-    return FETCH_USER_AGENTS[Math.floor(Math.random() * FETCH_USER_AGENTS.length)];
-}
-
-function buildFetchHeaders(uaEntry: typeof FETCH_USER_AGENTS[0], url: string): Record<string, string> {
-    const hostname = new URL(url).hostname;
-    return {
-        'User-Agent': uaEntry.ua,
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Accept-Encoding': 'gzip, deflate, br',
-        // Sec-CH-UA — fingerprinted by Cloudflare; missing = instant bot flag
-        'Sec-CH-UA': uaEntry.secChUa,
-        'Sec-CH-UA-Mobile': '?0',
-        'Sec-CH-UA-Platform': uaEntry.platform,
-        // Sec-Fetch-* — set by real browsers on every navigation request
-        'Sec-Fetch-Dest': 'document',
-        'Sec-Fetch-Mode': 'navigate',
-        'Sec-Fetch-Site': 'cross-site',
-        'Sec-Fetch-User': '?1',
-        'Upgrade-Insecure-Requests': '1',
-        // Referer: simulate arriving from a Google search result
-        'Referer': `https://www.google.com/search?q=${encodeURIComponent(hostname)}`,
-        'Cache-Control': 'max-age=0',
-    };
-}
+// Every redirect is re-validated, so a public URL cannot lead to a private one.
 
 async function readWithFetch(url: string): Promise<{ content: string; title: string }> {
-    async function attemptFetch(uaEntry: typeof FETCH_USER_AGENTS[0]): Promise<{ content: string; title: string }> {
-        const res = await fetch(url, {
-            headers: buildFetchHeaders(uaEntry, url),
-            signal: AbortSignal.timeout(12000),
-        });
+    const outcome = await fetchPublicPage(new URL(url));
 
-        if (!res.ok) {
-            throw new Error(`fetch failed: ${res.status} ${res.statusText}`);
-        }
+    if (outcome.kind === 'notFound') throw new Error(`fetch failed: ${outcome.status}`);
+    if (outcome.kind !== 'ok') throw new Error(outcome.error);
 
-        const html = await res.text();
-        const extracted = extractReadableContent(html, url);
+    const extracted = extractReadableContent(outcome.html, outcome.finalUrl);
 
-        // If Readability couldn't parse, the page is a JS shell (React SPA etc.).
-        // The raw textContent will be JavaScript source — not useful at all.
-        // Throw so the fallback chain moves on to ScraperAPI / Puppeteer.
-        if (!extracted.readabilityParsed) {
-            throw new Error('fetch got a JS-rendered SPA — Readability could not parse readable content');
-        }
-
-        return extracted;
+    // If Readability couldn't parse, the page is a JS shell (React SPA etc.).
+    // The raw textContent will be JavaScript source — not useful at all.
+    // Throw so the fallback chain moves on to ScraperAPI / Puppeteer.
+    if (!extracted.readabilityParsed) {
+        throw new Error('fetch got a JS-rendered SPA — Readability could not parse readable content');
     }
 
-    // First attempt
-    try {
-        return await attemptFetch(pickRandomUA());
-    } catch (err) {
-        const msg = String(err);
-        // Only retry on soft HTTP blocks — not on the SPA detection above
-        if (msg.includes('403') || msg.includes('429')) {
-            console.warn(`  ⚠️ fetch got a block — retrying with different UA...`);
-            return await attemptFetch(pickRandomUA());
-        }
-        throw err;
-    }
+    return extracted;
 }
 
 // ── Provider 2: ScraperAPI (renders JS, bypasses blocks) ─────────────────────
@@ -247,29 +171,36 @@ async function readWithTinyFish(url: string, apiKey: string): Promise<{ content:
 // ── Provider 4: Puppeteer pool (full browser, most reliable) ─────────────────
 // Slowest but handles anything a real browser can.
 
-async function readWithPuppeteer(url: string): Promise<{ content: string; title: string; release: () => Promise<void>; browserRelease: () => void }> {
+async function readWithPuppeteer(url: string): Promise<{ content: string; title: string }> {
     const { browserPool } = await import('../puppeteer/browser-pool');
     const browserInfo = await browserPool.getBrowser();
-    const pageInfo = await browserPool.getPage(browserInfo.browserId);
-    const page = pageInfo.page;
+    let releasePage: (() => Promise<void>) | null = null;
+    try {
+        const pageInfo = await browserPool.getPage(browserInfo.browserId, { publicOnly: true });
+        releasePage = pageInfo.release;
+        const page = pageInfo.page;
 
-    await page.goto(url, {
-        waitUntil: 'networkidle2',
-        timeout: 30000,
-    });
+        await page.goto(url, {
+            waitUntil: 'networkidle2',
+            timeout: 30000,
+        });
 
-    const html = await page.content();
-    const extracted = extractReadableContent(html, url);
+        const html = await page.content();
+        const extracted = extractReadableContent(html, url);
 
-    if (isCaptchaOrChallenge(html, extracted.content)) {
-        throw new Error('Puppeteer hit a CAPTCHA/Challenge page (Cloudflare/Datadome)');
+        if (isCaptchaOrChallenge(html, extracted.content)) {
+            throw new Error('Puppeteer hit a CAPTCHA/Challenge page (Cloudflare/Datadome)');
+        }
+
+        return extracted;
+    } finally {
+        try {
+            if (releasePage) await releasePage();
+        } catch (e) {
+            console.warn('Page release error:', e);
+        }
+        browserInfo.release();
     }
-
-    return {
-        ...extracted,
-        release: pageInfo.release,
-        browserRelease: browserInfo.release,
-    };
 }
 
 // ── Main handler ──────────────────────────────────────────────────────────────
@@ -283,22 +214,18 @@ export async function POST(request: NextRequest) {
         const baseUrl = process.env.VERCEL_URL
             ? `https://${process.env.VERCEL_URL}`
             : process.env.NEXT_PUBLIC_API_URL
-            ?? 'http://localhost:3000';
+            ?? getSelfBaseUrl();
 
         const body = await request.json();
         const forwardRes = await fetch(`${baseUrl}/api/fetch-page`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...selfRequestHeaders() },
             body: JSON.stringify(body),
         });
 
         const data = await forwardRes.json();
         return NextResponse.json(data, { status: forwardRes.status, headers: corsHeaders });
     }
-
-    // Puppeteer release handles — kept here so finally block can always clean up.
-    let puppeteerRelease: (() => Promise<void>) | null = null;
-    let puppeteerBrowserRelease: (() => void) | null = null;
 
     try {
         const body = await request.json();
@@ -311,11 +238,11 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        try {
-            new URL(url);
-        } catch {
+        // Refuses file URLs and private addresses before any provider sees them.
+        const validated = await validatePublicUrl(url, defaultDnsLookup);
+        if (!validated.ok) {
             return NextResponse.json(
-                { url, content: '', title: '', provider: 'none', error: 'Invalid URL provided' } satisfies ReaderResponse,
+                { url, content: '', title: '', provider: 'none', error: `Invalid URL provided: ${validated.error}` } satisfies ReaderResponse,
                 { status: 400, headers: corsHeaders }
             );
         }
@@ -356,9 +283,6 @@ export async function POST(request: NextRequest) {
         try {
             console.log(`  ↳ [2/4] Trying Puppeteer...`);
             const puppeteerResult = await readWithPuppeteer(url);
-            puppeteerRelease = puppeteerResult.release;
-            puppeteerBrowserRelease = puppeteerResult.browserRelease;
-
             const { content, title } = puppeteerResult;
 
             if (content.length >= MIN_USEFUL_CHARS) {
@@ -430,18 +354,6 @@ export async function POST(request: NextRequest) {
             { url: '', content: '', title: '', provider: 'error', error: String(err) } satisfies ReaderResponse,
             { status: 500, headers: corsHeaders }
         );
-    } finally {
-        // Always release Puppeteer resources if they were acquired
-        try {
-            if (puppeteerRelease) await puppeteerRelease();
-        } catch (e) {
-            console.warn('Page release error:', e);
-        }
-        try {
-            if (puppeteerBrowserRelease) puppeteerBrowserRelease();
-        } catch (e) {
-            console.warn('Browser release error:', e);
-        }
     }
 }
 

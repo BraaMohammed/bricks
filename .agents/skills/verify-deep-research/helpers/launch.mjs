@@ -104,12 +104,13 @@ export async function cmdLaunch(flags) {
       NEXT_TELEMETRY_DISABLED: '1',
       PGLITE_SOCKET_PORT: String(dataPort),
       SELF_BASE_URL: apiUrl,
+      BRICKS_ALLOWED_ORIGINS: uiUrl,
       ...(mockProvider ? { OLLAMA_BASE_URL: instance.mockUrl } : {}),
     };
     const api = spawnLogged(
       'api',
       process.execPath,
-      [nextBin, 'dev', '--turbopack', '-p', String(apiPort)],
+      [nextBin, 'dev', '--turbopack', '-H', '127.0.0.1', '-p', String(apiPort)],
       API_DIR,
       apiEnv,
       path.join(runDir, 'api.log'),

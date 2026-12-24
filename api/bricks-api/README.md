@@ -11,7 +11,7 @@ Runs separately from the Vite frontend. Handles anything that can't run client-s
 - **AI Waterfall Gateway (`/api/ai/v1`)** — OpenAI-compatible chat completions across 6 free-tier providers (Ollama → Nvidia NIM → Cloudflare → OpenRouter → Google AI Studio → Groq) with automatic failover, per-provider cooldowns, and model aliasing. Point any OpenAI SDK at it and never pay for inference again.
 - **Puppeteer Stealth Engine (`/api/puppeteer`)** — Queue-based browser pool. Handles JS-heavy pages, bot-detection bypass, screenshot tasks, and bulk automations with memory management.
 - **Autonomous Web Search (`/api/search`)** — Routes queries through Serper → TinyFish → Exa → Tavily → DuckDuckGo (free fallback). Used as the search layer for web research agents.
-- **Web Content Reader (`/api/reader`)** — 4-layer fallback chain (Fetch → Puppeteer → TinyFish → ScraperAPI) that converts any URL into clean, AI-ready markdown, including JS-rendered SPAs.
+- **Web Content Reader (`/api/reader`)** — 4-layer fallback chain (Fetch → Puppeteer → TinyFish → ScraperAPI) that converts any public URL into clean, AI-ready markdown, including JS-rendered SPAs.
 - **Serverless Page Fetcher (`/api/fetch-page`)** — Puppeteer-free URL reading waterfall: Fetch → Firecrawl → TinyFish → scrape.do → ScraperAPI → Diffbot → Tavily → Scrapfly.
 - **Email Validation Cascade (`/api/validate-email`)** — Routes email validation through the configured validation providers (QuickEmailVerification, Verifalia, MillionVerifier, ZeroBounce, Emailable, Hunter, BillionVerify, Reoon, Icypeas, and Tomba) in sequence to maximize accuracy and stay within free tiers.
 - **Provider Waterfall Routes (`/api/find-email`, `/api/find-phone`, `/api/find-people`)** — Server-side enrichment waterfalls with Icypeas as the first provider; Tomba is an optional last-resort fallback for find-email and find-phone (not find-people). Routes are built on a shared extensible provider runner, and `GET /api/provider-tools` tells the frontend which options are enabled and configured so agents only receive available tools.
@@ -107,8 +107,10 @@ GROQ_API_KEY=                      # https://console.groq.com — very fast
 ### 3. Run the Dev Server
 ```bash
 npm run dev
-# Binds to http://localhost:3000
+# Binds to http://localhost:3000 (127.0.0.1 only)
 ```
+
+Requests must carry an allowed `Origin` header. The local UI on port 8080 is allowed by default; list any other site or port in `BRICKS_ALLOWED_ORIGINS` (see `.env.example`). Every listed origin can run code on your computer.
 
 ---
 
@@ -200,6 +202,7 @@ Usage with any OpenAI SDK:
 const openai = new OpenAI({
   baseURL: 'http://localhost:3000/api/ai/v1',
   apiKey: 'not-needed',           // gateway keys live server-side
+  defaultHeaders: { Origin: 'http://localhost:8080' }, // required by the origin allowlist
 });
 await openai.chat.completions.create({
   model: 'gpt-oss-120b',
